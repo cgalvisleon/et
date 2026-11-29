@@ -64,6 +64,7 @@ const (
 	UserIDKey    ContextKey = "user_id"
 	TenantIDKey  ContextKey = "tenant_id"
 	RoleIDKey    ContextKey = "role_id"
+	TeamIDKey    ContextKey = "team_id"
 	NameKey      ContextKey = "name"
 	TokenKey     ContextKey = "token"
 )
@@ -257,4 +258,14 @@ func SetName(ctx context.Context, name string) context.Context {
 **/
 func SetToken(ctx context.Context, token string) context.Context {
 	return context.WithValue(ctx, TokenKey, token)
+}
+
+/**
+* TeamID: The team of the request (the team of the session profile, once an authorization middleware set it)
+* @param r *http.Request
+* @return string
+**/
+func TeamID(r *http.Request) string {
+	ctx := r.Context()
+	return TeamIDKey.String(ctx, "")
 }

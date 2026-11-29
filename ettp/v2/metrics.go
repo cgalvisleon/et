@@ -1,8 +1,10 @@
 package ettp
 
 import (
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -16,6 +18,11 @@ import (
 * totals of the gateway and a window of the last 60 minutes. The gateway's own routes (its package, s.Name: /metrics,
 * /routes…) are counted per route with own = true but stay out of the totals and the window, so polling /metrics does
 * not count as use. GET <parent>/metrics reads them and DELETE <parent>/metrics starts over.
+*
+* History (Server.OnMinute): with a hook, each route also counts the current minute apart and, when the minute ends,
+* the hook gets what this replica served in it (MinuteUsage, own routes included and marked); the loop runs in its own
+* goroutine, so a slow hook never blocks a request. Close hands the minute in course too. Where it is kept is the
+* caller's: ettp keeps no history.
 **/
 
 // metricsWindow: minutes kept by the window of the totals
@@ -67,19 +74,34 @@ func (u *usage) merge(other *usage) {
 }
 
 /**
-* p95: The upper bound of the bucket that holds the 95th percentile (the max when it is in the last one or below it)
+* P95: The approximate 95th percentile of a latency histogram (buckets by latencyBounds, as RouteMinute.Buckets): the
+* upper bound of the bucket that holds it, capped at maxMs (maxMs when it is in the last bucket). Histograms of several
+* minutes or replicas add bucket by bucket, so their p95 is as approximate as the one of a single minute
+* @param buckets []int64, maxMs float64
+* @return float64
+**/
+func P95(buckets []int64, maxMs float64) float64 {
+	var requests int64
+	for _, n := range buckets {
+		requests += n
+	}
+	target := int64(math.Ceil(float64(requests) * 0.95))
+	var seen int64
+	for i, n := range buckets {
+		seen += n
+		if seen >= target && i < len(latencyBounds) {
+			return math.Min(latencyBounds[i], maxMs)
+		}
+	}
+	return maxMs
+}
+
+/**
+* p95: The p95 of the counters (P95)
 * @return float64
 **/
 func (u *usage) p95() float64 {
-	target := int64(math.Ceil(float64(u.requests) * 0.95))
-	var seen int64
-	for i, n := range u.buckets {
-		seen += n
-		if seen >= target && i < len(latencyBounds) {
-			return math.Min(latencyBounds[i], u.maxMs)
-		}
-	}
-	return u.maxMs
+	return P95(u.buckets[:], u.maxMs)
 }
 
 /**
@@ -124,7 +146,35 @@ type hit struct {
 }
 
 /**
-* routeUsage: The usage of one route, under its own lock
+* RouteMinute: What a replica served of one route in one minute (MinuteUsage); Status by class 1xx–5xx and Buckets the
+* latency histogram (bounds of P95)
+**/
+type RouteMinute struct {
+	Id       string   `json:"id"`
+	Method   string   `json:"method"`
+	Path     string   `json:"path"`
+	Package  string   `json:"package"`
+	Kind     string   `json:"kind"`
+	Own      bool     `json:"own"`
+	Requests int64    `json:"requests"`
+	Status   [5]int64 `json:"status"`
+	TotalMs  float64  `json:"total_ms"`
+	MaxMs    float64  `json:"max_ms"`
+	Buckets  []int64  `json:"buckets"`
+}
+
+/**
+* MinuteUsage: The routes a replica (Host) served in one minute (Minute, its start in UTC), for the OnMinute hook
+**/
+type MinuteUsage struct {
+	Minute time.Time     `json:"minute"`
+	Host   string        `json:"host"`
+	Routes []RouteMinute `json:"routes"`
+}
+
+/**
+* routeUsage: The usage of one route, under its own lock; minute counts the current minute (minuteAt) for the hook and
+* tenants the requests sent to the dedicated destination of each tenant (tenant.go; the rest went to the shared one)
 **/
 type routeUsage struct {
 	mu        sync.Mutex
@@ -137,6 +187,29 @@ type routeUsage struct {
 	usage     usage
 	last      *hit
 	lastError *hit
+	minuteAt  int64
+	minute    usage
+	tenants   map[string]int64
+}
+
+/**
+* routeMinute: The minute in course of the route as the hook gets it
+* @return RouteMinute
+**/
+func (r *routeUsage) routeMinute() RouteMinute {
+	return RouteMinute{
+		Id:       r.id,
+		Method:   r.method,
+		Path:     r.path,
+		Package:  r.pkg,
+		Kind:     r.kind.String(),
+		Own:      r.own,
+		Requests: r.minute.requests,
+		Status:   r.minute.classes,
+		TotalMs:  r.minute.totalMs,
+		MaxMs:    r.minute.maxMs,
+		Buckets:  slices.Clone(r.minute.buckets[:]),
+	}
 }
 
 /**
@@ -156,6 +229,9 @@ func (r *routeUsage) toJson() et.Json {
 	result["own"] = r.own
 	result["last"] = r.last
 	result["last_error"] = r.lastError
+	if len(r.tenants) > 0 {
+		result["tenants"] = maps.Clone(r.tenants)
+	}
 	return result
 }
 
@@ -179,6 +255,11 @@ type Metrics struct {
 	totals    usage
 	unmatched int64
 	minutes   [metricsWindow]minute
+	onMinute  func(MinuteUsage)       // set before Start (Server.OnMinute)
+	host      string                  // the replica, in MinuteUsage
+	muClosed  sync.Mutex              // guards closed; taken after a route's lock, never before
+	closed    map[int64][]RouteMinute // ended minutes of the routes not handed to the hook yet, by unix minute
+	done      chan struct{}
 }
 
 /**
@@ -228,9 +309,23 @@ func (m *Metrics) record(resolver *Resolver, r *http.Request, status int, start 
 	}
 	last := &hit{At: now, Method: r.Method, Path: r.URL.Path, Status: status, Ms: ms}
 
+	at := now.Unix() / 60
 	route := m.route(resolver, r.Method, own)
 	route.mu.Lock()
 	route.usage.add(status, ms)
+	if resolver.Tenant != "" {
+		if route.tenants == nil {
+			route.tenants = map[string]int64{}
+		}
+		route.tenants[resolver.Tenant]++
+	}
+	if m.onMinute != nil {
+		if route.minuteAt != at {
+			m.closeMinute(route)
+			route.minuteAt = at
+		}
+		route.minute.add(status, ms)
+	}
 	route.last = last
 	if status >= http.StatusBadRequest {
 		route.lastError = last
@@ -243,7 +338,6 @@ func (m *Metrics) record(resolver *Resolver, r *http.Request, status int, start 
 
 	m.muTotals.Lock()
 	m.totals.add(status, ms)
-	at := now.Unix() / 60
 	slot := &m.minutes[at%metricsWindow]
 	if slot.at != at {
 		*slot = minute{at: at}
@@ -262,10 +356,112 @@ func (m *Metrics) recordUnmatched() {
 }
 
 /**
-* Reset: Starts every counter over
+* closeMinute: Keeps the minute in course of the route for the hook (if it served something) and starts it over; the
+* caller holds the route's lock
+* @param route *routeUsage
+**/
+func (m *Metrics) closeMinute(route *routeUsage) {
+	if route.minute.requests > 0 {
+		item := route.routeMinute()
+		m.muClosed.Lock()
+		if m.closed == nil {
+			m.closed = map[int64][]RouteMinute{}
+		}
+		m.closed[route.minuteAt] = append(m.closed[route.minuteAt], item)
+		m.muClosed.Unlock()
+	}
+	route.minute = usage{}
+}
+
+/**
+* collect: The minutes before current that the routes served and the hook did not get yet, oldest first
+* @param current int64 (unix minute; math.MaxInt64 takes the minute in course too)
+* @return []MinuteUsage
+**/
+func (m *Metrics) collect(current int64) []MinuteUsage {
+	m.mu.RLock()
+	routes := make([]*routeUsage, 0, len(m.routes))
+	for _, route := range m.routes {
+		routes = append(routes, route)
+	}
+	m.mu.RUnlock()
+
+	for _, route := range routes {
+		route.mu.Lock()
+		if route.minuteAt < current {
+			m.closeMinute(route)
+		}
+		route.mu.Unlock()
+	}
+
+	m.muClosed.Lock()
+	closed := m.closed
+	m.closed = nil
+	m.muClosed.Unlock()
+
+	result := make([]MinuteUsage, 0, len(closed))
+	for at, items := range closed {
+		result = append(result, MinuteUsage{Minute: time.Unix(at*60, 0).UTC(), Host: m.host, Routes: items})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Minute.Before(result[j].Minute) })
+	return result
+}
+
+/**
+* flush: Hands the ended minutes to the hook
+* @param current int64 (as collect)
+**/
+func (m *Metrics) flush(current int64) {
+	for _, item := range m.collect(current) {
+		m.onMinute(item)
+	}
+}
+
+/**
+* start: With a hook, hands it each minute a second after it ends, in its own goroutine, until stop
+**/
+func (m *Metrics) start() {
+	if m.onMinute == nil {
+		return
+	}
+
+	m.done = make(chan struct{})
+	go func() {
+		for {
+			next := time.Now().Truncate(time.Minute).Add(time.Minute + time.Second)
+			select {
+			case <-m.done:
+				return
+			case <-time.After(time.Until(next)):
+				m.flush(time.Now().Unix() / 60)
+			}
+		}
+	}()
+}
+
+/**
+* stop: Ends the loop of start and hands the hook what is left, the minute in course included
+**/
+func (m *Metrics) stop() {
+	if m.done == nil {
+		return
+	}
+
+	close(m.done)
+	m.done = nil
+	m.flush(math.MaxInt64)
+}
+
+/**
+* Reset: Starts every counter over; with a hook, the minute in course of each route is still handed to it
 **/
 func (m *Metrics) Reset() {
 	m.mu.Lock()
+	for _, route := range m.routes {
+		route.mu.Lock()
+		m.closeMinute(route)
+		route.mu.Unlock()
+	}
 	m.routes = make(map[string]*routeUsage)
 	m.mu.Unlock()
 

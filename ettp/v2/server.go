@@ -7,8 +7,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cgalvisleon/et/et"
@@ -24,6 +26,8 @@ import (
 
 const (
 	Version = "v0.0.2"
+	// ApiVersion: the version of the gateway's own routes (setHandler), like the version a service publishes with its routes
+	ApiVersion = 1
 )
 
 /**
@@ -85,6 +89,8 @@ type Server struct {
 	Packages      map[string]*Package               `json:"packages"`
 	Requests      map[string]*Resolver              `json:"requests"`
 	metrics       *Metrics                          `json:"-"`
+	handlers      []handlerRoute                    `json:"-"`
+	muHandlers    sync.Mutex                        `json:"-"`
 	allowOrigin   []string                          `json:"-"`
 	router        map[string]*Router                `json:"-"`
 	muRequests    sync.RWMutex                      `json:"-"`
@@ -102,6 +108,7 @@ type Server struct {
 	certFile      string                            `json:"-"`
 	keyFile       string                            `json:"-"`
 	debug         bool                              `json:"-"`
+	tenanted      atomic.Bool                       `json:"-"` // some route has a tenant's destination (tenant.go): only then the token is read to route
 }
 
 /**
@@ -355,7 +362,7 @@ func (s *Server) setSolver(kind TypeRouter, method, path, solver string, typeHea
 func (s *Server) setHandler(method, path string, handlerFn http.HandlerFunc, packageName string) (*Solver, error) {
 	path = fmt.Sprintf("%s/%s", s.Parent, path)
 	path = strings.ReplaceAll(path, "//", "/")
-	result, err := s.setSolver(TpHandler, method, path, "", TpKeepHeader, map[string]string{}, []string{}, 0, packageName, false)
+	result, err := s.setSolver(TpHandler, method, path, "", TpKeepHeader, map[string]string{}, []string{}, ApiVersion, packageName, false)
 	if err != nil {
 		return nil, err
 	}
@@ -454,11 +461,56 @@ func (s *Server) SetStatic(path, resolve, mode, fallback string, version int, pa
 }
 
 /**
+* handlerRoute: A route served by a handler of the process (Public/Private), kept so clear can mount it again
+**/
+type handlerRoute struct {
+	method, path, packageName string
+	handlerFn                 http.HandlerFunc
+	private                   bool
+}
+
+/**
+* mountHandler: Mounts a handler route; a private one with the authenticator
+* @param route handlerRoute
+* @return *Solver, error
+**/
+func (s *Server) mountHandler(route handlerRoute) (*Solver, error) {
+	result, err := s.setHandler(route.method, route.path, route.handlerFn, route.packageName)
+	if err != nil {
+		return nil, err
+	}
+
+	if route.private && s.authenticator != nil {
+		result.middlewares = append(result.middlewares, s.authenticator...)
+	}
+
+	return result, nil
+}
+
+/**
+* addHandler: Mounts a handler route and keeps it: a reset (clear) drops the routes and mounts these again, the
+* gateway's own (basicRoutes) and the ones the caller added before Start
+* @param route handlerRoute
+* @return *Solver, error
+**/
+func (s *Server) addHandler(route handlerRoute) (*Solver, error) {
+	result, err := s.mountHandler(route)
+	if err != nil {
+		return nil, err
+	}
+
+	s.muHandlers.Lock()
+	s.handlers = append(s.handlers, route)
+	s.muHandlers.Unlock()
+	return result, nil
+}
+
+/**
 * Public
 * @param method, path string, handlerFn http.HandlerFunc, packageName string
 **/
 func (s *Server) Public(method, path string, handlerFn http.HandlerFunc, packageName string) (*Solver, error) {
-	return s.setHandler(method, path, handlerFn, packageName)
+	return s.addHandler(handlerRoute{method: method, path: path, packageName: packageName, handlerFn: handlerFn})
 }
 
 /**
@@ -466,16 +518,16 @@ func (s *Server) Public(method, path string, handlerFn http.HandlerFunc, package
 * @param method, path string, handlerFn http.HandlerFunc, packageName string
 **/
 func (s *Server) Private(method, path string, handlerFn http.HandlerFunc, packageName string) (*Solver, error) {
-	result, err := s.setHandler(method, path, handlerFn, packageName)
-	if err != nil {
-		return nil, err
-	}
+	return s.addHandler(handlerRoute{method: method, path: path, packageName: packageName, handlerFn: handlerFn, private: true})
+}
 
-	if s.authenticator != nil {
-		result.middlewares = append(result.middlewares, s.authenticator...)
-	}
-
-	return result, nil
+/**
+* OnMinute: Hands fn what this replica served in each minute when it ends (metrics.go, History); call it before Start
+* @param fn func(MinuteUsage)
+**/
+func (s *Server) OnMinute(fn func(MinuteUsage)) {
+	s.metrics.onMinute = fn
+	s.metrics.host = s.Host
 }
 
 /**
@@ -532,6 +584,12 @@ func (s *Server) RemoveRouterById(id string, save bool) error {
 func (s *Server) FindResolver(r *http.Request) (*Resolver, error) {
 	method := r.Method
 
+	// The tenant of the token, before the lock (it reads the cache), only if some route has a tenant's destination
+	tenant := ""
+	if s.tenanted.Load() {
+		tenant = tenantOf(r)
+	}
+
 	s.muRoutes.RLock()
 	router, ok := s.router[method]
 	if !ok {
@@ -539,7 +597,7 @@ func (s *Server) FindResolver(r *http.Request) (*Resolver, error) {
 		return nil, errors.New(MSG_ROUTER_NOT_FOUND)
 	}
 
-	result, err := router.findResolver(r)
+	result, err := router.findResolver(r, tenant)
 	s.muRoutes.RUnlock()
 	if err != nil {
 		return nil, err
@@ -574,6 +632,7 @@ func (s *Server) Start() {
 		logs.Fatal(err)
 	}
 	s.Refresh()
+	s.metrics.start()
 	s.startPipe()
 	s.banner()
 
@@ -591,6 +650,7 @@ func (s *Server) Start() {
 * @return error
 **/
 func (s *Server) Close() {
+	s.metrics.stop()
 	if s.svr != nil {
 		s.svr.Close()
 
@@ -603,17 +663,23 @@ func (s *Server) Close() {
 }
 
 /**
-* clear: Leaves only the routes of the gateway itself (basicRoutes)
+* clear: Leaves only the routes served by handlers of the process (basicRoutes and the ones of the caller)
 **/
 func (s *Server) clear() {
 	s.muRoutes.Lock()
 	s.router = make(map[string]*Router)
 	s.Solvers = make(map[string]*Solver)
 	s.Packages = make(map[string]*Package)
+	s.tenanted.Store(false)
 	s.muRoutes.Unlock()
 
-	if err := s.basicRoutes(); err != nil {
-		logs.Fatal(err)
+	s.muHandlers.Lock()
+	handlers := slices.Clone(s.handlers)
+	s.muHandlers.Unlock()
+	for _, route := range handlers {
+		if _, err := s.mountHandler(route); err != nil {
+			logs.Fatal(err)
+		}
 	}
 }
 

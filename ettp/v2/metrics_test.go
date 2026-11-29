@@ -2,6 +2,7 @@ package ettp
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -199,5 +200,99 @@ func TestGetRoutes(t *testing.T) {
 	}
 	if len(result.ArrayJson("requests")) != 1 {
 		t.Fatalf("requests in flight (this one): %v", result["requests"])
+	}
+}
+
+/**
+* TestOnMinute: with a hook, each route counts its minute apart; flush hands only the ended minutes and the minute in
+* course with math.MaxInt64 (Close), own routes marked; Reset keeps the minute in course for the hook
+**/
+func TestOnMinute(t *testing.T) {
+	s := newMetricsServer(t)
+	var got []MinuteUsage
+	s.OnMinute(func(item MinuteUsage) { got = append(got, item) })
+	serve(t, s, GET, "/api/ok")
+	serve(t, s, GET, "/api/ok")
+	serve(t, s, POST, "/api/fail")
+	serve(t, s, GET, "/api/version")
+
+	s.metrics.flush(time.Now().Unix() / 60)
+	if len(got) != 0 {
+		t.Fatalf("the minute in course was handed: %v", got)
+	}
+	s.metrics.flush(math.MaxInt64)
+	if len(got) != 1 || got[0].Host != s.Host || got[0].Minute.Second() != 0 {
+		t.Fatalf("minutes: %v", got)
+	}
+	routes := map[string]RouteMinute{}
+	for _, route := range got[0].Routes {
+		routes[route.Id] = route
+	}
+	ok := routes["GET:/api/ok"]
+	if ok.Requests != 2 || ok.Status[1] != 2 || ok.Package != "svc" || ok.Own || len(ok.Buckets) != len(latencyBounds)+1 {
+		t.Fatalf("GET:/api/ok: %+v", ok)
+	}
+	if fail := routes["POST:/api/fail"]; fail.Status[4] != 1 {
+		t.Fatalf("POST:/api/fail: %+v", fail)
+	}
+	if version := routes["GET:/api/version"]; !version.Own || version.Requests != 1 {
+		t.Fatalf("GET:/api/version: %+v", version)
+	}
+
+	got = nil
+	s.metrics.flush(math.MaxInt64)
+	if len(got) != 0 {
+		t.Fatalf("a minute was handed twice: %v", got)
+	}
+	serve(t, s, GET, "/api/ok")
+	s.metrics.Reset()
+	s.metrics.flush(math.MaxInt64)
+	if len(got) != 1 || len(got[0].Routes) != 1 || got[0].Routes[0].Requests != 1 {
+		t.Fatalf("after Reset: %v", got)
+	}
+}
+
+/**
+* TestP95Buckets: P95 of added histograms is the one of all their requests
+**/
+func TestP95Buckets(t *testing.T) {
+	a, b := usage{}, usage{}
+	for range 90 {
+		a.add(200, 3)
+	}
+	for range 10 {
+		b.add(200, 400)
+	}
+	sum := make([]int64, len(a.buckets))
+	for i := range sum {
+		sum[i] = a.buckets[i] + b.buckets[i]
+	}
+	if got := P95(sum, 400); got != 400 {
+		t.Fatalf("P95 = %v, want 400 (bucket of 500 ms capped at the max)", got)
+	}
+	if got := P95(make([]int64, len(sum)), 0); got != 0 {
+		t.Fatalf("P95 of nothing = %v", got)
+	}
+}
+
+/**
+* TestClearKeepsHandlers: a reset (clear) drops the published routes and mounts again the handlers of the process, the
+* gateway's own and the ones the caller added
+**/
+func TestClearKeepsHandlers(t *testing.T) {
+	s := newMetricsServer(t)
+	s.Private(GET, "/metrics/history", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"ok":true}`)) }, s.Name)
+	if _, err := s.SetRouter(GET, "/api/svc/x", "http://localhost:1/x", 0, et.Json{}, nil, 1, "svc", false); err != nil {
+		t.Fatal(err)
+	}
+	s.clear()
+	if code, body := serve(t, s, GET, "/api/metrics/history"); code != http.StatusOK || !body.Bool("ok") {
+		t.Fatalf("GET /metrics/history after clear = %d %s", code, body.ToString())
+	}
+	if code, _ := serve(t, s, GET, "/api/version"); code != http.StatusOK {
+		t.Fatalf("GET /version after clear = %d", code)
+	}
+	if _, ok := s.Solvers["GET:/api/svc/x"]; ok {
+		t.Fatal("a published route survived clear")
 	}
 }

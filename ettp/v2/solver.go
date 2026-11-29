@@ -80,7 +80,9 @@ func (t TpHeader) String() string {
 /**
 * Solver: One route of the gateway (ID = METHOD:path): a local handler (TpHandler), a proxied URL (TpApiRest)
 * with its header policy, version and package, or the files of an origin (TpStatic, path and resolve ending in /*)
-* with its Mode and, for a SPA, the Fallback file of the paths without an extension.
+* with its Mode and, for a SPA, the Fallback file of the paths without an extension. Tenants are the destinations of the
+* tenants with a dedicated instance (tenant → resolve, tenant.go): a request whose token carries one goes there, the
+* rest to Solver (empty while only dedicated instances announced the route).
 **/
 type Solver struct {
 	ID            string                            `json:"id"`
@@ -95,6 +97,7 @@ type Solver struct {
 	PackageName   string                            `json:"package_name"`
 	Mode          string                            `json:"mode,omitempty"`
 	Fallback      string                            `json:"fallback,omitempty"`
+	Tenants       map[string]string                 `json:"tenants,omitempty"`
 	middlewares   []func(http.Handler) http.Handler `json:"-"`
 	handlerFn     http.HandlerFunc                  `json:"-"`
 }

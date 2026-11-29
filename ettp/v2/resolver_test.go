@@ -26,7 +26,7 @@ func TestResolverQuery(t *testing.T) {
 		if tc.solver == "http://svc:3503/api/tenancy/{id}" {
 			params["{id}"] = "abc"
 		}
-		resolver, err := newResolver(r, &Solver{Solver: tc.solver}, params)
+		resolver, err := newResolver(r, &Solver{Solver: tc.solver}, params, "")
 		if err != nil {
 			t.Fatal(err)
 		}

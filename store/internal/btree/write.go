@@ -2,6 +2,7 @@ package btree
 
 import (
 	"errors"
+	"sync"
 
 	"github.com/cgalvisleon/et/store/internal/buffer"
 	"github.com/cgalvisleon/et/store/internal/page"
@@ -23,25 +24,26 @@ func (t *BTree) Write(id string, w Write) (Result, error) {
 	if err := checkWrite(id, w); err != nil {
 		return Result{}, err
 	}
-	item := encodeEntry2([]byte(id), w) // la forma 2 con el id entero: el delta de KindLeafWrite
+	wb := getWriteBufs(id, w)
+	defer putWriteBufs(wb)
 	k := searchKey([]byte(id))
 	defer t.guard.leave(t.guard.enter())
 	var hs hints
 	defer t.flushHints(&hs)
 	prep := beforeSplit{prune: t.horizon != nil, grow: t.grower != nil, recode: true}
 	for {
-		h, n, rootLevel, err := t.leafForWrite(k, len(item))
-		var fe *finishError
-		if errors.As(err, &fe) {
+		h, n, rootLevel, err := t.leafForWrite(k, len(wb.item()))
+		if err != nil {
+			var fe *finishError // solo con error: el destino de errors.As se va al heap
+			if !errors.As(err, &fe) {
+				return Result{}, err
+			}
 			if err := t.finishSplit(fe.block); err != nil {
 				return Result{}, err
 			}
 			continue
 		}
-		if err != nil {
-			return Result{}, err
-		}
-		res, done, err := t.writeLeaf(h, n, k, item, w, rootLevel, &hs, &prep)
+		res, done, err := t.writeLeaf(h, n, k, wb, w, rootLevel, &hs, &prep)
 		if err != nil || done {
 			return res, err
 		}
@@ -89,12 +91,12 @@ func (t *BTree) tryFastLeaf(k key, size int) (buffer.Handle, node, bool) {
 /**
 * writeLeaf hace los pasos 3 a 9 sobre la hoja ya bloqueada, y la suelta.
 * @param h buffer.Handle, n node: la hoja, bloqueada en exclusivo
-* @param k key: searchKey(id), item []byte: la entrada sin lsn, w Write, rootLevel uint32
+* @param k key: searchKey(id), wb *writeBufs: la entrada sin lsn y el gancho UnderLock, w Write, rootLevel uint32
 * @param hs *hints: las marcas de visibilidad que se ponen al mirar las versiones
 * @param prep *beforeSplit: lo que todavía se puede intentar antes de partir (una vez cada cosa por Write)
 * @return Result, bool: false si la hoja se partió (o se soltó para extender) y hay que volver a bajar, error
 **/
-func (t *BTree) writeLeaf(h buffer.Handle, n node, k key, item []byte, w Write, rootLevel uint32, hs *hints, prep *beforeSplit) (Result, bool, error) {
+func (t *BTree) writeLeaf(h buffer.Handle, n node, k key, wb *writeBufs, w Write, rootLevel uint32, hs *hints, prep *beforeSplit) (Result, bool, error) {
 	pos, err := n.lowerBound(k)
 	if err != nil {
 		h.Release()
@@ -128,7 +130,7 @@ func (t *BTree) writeLeaf(h buffer.Handle, n node, k key, item []byte, w Write, 
 			return Result{}, true, err
 		}
 	}
-	if !fits(n.p, len(item)-len(n.pre)) {
+	if !fits(n.p, len(wb.item())-len(n.pre)) {
 		if prep.prune && !prep.horizonRead {
 			// El horizonte (xact OldestActive en el motor) toma el mutex de las transacciones y las recorre: se lee
 			// con la hoja suelta y se vuelve a bajar. Uno ya viejo al podar solo poda menos (tarea 129 de F-23)
@@ -147,7 +149,7 @@ func (t *BTree) writeLeaf(h buffer.Handle, n node, k key, item []byte, w Write, 
 				return Result{}, true, err
 			}
 			if removed > 0 { // la hoja cambió: se vuelve a buscar la posición y la última versión
-				return t.writeLeaf(h, n, k, item, w, rootLevel, hs, prep)
+				return t.writeLeaf(h, n, k, wb, w, rootLevel, hs, prep)
 			}
 		}
 		if prep.recode && n.v2 {
@@ -161,7 +163,7 @@ func (t *BTree) writeLeaf(h buffer.Handle, n node, k key, item []byte, w Write, 
 					return Result{}, true, err
 				}
 				if ok {
-					return t.writeLeaf(h, nn, k, item, w, rootLevel, hs, prep)
+					return t.writeLeaf(h, nn, k, wb, w, rootLevel, hs, prep)
 				}
 			}
 		}
@@ -183,8 +185,8 @@ func (t *BTree) writeLeaf(h buffer.Handle, n node, k key, item []byte, w Write, 
 	if w.Commit {
 		flags |= wal.FlagCommit
 	}
-	refs := []wal.BlockRef{{Delta: leafWriteDelta(pos, item)}}
-	res, err := t.logChange(wal.KindLeafWrite, w.XID, flags, refs, []buffer.Handle{h}, underLockOf(w, delta))
+	refs := []wal.BlockRef{{Delta: wb.leafWrite(pos)}}
+	res, err := t.logChange(wal.KindLeafWrite, w.XID, flags, refs, []buffer.Handle{h}, wb.underLockFor(w, delta))
 	h.Release()
 	if err != nil {
 		return Result{}, true, err
@@ -277,17 +279,78 @@ func (t *BTree) clearVisible(n node) error {
 	return t.vm.Clear(t.file, n.blk)
 }
 
+// writeBufs son los búferes de una Write, reusados entre escrituras (writeBufsPool) para no asignarlos en cada una:
+// el delta de KindLeafWrite y el gancho UnderLock con el delta de Count. Al volver de Write nada los referencia: el
+// WAL copia el registro al reservarlo y la hoja copia la entrada al aplicarla.
+type writeBufs struct {
+	delta      []byte                        // número del ítem (2) + la entrada de la forma 2 con el id entero
+	count      func(lsn page.LSN, delta int) // Write.UnderLock de la escritura en curso
+	countDelta int
+	underLock  func(lsn page.LSN) // = runUnderLock, armada una vez al crear el búfer
+}
+
+// maxPooledDelta es el mayor búfer de delta que vuelve al pool (las entradas en línea miden hasta MaxEntrySize).
+const maxPooledDelta = 4 << 10
+
+// writeBufsPool guarda los writeBufs libres.
+var writeBufsPool = sync.Pool{New: func() any {
+	wb := &writeBufs{}
+	wb.underLock = wb.runUnderLock
+	return wb
+}}
+
 /**
-* underLockOf adapta Write.UnderLock a la firma de wal.Log.Reserve, con el delta de Count ya decidido.
+* getWriteBufs toma un writeBufs del pool con la entrada de la forma 2 de la escritura (appendEntry2) detrás de los
+* 2 bytes del número del ítem.
+* @param id string, w Write
+* @return *writeBufs
+**/
+func getWriteBufs(id string, w Write) *writeBufs {
+	wb := writeBufsPool.Get().(*writeBufs)
+	wb.delta = appendEntry2(append(wb.delta[:0], 0, 0), id, w)
+	return wb
+}
+
+/**
+* putWriteBufs devuelve wb al pool, sin el gancho de la escritura.
+* @param wb *writeBufs
+**/
+func putWriteBufs(wb *writeBufs) {
+	wb.count, wb.countDelta = nil, 0
+	if cap(wb.delta) > maxPooledDelta {
+		wb.delta = nil
+	}
+	writeBufsPool.Put(wb)
+}
+
+// item es la entrada sin lsn.
+func (wb *writeBufs) item() []byte { return wb.delta[2:] }
+
+/**
+* leafWrite completa el delta de KindLeafWrite con el número del ítem (como leafWriteDelta, sin copiar la entrada).
+* @param off page.OffsetNumber
+* @return []byte: el delta; vale hasta putWriteBufs
+**/
+func (wb *writeBufs) leafWrite(off page.OffsetNumber) []byte {
+	le.PutUint16(wb.delta, uint16(off)|leafWriteForm2)
+	return wb.delta
+}
+
+/**
+* underLockFor adapta Write.UnderLock a la firma de wal.Log.Reserve, con el delta de Count ya decidido.
 * @param w Write, delta int
 * @return func(lsn page.LSN): nil si w no tiene UnderLock
 **/
-func underLockOf(w Write, delta int) func(lsn page.LSN) {
+func (wb *writeBufs) underLockFor(w Write, delta int) func(lsn page.LSN) {
 	if w.UnderLock == nil {
 		return nil
 	}
-	return func(lsn page.LSN) { w.UnderLock(lsn, delta) }
+	wb.count, wb.countDelta = w.UnderLock, delta
+	return wb.underLock
 }
+
+// runUnderLock corre el gancho de la escritura en curso (lo llama wal.Log.Reserve bajo su writeMu).
+func (wb *writeBufs) runUnderLock(lsn page.LSN) { wb.count(lsn, wb.countDelta) }
 
 /**
 * decide aplica la condición de la escritura a la última versión que cuenta. Remove (lápida) de un id sin versión

@@ -55,12 +55,20 @@ var (
 	MSG_SEARCH_INVALID           = "invalid search %s: %s"
 	MSG_SEARCH_ONLY_SEARCH       = "the field %s is a search: it goes only in a search condition or in the order by"
 	MSG_FULLTEXT_UNDEFINED       = "the model %s has no full_text: define its fields to search it"
+	MSG_READONLY_UNSUPPORTED     = "the driver %s cannot run a read-only query"
+	MSG_READONLY_ONE_STATEMENT   = "a read-only query is one SELECT statement"
+	MSG_READONLY_TABLE           = "the query reads %s, which it may not read"
+	MSG_READONLY_FUNCTION        = "the query calls %s as a table, which it may not do"
 )
 
 func init() {
 	lang := envar.GetStr("LANG", "en")
 
 	if lang == "es" {
+		MSG_READONLY_UNSUPPORTED = "el driver %s no puede correr una consulta de solo lectura"
+		MSG_READONLY_ONE_STATEMENT = "una consulta de solo lectura es una sola sentencia SELECT"
+		MSG_READONLY_TABLE = "la consulta lee %s, que no puede leer"
+		MSG_READONLY_FUNCTION = "la consulta llama %s como tabla, lo que no puede hacer"
 		MSG_ATRIB_REQUIRED = "atributo (%s) es requerido"
 		MSG_DB_IS_NIL = "base de datos es nula"
 		MSG_DRIVER_NOT_FOUND = "driver no encontrado"

@@ -112,7 +112,7 @@ func (s *Server) load() error {
 			continue
 		}
 
-		s.setSolver(
+		result, err := s.setSolver(
 			solver.Kind,
 			solver.Method,
 			solver.Path,
@@ -124,6 +124,12 @@ func (s *Server) load() error {
 			solver.PackageName,
 			false,
 		)
+		if err == nil && len(solver.Tenants) > 0 {
+			s.muRoutes.Lock()
+			result.Tenants = solver.Tenants
+			s.muRoutes.Unlock()
+			s.tenanted.Store(true)
+		}
 	}
 
 	return nil

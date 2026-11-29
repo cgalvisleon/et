@@ -106,7 +106,8 @@ func (e *Engine) createIn(b *Batch, name string) (*Store, error) {
 		return nil, err
 	}
 	e.ddlLSN.Store(uint64(e.log.LastLSN())) // el catálogo que guarde un checkpoint tiene también su KindInitStore
-	s := &Store{e: e, name: name, file: entry.File, tree: tree, creator: b.xid}
+	s := newStore(e, name, entry.File, tree)
+	s.creator = b.xid
 	e.handles[name] = s
 	b.creates = append(b.creates, s)
 	b.wrote = true

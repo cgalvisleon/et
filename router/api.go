@@ -39,24 +39,26 @@ var (
 * limited and published to the gateway and to the endpoint catalog.
 **/
 type Api struct {
-	Name                string                                                           `json:"name"`
-	Path                string                                                           `json:"path"`
-	Version             int                                                              `json:"version"`
-	Host                string                                                           `json:"host"`
-	Port                int                                                              `json:"port"`
-	Rpc                 int                                                              `json:"rpc"`
-	Addr                string                                                           `json:"addr"`
-	Router              *chi.Mux                                                         `json:"router"`
-	LimitRate           int64                                                            `json:"limitRate"`
-	AppId               string                                                           `json:"appId"`
-	authentication      []func(http.Handler) http.Handler                                `json:"-"`
-	idempotency         []func(http.Handler) http.Handler                                `json:"-"`
-	authorization       func(method, path string) func(http.Handler) http.Handler        `json:"-"`
-	registerEndpoint    func(packageName, group, method, path, name, appId string) error `json:"-"`
-	errorStatusNotFound []string                                                         `json:"-"`
-	endpoints           []Endpoint                                                       `json:"-"`
-	rpcStarted          bool                                                             `json:"-"`
-	mcp                 *MCPConfig                                                       `json:"-"`
+	Name                 string                                                           `json:"name"`
+	Path                 string                                                           `json:"path"`
+	Version              int                                                              `json:"version"`
+	Host                 string                                                           `json:"host"`
+	Port                 int                                                              `json:"port"`
+	Rpc                  int                                                              `json:"rpc"`
+	Addr                 string                                                           `json:"addr"`
+	Router               *chi.Mux                                                         `json:"router"`
+	LimitRate            int64                                                            `json:"limitRate"`
+	AppId                string                                                           `json:"appId"`
+	authentication       []func(http.Handler) http.Handler                                `json:"-"`
+	idempotency          []func(http.Handler) http.Handler                                `json:"-"`
+	authorization        func(method, path string) func(http.Handler) http.Handler        `json:"-"`
+	registerEndpoint     func(packageName, group, method, path, name, appId string) error `json:"-"`
+	errorStatusNotFound  []string                                                         `json:"-"`
+	errorStatusForbidden []string                                                         `json:"-"`
+	errorStatusConflict  []string                                                         `json:"-"`
+	endpoints            []Endpoint                                                       `json:"-"`
+	rpcStarted           bool                                                             `json:"-"`
+	mcp                  *MCPConfig                                                       `json:"-"`
 }
 
 /**
@@ -145,6 +147,22 @@ func (s *Api) rateLimitMiddleware(next http.Handler) http.Handler {
 **/
 func (s *Api) AddErrorStatusNotFound(statuses ...string) {
 	s.errorStatusNotFound = append(s.errorStatusNotFound, statuses...)
+}
+
+/**
+* AddErrorStatusForbidden: The messages of the errors answered with 403 (a rule of the model the token does not meet)
+* @param statuses ...string
+**/
+func (s *Api) AddErrorStatusForbidden(statuses ...string) {
+	s.errorStatusForbidden = append(s.errorStatusForbidden, statuses...)
+}
+
+/**
+* AddErrorStatusConflict: The messages of the errors answered with 409 (the request clashes with what is already stored)
+* @param statuses ...string
+**/
+func (s *Api) AddErrorStatusConflict(statuses ...string) {
+	s.errorStatusConflict = append(s.errorStatusConflict, statuses...)
 }
 
 /**
@@ -247,7 +265,8 @@ func (s *Api) ListEndpoints(r *http.Request, body et.Json) (et.Items, error) {
 /**
 * MountRpc: Mounts the methods of services (net/rpc, "Struct.Method") in the RPC server of the Api, on its Rpc port, and
 * starts it the first time; with Rpc 0 it does nothing. The host announced to the others is RPC_HOST, the Host of the Api
-* or localhost: the address where the other services reach it
+* or localhost (without its scheme): the address where the other services reach it. In a dedicated instance (TENANT_ID)
+* it is also announced with its tenant (jrpc.Announce): the calls with that tenant_id go to it
 * @param services any
 * @return error
 **/
@@ -259,6 +278,13 @@ func (s *Api) MountRpc(services any) error {
 	host := cmp.Or(envar.GetStr("RPC_HOST", ""), s.Host, "localhost")
 	if _, err := jrpc.Mount(host, s.Rpc, services, s.Name); err != nil {
 		return err
+	}
+
+	// A dedicated instance (TENANT_ID) announces its RPC address with its tenant: the calls with that tenant_id come here
+	if tenant := TenantId(); tenant != "" {
+		if err := jrpc.Announce(tenant); err != nil {
+			logs.Alert(err)
+		}
 	}
 
 	if s.rpcStarted {
@@ -406,10 +432,15 @@ func (s *Api) readBody(r *http.Request) (et.Json, error) {
 * @param w http.ResponseWriter, r *http.Request, err error
 **/
 func (s *Api) fail(w http.ResponseWriter, r *http.Request, err error) {
-	// 404 si no se encontró; 400 lo demás. Los MSG_* se traducen al arrancar, así que se compara el texto
+	// 404 si no se encontró, 403 si el token no cumple una regla del modelo, 409 si choca con lo guardado; 400 lo demás. Los MSG_* se traducen al
+	// arrancar, así que se compara el texto
 	status := http.StatusBadRequest
 	if slices.Contains(s.errorStatusNotFound, err.Error()) {
 		status = http.StatusNotFound
+	} else if slices.Contains(s.errorStatusForbidden, err.Error()) {
+		status = http.StatusForbidden
+	} else if slices.Contains(s.errorStatusConflict, err.Error()) {
+		status = http.StatusConflict
 	}
 	response.HTTPError(w, r, status, err.Error())
 }

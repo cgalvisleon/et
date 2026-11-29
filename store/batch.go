@@ -393,13 +393,13 @@ func (s *Store) writeInRound(b *Batch, id string, c change) (bool, page.XID, err
 **/
 func (s *Store) batchLeaf(b *Batch, id string, w btree.Write) (bool, page.XID, error) {
 	res, err := s.tree.Write(id, w)
-	var wait *btree.WaitError
-	switch {
-	case errors.As(err, &wait):
-		return false, wait.XID, nil
-	case errors.Is(err, btree.ErrSerialization):
-		return false, 0, ErrSerialization
-	case err != nil:
+	if err != nil {
+		if xid := waitXID(err); xid != 0 {
+			return false, xid, nil
+		}
+		if errors.Is(err, btree.ErrSerialization) {
+			return false, 0, ErrSerialization
+		}
 		return false, 0, s.e.writeError(err)
 	}
 	if res.Applied {

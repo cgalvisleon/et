@@ -346,3 +346,36 @@ func TestMetaMetadataTooLong(t *testing.T) {
 		t.Errorf("largo %d", utf8.RuneCountInString(raw))
 	}
 }
+
+/**
+* TestMetaUrlButton: el parámetro de un botón URL de templateData va como componente button url con su índice, y al crear la plantilla el botón
+* lleva su url y su ejemplo
+* @param t *testing.T
+**/
+func TestMetaUrlButton(t *testing.T) {
+	template := et.Json{
+		"templateName": "invitacion_cuenta",
+		"templateData": et.Json{
+			"body":    et.Json{"placeholders": []string{"Ana"}},
+			"buttons": []et.Json{{"type": "URL", "parameter": "tk1"}},
+		},
+	}
+	result := metaTemplateOf(template, "")
+	if len(result.Components) != 2 {
+		t.Fatalf("components %+v", result.Components)
+	}
+	button := result.Components[1]
+	if button.Type != "button" || button.SubType != "url" || button.Index != "0" || button.Parameters[0].Text != "tk1" {
+		t.Errorf("button %+v", button)
+	}
+
+	structure := et.Json{
+		"body":    et.Json{"text": "Hola {{1}}"},
+		"buttons": []et.Json{{"type": "URL", "text": "Abrir", "url": "https://a.example.com/invite?token={{1}}", "urlExample": "https://a.example.com/invite?token=abc"}},
+	}
+	components := metaSpecOf(structure)
+	buttons := components[len(components)-1].Buttons
+	if len(buttons) != 1 || buttons[0].Type != "URL" || buttons[0].Url != "https://a.example.com/invite?token={{1}}" || len(buttons[0].Example) != 1 {
+		t.Errorf("buttons %+v", buttons)
+	}
+}

@@ -117,6 +117,9 @@ func readLeafContent(old page.Page) (leafContent, error) {
 		return leafContent{}, err
 	}
 	c := leafContent{o: o, flags: old.Flags(), prune: old.PruneXID()}
+	if count := int(n.maxOff()) - int(n.firstData()) + 1; count > 0 {
+		c.entries = make([]entry, 0, count)
+	}
 	if !n.rightmost() {
 		hk, err := n.highKey()
 		if err != nil {
@@ -262,7 +265,9 @@ func (c leafContent) write2(p page.Page, prefixLen int) error {
 * @return error: ErrBadRecord
 **/
 func applyLeafRewrite(p page.Page, delta []byte) error {
-	old := append(page.Page(nil), p...)
+	box := copyPage(p)
+	defer releasePage(box)
+	old := *box
 	c, err := readLeafContent(old)
 	if err == nil {
 		err = c.write2(p, int(le.Uint16(delta)))

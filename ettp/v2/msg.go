@@ -10,4 +10,5 @@ const (
 	MSG_STATIC_NOT_VALID      = "a static route and its resolve end in /*: %s → %s"
 	MSG_MODE_NOT_VALID        = "the mode of a static route is proxy or redirect: %s"
 	MSG_METRICS_RESET         = "Metrics reset"
+	MSG_TENANT_RELEASED       = "The tenant goes back to the shared instance"
 )

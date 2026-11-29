@@ -137,6 +137,9 @@
 // Cada registro sigue el orden de un cambio (store/doc.go): páginas bloqueadas en exclusivo → registro con las
 // imágenes que hagan falta → wal.Log.Reserve (ErrNeedImage: agregar la imagen y repetir) → aplicar con la misma función
 // que rehace (applyBlock) → pd_lsn y MarkDirty → soltar → Write. Todos los bloques son del fork principal de un store.
+// Lo que vive solo durante un cambio se reusa (sync.Pool, tarea 139 de F-23): el wal.Record de logChange (Reserve lo
+// copia y no lo guarda), el delta y el gancho UnderLock de Write (writeBufs) y la copia de la página que leen
+// applySplitLeft y applyLeafRewrite (pageCopies); vuelven al pool cuando nada los referencia.
 //
 //	Kind             bloques                                   delta
 //	KindInitStore    0: meta (bloque 0), BlockWillInit         root(4) = 1 + frozenXID(8) + flags(4) (formato 2;

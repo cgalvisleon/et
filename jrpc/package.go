@@ -7,13 +7,15 @@ import (
 )
 
 /**
-* Solver: Where a method is served and its input and output types.
+* Solver: Where a method is served, the package that serves it (the dedicated instances of a tenant are looked up by it:
+* tenant.go; empty, the call does not look for them) and its input and output types.
 **/
 type Solver struct {
-	Host   string   `json:"host"`
-	Port   int      `json:"port"`
-	Inputs []string `json:"inputs"`
-	Output []string `json:"output"`
+	Package string   `json:"package,omitempty"`
+	Host    string   `json:"host"`
+	Port    int      `json:"port"`
+	Inputs  []string `json:"inputs"`
+	Output  []string `json:"output"`
 }
 
 /**
@@ -34,7 +36,7 @@ type Package struct {
 func newPackage(name, host string, port int) *Package {
 	return &Package{
 		Name:    name,
-		Host:    host,
+		Host:    hostOf(host),
 		Port:    port,
 		Solvers: make(map[string]*Solver),
 	}
@@ -66,10 +68,11 @@ func (s *Package) ToJson() et.Json {
 **/
 func (s *Package) Add(method string, inputs []string, output []string) *Solver {
 	result := &Solver{
-		Host:   s.Host,
-		Port:   s.Port,
-		Inputs: inputs,
-		Output: output,
+		Package: s.Name,
+		Host:    s.Host,
+		Port:    s.Port,
+		Inputs:  inputs,
+		Output:  output,
 	}
 	s.Solvers[method] = result
 	return result

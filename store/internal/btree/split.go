@@ -162,8 +162,7 @@ func planSplit(n node, pos page.OffsetNumber) (splitPlan, error) {
 		if !n.leaf() {
 			right += page.SpaceFor(PivotHeaderSize) - page.SpaceFor(len(items[s]))
 		}
-		hk := splitKey(n.leaf(), keys[s-1], keys[s])
-		if left+prefixItem+page.SpaceFor(PivotHeaderSize+len(hk.id)) > capacity || right > capacity {
+		if left+prefixItem+page.SpaceFor(PivotHeaderSize+splitKeyLen(n.leaf(), keys[s-1], keys[s])) > capacity || right > capacity {
 			continue
 		}
 		if diff := abs(left - target); best < 0 || diff < bestDiff {
@@ -248,6 +247,18 @@ func splitKey(leaf bool, last, first key) key {
 		return separator(last, first)
 	}
 	return cloneKey(first)
+}
+
+/**
+* splitKeyLen es len(splitKey(leaf, last, first).id) sin armar la clave: planSplit lo mira en cada punto posible.
+* @param leaf bool, last, first key
+* @return int
+**/
+func splitKeyLen(leaf bool, last, first key) int {
+	if leaf && compareIDs(last, first) != 0 {
+		return commonPrefixKeys(last, first) + 1
+	}
+	return len(first.pre) + len(first.id)
 }
 
 /**

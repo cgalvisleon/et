@@ -2,6 +2,7 @@ package btree
 
 import (
 	"bytes"
+	"sync"
 
 	"github.com/cgalvisleon/et/store/internal/page"
 	"github.com/cgalvisleon/et/store/internal/wal"
@@ -194,6 +195,30 @@ func insertAt(kind wal.Kind, p page.Page, off page.OffsetNumber, item []byte) er
 	return nil
 }
 
+// pageCopies guarda copias de trabajo de una página (*page.Page de page.Size): applySplitLeft y applyLeafRewrite
+// arman la hoja de nuevo leyendo de una copia que solo usan dentro de la función.
+var pageCopies = sync.Pool{New: func() any {
+	p := make(page.Page, page.Size)
+	return &p
+}}
+
+/**
+* copyPage copia p en una copia de trabajo de pageCopies.
+* @param p page.Page
+* @return *page.Page: se devuelve con releasePage cuando nada la referencia
+**/
+func copyPage(p page.Page) *page.Page {
+	c := pageCopies.Get().(*page.Page)
+	copy(*c, p)
+	return c
+}
+
+/**
+* releasePage devuelve la copia al pool.
+* @param c *page.Page
+**/
+func releasePage(c *page.Page) { pageCopies.Put(c) }
+
 /**
 * applySplitLeft rehace la izquierda de una partición: conserva sus primeros keep ítems de datos, pone la clave alta
 * nueva, enlaza a la derecha nueva y se marca OpaqueIncompleteSplit (el enlace en el padre llega en otro registro).
@@ -204,7 +229,9 @@ func insertAt(kind wal.Kind, p page.Page, off page.OffsetNumber, item []byte) er
 **/
 func applySplitLeft(p page.Page, delta []byte) error {
 	d, _ := parseSplitLeft(delta)
-	old := append(page.Page(nil), p...)
+	box := copyPage(p)
+	defer releasePage(box)
+	old := *box
 	o, err := old.Opaque()
 	if err != nil {
 		return badRecord(wal.KindSplit, err.Error())

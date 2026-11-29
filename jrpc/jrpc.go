@@ -146,18 +146,14 @@ func call(host string, port int, method string, args any, reply any) error {
 }
 
 /**
-* Call
+* Call: Calls a method where it is served; with a tenant_id in args, at the dedicated instance of that tenant if it
+* has one (tenant.go)
 * @param method string, args any
 * @return (any, error)
 **/
 func Call(method string, args any) (any, error) {
-	solver, err := GetSolver(method)
-	if err != nil {
-		return nil, err
-	}
-
 	var reply any
-	err = call(solver.Host, solver.Port, method, args, &reply)
+	err := callTo(method, args, &reply)
 	if err != nil {
 		return nil, err
 	}
@@ -171,13 +167,8 @@ func Call(method string, args any) (any, error) {
 * @return (et.Json, error)
 **/
 func CallJson(method string, args et.Json) (et.Json, error) {
-	solver, err := GetSolver(method)
-	if err != nil {
-		return et.Json{}, err
-	}
-
 	var reply et.Json
-	err = call(solver.Host, solver.Port, method, args, &reply)
+	err := callTo(method, args, &reply)
 	if err != nil {
 		return et.Json{}, err
 	}
@@ -191,13 +182,8 @@ func CallJson(method string, args et.Json) (et.Json, error) {
 * @return (et.Items, error)
 **/
 func CallItems(method string, args et.Json) (et.Items, error) {
-	solver, err := GetSolver(method)
-	if err != nil {
-		return et.Items{}, err
-	}
-
 	var reply et.Items
-	err = call(solver.Host, solver.Port, method, args, &reply)
+	err := callTo(method, args, &reply)
 	if err != nil {
 		return et.Items{}, err
 	}
@@ -211,13 +197,8 @@ func CallItems(method string, args et.Json) (et.Items, error) {
 * @return (et.Item, error)
 **/
 func CallItem(method string, args et.Json) (et.Item, error) {
-	solver, err := GetSolver(method)
-	if err != nil {
-		return et.Item{}, err
-	}
-
 	var reply et.Item
-	err = call(solver.Host, solver.Port, method, args, &reply)
+	err := callTo(method, args, &reply)
 	if err != nil {
 		return et.Item{}, err
 	}

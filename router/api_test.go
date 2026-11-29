@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -51,6 +52,23 @@ func TestItemMultipart(t *testing.T) {
 	for _, want := range []string{`"name":"a.txt"`, `"content":"hola"`, `"owner":"a"`, `"body":0`} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Fatalf("%s does not contain %s", rec.Body.String(), want)
+		}
+	}
+}
+
+// TestFailStatus: fail responde 404, 403 o 409 a los mensajes registrados y 400 a lo demás
+func TestFailStatus(t *testing.T) {
+	api := NewApi("test", "/api/test", "localhost", 0, 0, 1)
+	api.AddErrorStatusNotFound("not found")
+	api.AddErrorStatusForbidden("forbidden")
+	api.AddErrorStatusConflict("conflict")
+	cases := map[string]int{"not found": 404, "forbidden": 403, "conflict": 409, "other": 400}
+	for message, want := range cases {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		api.fail(w, r, errors.New(message))
+		if w.Code != want {
+			t.Errorf("%s: status %d, se esperaba %d", message, w.Code, want)
 		}
 	}
 }

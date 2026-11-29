@@ -223,6 +223,10 @@
 // segmento (rotate, Close) espera con waitPublished a que todo lo reservado esté escrito antes de su fsync. Orden:
 // writeMu → drainMu → pubMu; leadMu es una hoja; syncMu lo toman el líder, rotate y Close.
 //
+// Reserve codifica el registro en un búfer de recBufs (sync.Pool por tamaño: 1 KB y 16 KB; uno más grande es propio)
+// y writeRun lo devuelve apenas su pwrite volvió: el registro pendiente no se puede reusar antes, y después nadie lo lee
+// (tarea 139 de F-23).
+//
 // # Réplica
 //
 // Para la replicación del motor (tarea 46; stream.go): Read recorre desde una posición exacta hasta un lsn y un tope

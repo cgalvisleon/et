@@ -41,6 +41,20 @@ type Store struct {
 	// ddlWaiting: DDL que esperan mu en escritura (con Engine.ddlMu tomado): la limpieza del store se corta en la
 	// próxima hoja para no tenerlos esperando toda la pasada, y con ellos al checkpoint (V2).
 	ddlWaiting atomic.Int32
+
+	// countHook es countUnderLock como valor, armado una vez en newStore: tomarlo en cada escritura asignaba.
+	countHook func(lsn page.LSN, delta int)
+}
+
+/**
+* newStore arma el manejador de un store abierto.
+* @param e *Engine, name string, file smgr.FileNo, tree *btree.BTree
+* @return *Store
+**/
+func newStore(e *Engine, name string, file smgr.FileNo, tree *btree.BTree) *Store {
+	s := &Store{e: e, name: name, file: file, tree: tree}
+	s.countHook = s.countUnderLock
+	return s
 }
 
 // change es una escritura suelta: la versión nueva y su condición.
@@ -300,7 +314,7 @@ func (s *Store) prepare(xid page.XID, id string, c change) (btree.Write, error) 
 		Tombstone: c.tombstone,
 		Commit:    true,
 		Check:     c.check,
-		UnderLock: s.countUnderLock,
+		UnderLock: s.countHook,
 	}
 	if c.tombstone {
 		return w, nil
@@ -339,13 +353,11 @@ func (s *Store) countUnderLock(_ page.LSN, delta int) {
 func (s *Store) writeLeaf(id string, w btree.Write, deferred bool) (bool, page.XID, error) {
 	s.e.commitMu.RLock()
 	res, err := s.tree.Write(id, w)
-	var wait *btree.WaitError
-	if errors.As(err, &wait) {
-		s.e.commitMu.RUnlock()
-		return false, wait.XID, nil
-	}
 	if err != nil {
 		s.e.commitMu.RUnlock()
+		if xid := waitXID(err); xid != 0 {
+			return false, xid, nil
+		}
 		return false, 0, s.e.writeError(err) // la hoja no se escribió: un disco lleno limpio no deja nada
 	}
 	if res.Applied {
@@ -357,6 +369,20 @@ func (s *Store) writeLeaf(id string, w btree.Write, deferred bool) (bool, page.X
 		return false, 0, s.e.fail(err)
 	}
 	return res.Applied, 0, nil
+}
+
+/**
+* waitXID es la transacción a esperar si err es un *btree.WaitError (0 si no). Se mira solo con error: el destino de
+* errors.As se va al heap.
+* @param err error
+* @return page.XID
+**/
+func waitXID(err error) page.XID {
+	var wait *btree.WaitError
+	if errors.As(err, &wait) {
+		return wait.XID
+	}
+	return 0
 }
 
 /**

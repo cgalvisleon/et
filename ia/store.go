@@ -79,6 +79,7 @@ func defineIndex(db *jsql.DB, schema string) (*jsql.Model, *jsql.Model, error) {
 	}
 	chunks.DefineIndex("document_id", et.KEY, "")
 	chunks.DefineColumn("idx", et.INT, 0)
+	chunks.DefineColumn("page", et.INT, 0)
 	chunks.DefineColumn("content", et.MEMO, "")
 	chunks.DefineColumn("embedding", et.JSON, []any{})
 	if err := chunks.Init(); err != nil {

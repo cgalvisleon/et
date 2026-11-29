@@ -2,6 +2,7 @@ package btree
 
 import (
 	"errors"
+	"sync"
 
 	"github.com/cgalvisleon/et/store/internal/buffer"
 	"github.com/cgalvisleon/et/store/internal/page"
@@ -27,7 +28,9 @@ func (t *BTree) logChange(kind wal.Kind, xid page.XID, flags wal.Flags, refs []w
 		refs[i].File, refs[i].Fork = t.file, smgr.ForkMain
 		refs[i].Block, refs[i].PageLSN = hs[i].Tag().Block, hs[i].Page().LSN()
 	}
-	rec := &wal.Record{XID: xid, Kind: kind, Flags: flags, Blocks: refs}
+	rec := recordPool.Get().(*wal.Record)
+	defer putRecord(rec)
+	*rec = wal.Record{XID: xid, Kind: kind, Flags: flags, Blocks: append(rec.Blocks[:0], refs...)}
 	res, err := t.reserve(rec, hs, underLock)
 	if err != nil {
 		return nil, err
@@ -47,6 +50,20 @@ func (t *BTree) logChange(kind wal.Kind, xid page.XID, flags wal.Flags, refs []w
 		return nil, errors.Join(applyErr, res.Write())
 	}
 	return res, nil
+}
+
+// recordPool guarda los wal.Record de logChange para reusarlos: Reserve copia el registro a su búfer y no lo guarda,
+// así que al volver de logChange nada lo referencia. Sus bloques son una copia de refs (las imágenes quedan ahí).
+var recordPool = sync.Pool{New: func() any { return new(wal.Record) }}
+
+/**
+* putRecord devuelve rec al pool sin referencias a los deltas ni a las imágenes.
+* @param rec *wal.Record
+**/
+func putRecord(rec *wal.Record) {
+	clear(rec.Blocks)
+	*rec = wal.Record{Blocks: rec.Blocks[:0]}
+	recordPool.Put(rec)
 }
 
 /**

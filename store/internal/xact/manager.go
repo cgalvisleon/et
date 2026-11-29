@@ -10,9 +10,13 @@ import (
 
 // running es una transacción en curso.
 type running struct {
-	done chan struct{} // se cierra en End: despierta a los que esperan
+	done chan struct{} // la crea el primer Wait y se cierra en End: despierta a los que esperan (nil = nadie espera)
 	xmin page.XID      // el Xmin de su snapshot, si tomó uno (0 = ninguno)
 }
+
+// maxFreeRunning es cuántas entradas running terminadas se guardan para reusar: Begin no asigna mientras la
+// concurrencia no pase de ahí.
+const maxFreeRunning = 256
 
 // Transactions lleva las transacciones en curso: asigna xid, toma snapshots y hace esperar. La memoria crece solo
 // con las transacciones en curso (la concurrencia), no con las que ya terminaron.
@@ -20,6 +24,7 @@ type Transactions struct {
 	mu      sync.Mutex
 	next    page.XID
 	running map[page.XID]*running
+	free    []*running // entradas de transacciones terminadas, para reusar en Begin (solo con mu tomado)
 
 	// readers son los snapshots de solo lectura abiertos (TakeSnapshot), por número: su Xmin cuenta en OldestActive
 	// hasta ReleaseSnapshot. Crece con los snapshots abiertos, no con las transacciones terminadas.
@@ -41,7 +46,13 @@ func (m *Transactions) Begin() page.XID {
 	defer m.mu.Unlock()
 	xid := m.next
 	m.next++
-	m.running[xid] = &running{done: make(chan struct{})}
+	var r *running
+	if n := len(m.free); n > 0 {
+		r, m.free = m.free[n-1], m.free[:n-1]
+	} else {
+		r = &running{}
+	}
+	m.running[xid] = r
 	return xid
 }
 
@@ -50,9 +61,17 @@ func (m *Transactions) End(xid page.XID) {
 	m.mu.Lock()
 	r := m.running[xid]
 	delete(m.running, xid)
-	m.mu.Unlock()
+	var done chan struct{}
 	if r != nil {
-		close(r.done)
+		done = r.done
+		*r = running{}
+		if len(m.free) < maxFreeRunning {
+			m.free = append(m.free, r)
+		}
+	}
+	m.mu.Unlock()
+	if done != nil {
+		close(done)
 	}
 }
 
@@ -104,19 +123,25 @@ func (m *Transactions) ReleaseSnapshot(id uint64) {
 // está en curso vuelve enseguida.
 func (m *Transactions) Wait(xid page.XID, timeout time.Duration) error {
 	m.mu.Lock()
-	r := m.running[xid]
+	var done chan struct{}
+	if r := m.running[xid]; r != nil {
+		if r.done == nil {
+			r.done = make(chan struct{})
+		}
+		done = r.done // la entrada se reusa tras End: fuera de mu solo se mira el canal
+	}
 	m.mu.Unlock()
-	if r == nil {
+	if done == nil {
 		return nil
 	}
 	if timeout <= 0 {
-		<-r.done
+		<-done
 		return nil
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case <-r.done:
+	case <-done:
 		return nil
 	case <-timer.C:
 		return ErrWaitTimeout

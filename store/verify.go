@@ -349,7 +349,7 @@ func (e *Engine) checkHandle(r *Report, name string) (*Store, error) {
 			Desc: fmt.Sprintf(MSG_CHECK_META, err)})
 		return nil, nil
 	}
-	s := &Store{e: e, name: name, file: entry.File, tree: tree}
+	s := newStore(e, name, entry.File, tree)
 	e.handles[name] = s
 	return s, nil
 }

@@ -1,0 +1,110 @@
+package jstore
+
+// Catálogo de la API pública del store: envolturas delgadas; la implementación vive en los demás archivos con el
+// mismo nombre en minúscula. Ver doc.go para el formato y la semántica.
+
+// ---------------------------------------------------------------------------------------------------------------
+// Abrir y cerrar
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+* Open abre (o crea) el store de opts como el nodo de escritura opts.Node y relee su segmento desde el último checkpoint.
+* @param opts Options: RefsDir obligatorio; SegmentDir y BackupDir vacíos = RefsDir
+* @return *Store, error: ErrLocked si el nodo ya está abierto, ErrBusy si un Compact o Recover tiene el store, ErrCorrupt
+**/
+func Open(opts Options) (*Store, error) {
+	return open(opts)
+}
+
+/**
+* Close hace el último checkpoint, cierra los archivos y suelta los candados.
+* @return error
+**/
+func (s *Store) Close() error {
+	return s.close()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Escrituras: cada una se registra en el segmento (un fsync por grupo) antes que su Ref
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+* Insert guarda data con el próximo id del bloque del nodo, a ciegas.
+* @param data []byte
+* @return ID, error: el id asignado; ErrTooLarge si no cabe en un segmento
+**/
+func (s *Store) Insert(data []byte) (ID, error) {
+	return s.insert(data)
+}
+
+/**
+* Update guarda una versión nueva de id, a ciegas; un id eliminado vuelve a quedar activo.
+* @param id ID, data []byte
+* @return error: ErrNotFound fuera de lo usado de su bloque, ErrNotOwner si el bloque es de otro nodo
+**/
+func (s *Store) Update(id ID, data []byte) error {
+	return s.update(id, data)
+}
+
+/**
+* Delete marca id como eliminado, a ciegas: lápida en el segmento y 1 byte en refs; los datos quedan hasta Compact.
+* @param id ID
+* @return error: los de Update
+**/
+func (s *Store) Delete(id ID) error {
+	return s.delete(id)
+}
+
+/**
+* Restore vuelve a activo un id eliminado; lee su entrada para no restaurar algo que Compact(false) ya descartó.
+* @param id ID
+* @return error: los de Update, y ErrNotFound si sus datos ya no existen
+**/
+func (s *Store) Restore(id ID) error {
+	return s.restore(id)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Lecturas: ciegas, primero la cola y después refs; el registro se verifica con sus CRC
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+* Get lee los n ids seguidos desde id y devuelve los que tienen ese status (Active o Deleted), con sus datos.
+* @param id ID, n int (1..MaxCount), status int8
+* @return []Record, error: ErrCount, ErrID, ErrCorrupt
+**/
+func (s *Store) Get(id ID, n int, status int8) ([]Record, error) {
+	return s.get(id, n, status)
+}
+
+/**
+* Read recorre los ids desde offset y devuelve hasta rows registros activos, hasta stop (sin incluirlo); con stop = 0
+* llega al final del bloque de offset si rows = 0, o al último bloque registrado si no.
+* @param offset ID, rows int (0 = sin tope), stop ID (0 = sin id final)
+* @return []Record, error
+**/
+func (s *Store) Read(offset ID, rows int, stop ID) ([]Record, error) {
+	return s.read(offset, rows, stop)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Mantenimiento: exclusivo (ningún otro nodo abierto) y a demanda
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+* Compact deja en los segmentos del nodo solo la última versión de cada id y trae del backup los restaurados; con
+* backup manda los eliminados al backup, sin backup los descarta (sus entradas quedan como huecos).
+* @param backup bool
+* @return error: ErrBusy si hay otro nodo abierto
+**/
+func (s *Store) Compact(backup bool) error {
+	return s.compact(backup)
+}
+
+/**
+* Recover rehace refs, states y los NodeState desde todos los segmentos y backups, verificando cada registro.
+* @return error: ErrBusy si hay otro nodo abierto
+**/
+func (s *Store) Recover() error {
+	return s.recoverAll()
+}

@@ -133,7 +133,7 @@ func (e *Engine) openEntry(entry control.Entry) (*Store, error) {
 	if err != nil {
 		return nil, e.treeError(err)
 	}
-	s := &Store{e: e, name: entry.Name, file: entry.File, tree: tree}
+	s := newStore(e, entry.Name, entry.File, tree)
 	e.handles[entry.Name] = s
 	return s, nil
 }

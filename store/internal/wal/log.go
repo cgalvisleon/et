@@ -270,9 +270,55 @@ type reservation struct {
 	seg     *segment
 	offset  int64
 	buf     []byte
+	box     *[]byte // de recBufs: vuelve al pool cuando writeRun escribió buf (nil = buf propio)
 	size    int64
 	lsn     page.LSN
 	written bool
+}
+
+// recBufSizes son las capacidades de los búferes de registro que se reusan (recBufs): uno para los registros comunes
+// y otro para los que llevan la imagen de una página. Un registro más grande usa un búfer propio.
+var recBufSizes = [...]int{1 << 10, 16 << 10}
+
+// recBufs guarda, por tamaño de recBufSizes, los búferes de registros ya escritos (*[]byte con esa capacidad).
+var recBufs [len(recBufSizes)]sync.Pool
+
+/**
+* getRecBuf da un búfer en ceros de size bytes para codificar un registro: de recBufs si alguno alcanza.
+* @param size int
+* @return []byte, *[]byte: la caja para putRecBuf (nil = búfer propio, no vuelve al pool)
+**/
+func getRecBuf(size int) ([]byte, *[]byte) {
+	for i, c := range recBufSizes {
+		if size > c {
+			continue
+		}
+		box, _ := recBufs[i].Get().(*[]byte)
+		if box == nil {
+			b := make([]byte, c)
+			box = &b
+		}
+		buf := (*box)[:size]
+		clear(buf)
+		return buf, box
+	}
+	return make([]byte, size), nil
+}
+
+/**
+* putRecBuf devuelve al pool el búfer de box: quien llama ya no lo usa ni lo referencia.
+* @param box *[]byte: de getRecBuf; nil no hace nada
+**/
+func putRecBuf(box *[]byte) {
+	if box == nil {
+		return
+	}
+	for i, c := range recBufSizes {
+		if cap(*box) == c {
+			recBufs[i].Put(box)
+			return
+		}
+	}
 }
 
 // LSN es el lsn asignado.
@@ -378,7 +424,9 @@ func (w *WAL) writeRun(run []*reservation) error {
 	}
 	_, err := first.seg.file.WriteAt(buf, first.offset)
 	for _, r := range run {
-		r.buf = nil
+		// Ya escrito (o fallado: el WAL queda inutilizable): nadie vuelve a leer r.buf
+		putRecBuf(r.box)
+		r.buf, r.box = nil, nil
 	}
 	return err
 }
@@ -390,7 +438,7 @@ func (w *WAL) Reserve(rec *Record, underLock func(lsn page.LSN)) (Reservation, e
 	if err != nil {
 		return nil, err
 	}
-	buf := make([]byte, size)
+	buf, box := getRecBuf(size)
 	encodeRecord(rec, buf)
 
 	w.writeMu.Lock()
@@ -410,7 +458,7 @@ func (w *WAL) Reserve(rec *Record, underLock func(lsn page.LSN)) (Reservation, e
 	if underLock != nil {
 		underLock(lsn)
 	}
-	return &reservation{w: w, seg: seg, offset: offset, buf: buf, size: int64(size), lsn: lsn}, nil
+	return &reservation{w: w, seg: seg, offset: offset, buf: buf, box: box, size: int64(size), lsn: lsn}, nil
 }
 
 // writable devuelve por qué no se puede escribir (cerrado o fallado), o nil. Con writeMu tomado.

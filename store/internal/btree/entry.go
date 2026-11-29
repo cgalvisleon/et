@@ -3,6 +3,7 @@ package btree
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"sync/atomic"
 	"unsafe"
 
@@ -443,6 +444,15 @@ func encodeEntry(id []byte, w Write) []byte {
 * @return []byte
 **/
 func encodeEntry2(id []byte, w Write) []byte {
+	return appendEntry2(nil, string(id), w)
+}
+
+/**
+* appendEntry2 es encodeEntry2 agregando la entrada al final de dst (Write la arma en un búfer reusado).
+* @param dst []byte, id string, w Write
+* @return []byte: dst con la entrada
+**/
+func appendEntry2(dst []byte, id string, w Write) []byte {
 	var flags EntryFlags
 	inline, n := 0, entry2Header+len(id)
 	switch {
@@ -456,7 +466,10 @@ func encodeEntry2(id []byte, w Write) []byte {
 	if w.Compressed && !w.Tombstone {
 		flags |= EntryCompressed
 	}
-	b := make([]byte, n)
+	start := len(dst)
+	dst = slices.Grow(dst, n)[:start+n]
+	b := dst[start:]
+	clear(b[:entry2Header])
 	le.PutUint32(b, uint32(flags)|uint32(len(id))<<word0SuffixShift|uint32(inline)<<word0InlineShift)
 	le.PutUint64(b[off2XID:], uint64(w.XID))
 	rest := b[entry2Header+copy(b[entry2Header:], id):]
@@ -468,7 +481,7 @@ func encodeEntry2(id []byte, w Write) []byte {
 	default:
 		copy(rest, w.Value)
 	}
-	return b
+	return dst
 }
 
 /**

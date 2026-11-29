@@ -44,12 +44,13 @@ type Document struct {
 }
 
 /**
-* documentHash: The fingerprint of what a document indexes: its text, the chunking and the embedding model.
+* documentHash: The fingerprint of what a document indexes: its name (it heads every chunk), its text, the chunking
+* (size, overlap and the chunker version) and the embedding model.
 * @param doc Document, size, overlap int
 * @return string
 **/
 func documentHash(doc Document, size, overlap int) string {
-	raw := fmt.Sprintf("%d|%d|%s|%s", size, overlap, doc.Model, doc.Text)
+	raw := fmt.Sprintf("%s|%d|%d|%s|%s|%s", chunkerVersion, size, overlap, doc.Model, doc.Name, doc.Text)
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
@@ -90,8 +91,9 @@ func scope(model *jsql.Model, tenantId, projectId string) *jsql.Query {
 }
 
 /**
-* IngestText: Indexes doc with embed: chunks its text, embeds every chunk and replaces, in one transaction, the
-* document and its chunks. With the same hash as the stored one it does nothing (changed false).
+* IngestText: Indexes doc with embed: chunks its text (Markdown, by sections: chunkMarkdown, with doc.Name heading the
+* path of every chunk), embeds every chunk and replaces, in one transaction, the document and its chunks (each with
+* its page). With the same hash as the stored one it does nothing (changed false).
 * @param ctx context.Context, doc Document, embed Embedder
 * @return et.Json, error
 **/
@@ -133,13 +135,13 @@ func (s *Rag) IngestText(ctx context.Context, doc Document, embed Embedder) (et.
 		return result, nil
 	}
 
-	chunks := chunkText(doc.Text, size, overlap)
+	chunks := chunkMarkdown(doc.Name, doc.Text, size, overlap)
 	if len(chunks) == 0 {
 		return nil, errors.New(MSG_DOCUMENT_EMPTY)
 	}
 
 	// Embeddings first: if the provider fails, the previous index stays as it was
-	vectors, err := embedAll(ctx, chunks, embed)
+	vectors, err := embedAll(ctx, chunkContents(chunks), embed)
 	if err != nil {
 		return nil, err
 	}
@@ -187,10 +189,10 @@ func (s *Rag) IngestText(ctx context.Context, doc Document, embed Embedder) (et.
 
 /**
 * replaceDocument: Inside tx, deletes the document of row (and its chunks) and inserts it again with its chunks.
-* @param tx *jsql.Tx, row et.Json, chunks []string, vectors [][]float64
+* @param tx *jsql.Tx, row et.Json, chunks []Chunk, vectors [][]float64
 * @return error
 **/
-func (s *Rag) replaceDocument(tx *jsql.Tx, row et.Json, chunks []string, vectors [][]float64) error {
+func (s *Rag) replaceDocument(tx *jsql.Tx, row et.Json, chunks []Chunk, vectors [][]float64) error {
 	id := row.Str(jsql.ID)
 	tenantId := row.Str(jsql.TENANT_ID)
 	projectId := row.Str(jsql.PROJECT_ID)
@@ -219,14 +221,15 @@ func (s *Rag) replaceDocument(tx *jsql.Tx, row et.Json, chunks []string, vectors
 	}
 
 	now := row[jsql.UPDATED_AT]
-	for i, content := range chunks {
+	for i, item := range chunks {
 		chunk := et.Json{
 			jsql.ID:         reg.UUID(),
 			jsql.TENANT_ID:  tenantId,
 			jsql.PROJECT_ID: projectId,
 			"document_id":   id,
 			"idx":           i,
-			"content":       content,
+			"page":          item.Page,
+			"content":       item.Content,
 			"embedding":     embeddingValue(vectors[i]),
 			jsql.CREATED_AT: now,
 			jsql.UPDATED_AT: now,
@@ -242,7 +245,7 @@ func (s *Rag) replaceDocument(tx *jsql.Tx, row et.Json, chunks []string, vectors
 /**
 * Search: The chunks of a tenant and project closest to query (cosine similarity with embed), best first: at most topK
 * (0: the Config's) and only with score >= minScore (and > 0). Each result: chunk_id, document_id, document (its name),
-* source, source_id, idx, content and score. It does not call a chat model; a project without chunks gives none without
+* source, source_id, idx, page (0 = without pages), content and score. It does not call a chat model; a project without chunks gives none without
 * embedding the query.
 * @param ctx context.Context, tenantId, projectId, query string, topK int, minScore float64, embed Embedder
 * @return []et.Json, error
@@ -328,6 +331,7 @@ func (s *Rag) Search(ctx context.Context, tenantId, projectId, query string, top
 			"source":      document.Str("source"),
 			"source_id":   document.Str("source_id"),
 			"idx":         item.chunk.Int("idx"),
+			"page":        item.chunk.Int("page"),
 			"content":     item.chunk.Str("content"),
 			"score":       item.score,
 		})

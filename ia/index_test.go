@@ -112,7 +112,7 @@ func TestIngestTextHashAndSearch(t *testing.T) {
 		t.Fatalf("a new text should re-index: %v", changed)
 	}
 
-	other := Document{TenantId: "t1", ProjectId: "p1", Id: "src2:notas.txt", Name: "notas.txt", Source: "txt", SourceId: "src2", Text: "Los gatos cazan ratones de noche."}
+	other := Document{TenantId: "t1", ProjectId: "p1", Id: "src2:notas.txt", Name: "notas.txt", Source: "txt", SourceId: "src2", Text: "<!-- página 3 -->\n\n# Gatos\n\nLos gatos cazan ratones de noche."}
 	if _, err := rag.IngestText(ctx, other, embed); err != nil {
 		t.Fatalf("IngestText other: %v", err)
 	}
@@ -126,6 +126,9 @@ func TestIngestTextHashAndSearch(t *testing.T) {
 	}
 	if results[0].Num("score") <= 0 || results[0].Str("document") != "notas.txt" {
 		t.Fatalf("missing score or document name: %v", results[0])
+	}
+	if results[0].Int("page") != 3 || results[0].Str("content") != "notas.txt › Gatos\n\nLos gatos cazan ratones de noche." {
+		t.Fatalf("the chunk keeps its page and heading path: %v", results[0])
 	}
 
 	before = calls

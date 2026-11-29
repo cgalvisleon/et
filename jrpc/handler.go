@@ -82,7 +82,7 @@ func GetSolver(method string) (*Solver, error) {
 
 /**
 * Methods: The methods mounted in this process, as GET /rpcs gives them: {packageName, method, host, port, inputs, output}
-* and doc for the ones that declare it (SetDoc)
+* and doc for the ones that declare it (SetDoc); in a dedicated instance (Announce) also its tenant
 * @return []et.Json
 **/
 func Methods() []et.Json {
@@ -106,6 +106,9 @@ func Methods() []et.Json {
 		}
 		if doc, ok := docs[method]; ok {
 			item["doc"] = doc
+		}
+		if tenant != "" {
+			item["tenant"] = tenant
 		}
 		result = append(result, item)
 	}

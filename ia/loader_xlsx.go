@@ -2,37 +2,33 @@ package ia
 
 import (
 	"bytes"
-	"fmt"
-	"strings"
 
 	"github.com/xuri/excelize/v2"
 )
 
 /**
-* extractXlsxText: Renders every sheet of an Excel workbook as text, one
-* "Sheet: <name>" header per sheet followed by its rows joined with commas.
+* xlsxTables: The tables of an Excel workbook, one per non-empty sheet (its first non-empty row is the header)
 * @param data []byte
-* @return string, error
+* @return []Table, error
 **/
-func extractXlsxText(data []byte) (string, error) {
+func xlsxTables(data []byte) ([]Table, error) {
 	f, err := excelize.OpenReader(bytes.NewReader(data))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer f.Close()
 
-	var sb strings.Builder
+	result := []Table{}
 	for _, name := range f.GetSheetList() {
 		rows, err := f.GetRows(name)
 		if err != nil {
-			continue
+			return nil, err
 		}
-		fmt.Fprintf(&sb, "Sheet: %s\n", name)
-		for _, row := range rows {
-			sb.WriteString(strings.Join(row, ", "))
-			sb.WriteString("\n")
+
+		if table, ok := tableOf(name, rows); ok {
+			result = append(result, table)
 		}
 	}
 
-	return sb.String(), nil
+	return result, nil
 }

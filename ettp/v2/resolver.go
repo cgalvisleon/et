@@ -46,7 +46,8 @@ func (s Status) String() string {
 
 /**
 * Resolver: A request matched to a Solver: the target URL with the path params applied, the headers
-* already merged and its status, published on EVENT_RESOLVER_STATUS at each change.
+* already merged and its status, published on EVENT_RESOLVER_STATUS at each change. Tenant is the tenant whose dedicated
+* destination it goes to (empty: the shared one).
 **/
 type Resolver struct {
 	*http.Request
@@ -59,6 +60,7 @@ type Resolver struct {
 	Kind        TypeRouter                        `json:"kind"`
 	Mode        string                            `json:"mode,omitempty"`
 	Fallback    string                            `json:"fallback,omitempty"`
+	Tenant      string                            `json:"tenant,omitempty"`
 	resolve     string                            `json:"-"`
 	packageName string                            `json:"-"`
 	middlewares []func(http.Handler) http.Handler `json:"-"`
@@ -67,11 +69,12 @@ type Resolver struct {
 }
 
 /**
-* newResolver
-* @param r *http.Request, solver *Solver, params map[string]string
+* newResolver: The resolver of the request on the solver: the destination of the tenant if the route has one for it,
+* else the shared one
+* @param r *http.Request, solver *Solver, params map[string]string, tenant string
 * @return *Resolver, error
 **/
-func newResolver(r *http.Request, solver *Solver, params map[string]string) (*Resolver, error) {
+func newResolver(r *http.Request, solver *Solver, params map[string]string, tenant string) (*Resolver, error) {
 	if solver == nil {
 		return nil, errors.New(msg.MSG_SOLVER_REQUIRED)
 	}
@@ -83,7 +86,13 @@ func newResolver(r *http.Request, solver *Solver, params map[string]string) (*Re
 	}
 
 	now := utility.Now()
-	url := solver.Solver
+	resolve := solver.Solver
+	if own, ok := solver.Tenants[tenant]; ok && tenant != "" {
+		resolve = own
+	} else {
+		tenant = ""
+	}
+	url := resolve
 	for k, v := range params {
 		name := strings.Trim(k, "{}")
 		// The value arrives escaped (see findResolver): decoded for a handler of the gateway, escaped for the proxy
@@ -138,7 +147,8 @@ func newResolver(r *http.Request, solver *Solver, params map[string]string) (*Re
 		Kind:        solver.Kind,
 		Mode:        solver.Mode,
 		Fallback:    solver.Fallback,
-		resolve:     solver.Solver,
+		Tenant:      tenant,
+		resolve:     resolve,
 		packageName: solver.PackageName,
 		middlewares: solver.middlewares,
 		handlerFn:   solver.handlerFn,
@@ -176,6 +186,7 @@ func (r *Resolver) ToJson() et.Json {
 		"id":         r.ID,
 		"url":        r.URL,
 		"kind":       r.Kind.String(),
+		"tenant":     r.Tenant,
 	}
 }
 

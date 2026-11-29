@@ -39,6 +39,7 @@ func (s *Server) basicRoutes() error {
 	// Packages
 	s.Private(GET, "/packages", s.getPackages, s.Name)
 	s.Private(DELETE, "/packages/{name}", s.deletePackage, s.Name)
+	s.Private(DELETE, "/packages/{name}/tenants/{tenant}", s.deletePackageTenant, s.Name)
 	// Cache
 	s.Private(GET, "/cache", s.listCache, s.Name)
 	s.Private(GET, "/cache/{key}", s.getCache, s.Name)
@@ -245,7 +246,13 @@ func (s *Server) upsetRouter(w http.ResponseWriter, r *http.Request) {
 		excludeHeader := item.ArrayStr("exclude_header")
 		version := item.Int("version")
 		packageName := item.Str("package_name")
-		router, err := s.SetRouter(method, path, resolve, tpHeader, header, excludeHeader, version, packageName, true)
+		var router *Solver
+		var err error
+		if tenant := item.Str("tenant"); tenant != "" {
+			router, err = s.SetTenantRouter(tenant, method, path, resolve, tpHeader, header, excludeHeader, version, packageName, true)
+		} else {
+			router, err = s.SetRouter(method, path, resolve, tpHeader, header, excludeHeader, version, packageName, true)
+		}
 		if err != nil {
 			failed = append(failed, et.Json{
 				"method": method,
@@ -270,7 +277,7 @@ func (s *Server) upsetRouter(w http.ResponseWriter, r *http.Request) {
 }
 
 /**
-* deleteRouteById
+* deleteRouteById: DELETE <parent>/routes/{id}; with ?tenant=, only that tenant's destination
 * @params w http.ResponseWriter
 * @params r *http.Request
 **/
@@ -278,21 +285,38 @@ func (s *Server) deleteRouteById(w http.ResponseWriter, r *http.Request) {
 	metric := middleware.GetMetrics(r)
 
 	id := r.PathValue("id")
-	err := s.RemoveRouterById(id, true)
+	tenant := r.URL.Query().Get("tenant")
+	var err error
+	if tenant != "" {
+		err = s.RemoveTenantRouter(id, tenant, true)
+	} else {
+		err = s.RemoveRouterById(id, true)
+	}
 	if err != nil {
 		metric.HTTPError(w, r, http.StatusNotFound, err.Error())
 		return
 	}
 
-	rt := et.Json{"id": id}
-	event.Publish(router.APIGATEWAY_REMOVE_ROUTER, rt)
-	event.Publish(router.APIGATEWAY_DELETE_RESOLVE, rt)
+	s.publishRemove(id, tenant)
 
 	metric.ITEM(w, r, http.StatusOK, et.Item{
 		Ok: true,
 		Result: et.Json{
 			"message": MSG_ROUTE_DELETE,
 		}})
+}
+
+/**
+* publishRemove: Tells the other replicas that the route (or, with tenant, its destination) was removed
+* @param id, tenant string
+**/
+func (s *Server) publishRemove(id, tenant string) {
+	rt := et.Json{"id": id}
+	if tenant != "" {
+		rt["tenant"] = tenant
+	}
+	event.Publish(router.APIGATEWAY_REMOVE_ROUTER, rt)
+	event.Publish(router.APIGATEWAY_DELETE_RESOLVE, rt)
 }
 
 /**

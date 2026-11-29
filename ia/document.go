@@ -13,23 +13,19 @@ import (
 
 /**
 * IngestFile: Ingests a file (detecting its source by filename extension —
-* pdf, docx, xlsx, csv, txt or md), extracting, chunking, embedding and
-* persisting its content under the given tenant and project.
+* pdf, docx, xlsx, csv, txt or md), converting it to Markdown (ConvertFile),
+* chunking it by sections, embedding and persisting it under the given tenant
+* and project.
 * @param ctx context.Context, tenantId, projectId, name string, data []byte, userId string
 * @return et.Json, error
 **/
 func (s *Rag) IngestFile(ctx context.Context, tenantId, projectId, name string, data []byte, userId string) (et.Json, error) {
-	source, err := sourceFromFilename(name)
+	converted, err := ConvertFile(name, data)
 	if err != nil {
 		return nil, err
 	}
 
-	text, err := extractText(source, data)
-	if err != nil {
-		return nil, err
-	}
-
-	return s.ingest(ctx, tenantId, projectId, name, source, text, userId)
+	return s.ingest(ctx, tenantId, projectId, name, converted.Source, converted.Markdown, userId)
 }
 
 /**
@@ -77,7 +73,7 @@ func (s *Rag) ingest(ctx context.Context, tenantId, projectId, name, source, tex
 		return nil, errors.New(MSG_NAME_REQUIRED)
 	}
 
-	chunks := chunkText(text, s.cnf.ChunkSize, s.cnf.ChunkOverlap)
+	chunks := chunkMarkdown(name, text, s.cnf.ChunkSize, s.cnf.ChunkOverlap)
 	if len(chunks) == 0 {
 		return nil, errors.New(MSG_DOCUMENT_EMPTY)
 	}
@@ -99,8 +95,8 @@ func (s *Rag) ingest(ctx context.Context, tenantId, projectId, name, source, tex
 		return nil, err
 	}
 
-	for i, content := range chunks {
-		embedding, err := s.embedFn(ctx, content)
+	for i, chunk := range chunks {
+		embedding, err := s.embedFn(ctx, chunk.Content)
 		if err != nil {
 			return nil, err
 		}
@@ -111,7 +107,8 @@ func (s *Rag) ingest(ctx context.Context, tenantId, projectId, name, source, tex
 			"project_id":  projectId,
 			"document_id": documentId,
 			"idx":         i,
-			"content":     content,
+			"page":        chunk.Page,
+			"content":     chunk.Content,
 			"embedding":   embeddingValue(embedding),
 			"created_at":  now,
 			"updated_at":  now,

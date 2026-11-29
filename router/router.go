@@ -66,24 +66,47 @@ var (
 )
 
 /**
-* initRouter: With mu held
+* initRouter: With mu held; true the first time (the caller marks the dedicated instance after releasing mu:
+* markDedicated)
 * @param name string
+* @return bool
 **/
-func initRouter(name string) {
-	if router == nil {
-		router = &Routes{
-			Name:   name,
-			Routes: map[string]et.Json{},
-		}
-
-		channel := fmt.Sprintf(`%s:%s`, APIGATEWAY_RESET_ROUTER, name)
-		event.Stack(channel, eventActionReset)
-		event.Stack(APIGATEWAY_RESET_ROUTER, eventActionReset)
-
-		channel = fmt.Sprintf(`%s:%s`, APIGATEWAY_RESET, name)
-		event.Stack(channel, eventActionReset)
-		event.Stack(APIGATEWAY_RESET, eventActionReset)
+func initRouter(name string) bool {
+	if router != nil {
+		return false
 	}
+
+	router = &Routes{
+		Name:   name,
+		Routes: map[string]et.Json{},
+	}
+
+	// One replica of each package answers a reset (its queue group, resetQueue): with the shared group of event.Stack a
+	// reset of every package reached a single service of the whole system, and a dedicated instance (TENANT_ID) has to
+	// answer apart from the shared replicas of its package
+	queue := resetQueue(name)
+	channel := fmt.Sprintf(`%s:%s`, APIGATEWAY_RESET_ROUTER, name)
+	event.Queue(channel, queue, eventActionReset)
+	event.Queue(APIGATEWAY_RESET_ROUTER, queue, eventActionReset)
+
+	channel = fmt.Sprintf(`%s:%s`, APIGATEWAY_RESET, name)
+	event.Queue(channel, queue, eventActionReset)
+	event.Queue(APIGATEWAY_RESET, queue, eventActionReset)
+	return true
+}
+
+/**
+* resetQueue: The queue group of the reset channels of a package: event.QUEUE_STACK:<package>, plus :<tenant> in a
+* dedicated instance
+* @param name string
+* @return string
+**/
+func resetQueue(name string) string {
+	queue := event.QUEUE_STACK + ":" + name
+	if tenant := TenantId(); tenant != "" {
+		queue += ":" + tenant
+	}
+	return queue
 }
 
 /**
@@ -156,12 +179,13 @@ func ToTpHeader(tp int) TpHeader {
 }
 
 /**
-* PushApiGateway
+* PushApiGateway: Publishes a route to the gateway; in a dedicated instance (TENANT_ID, tenant.go) it goes marked with
+* its tenant: the gateway sends there only that tenant's requests
 * @param method, path, resolve string, header et.Json, tpHeader TpHeader, excludeHeader []string, params, body et.Json, version int, packageName string
 **/
 func PushApiGateway(method, path, resolve string, tpHeader TpHeader, header et.Json, excludeHeader []string, params, body et.Json, version int, packageName string) {
 	mu.Lock()
-	initRouter(packageName)
+	created := initRouter(packageName)
 	key := fmt.Sprintf("%s:%s", method, path)
 	route := et.Json{
 		"_id":            key,
@@ -178,8 +202,14 @@ func PushApiGateway(method, path, resolve string, tpHeader TpHeader, header et.J
 		"version":        version,
 		"package_name":   packageName,
 	}
+	if tenant := TenantId(); tenant != "" {
+		route["tenant"] = tenant
+	}
 	router.Routes[key] = route
 	mu.Unlock()
+	if created {
+		markDedicated(packageName)
+	}
 
 	event.Publish(APIGATEWAY_SET_ROUTER, route)
 	event.Publish(APIGATEWAY_SET_RESOLVE, route)
@@ -213,7 +243,7 @@ func PushStatic(path, origin, mode, fallback string, version int, packageName st
 	resolve := strings.TrimSuffix(origin, "/") + "/*"
 	id := StaticId(prefix)
 	mu.Lock()
-	initRouter(packageName)
+	created := initRouter(packageName)
 	route := et.Json{
 		"_id":          id,
 		"id":           id,
@@ -228,13 +258,16 @@ func PushStatic(path, origin, mode, fallback string, version int, packageName st
 	}
 	router.Routes[id] = route
 	mu.Unlock()
+	if created {
+		markDedicated(packageName)
+	}
 
 	event.Publish(APIGATEWAY_SET_ROUTER, route)
 	return id
 }
 
 /**
-* RemoveApiGateway
+* RemoveApiGateway: Quits the route from the gateway; in a dedicated instance only its tenant's destination
 * @param id string
 **/
 func RemoveApiGateway(id string) {
@@ -246,8 +279,12 @@ func RemoveApiGateway(id string) {
 
 	delete(router.Routes, id)
 	mu.Unlock()
-	event.Publish(APIGATEWAY_REMOVE_ROUTER, et.Json{"id": id})
-	event.Publish(APIGATEWAY_DELETE_RESOLVE, et.Json{"id": id})
+	data := et.Json{"id": id}
+	if tenant := TenantId(); tenant != "" {
+		data["tenant"] = tenant
+	}
+	event.Publish(APIGATEWAY_REMOVE_ROUTER, data)
+	event.Publish(APIGATEWAY_DELETE_RESOLVE, data)
 }
 
 /**

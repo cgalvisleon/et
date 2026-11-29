@@ -22,6 +22,11 @@ var (
 	MSG_RESEND_FROM            = "resend needs the sender of the email (email_from in the integration data of the sender in the tenant, from a domain verified in Resend)"
 	MSG_RESEND_STATUS          = "resend answered %d: %s"
 	MSG_RESEND_FAILED          = "resend did not send the email (%s): %s"
+	MSG_RECEIVER_NOT_FOUND     = "the inbound email provider %s does not exist"
+	MSG_IMAP_CONFIG            = "imap needs host, username and password of the mailbox"
+	MSG_IMAP_SECURITY          = "the imap security %s is not supported (tls or starttls)"
+	MSG_INFOBIP_INBOUND        = "the Infobip notification has no results"
+	MSG_META_CALLBACK_REQUIRED = "meta needs the callback URL and the verify token to override the webhook of the WhatsApp Business account"
 )
 
 /**
@@ -51,6 +56,11 @@ func init() {
 			MSG_RESEND_FROM = "resend necesita el remitente del correo (email_from en los datos de integración del sender en el tenant, de un dominio verificado en Resend)"
 			MSG_RESEND_STATUS = "resend respondió %d: %s"
 			MSG_RESEND_FAILED = "resend no envió el correo (%s): %s"
+			MSG_RECEIVER_NOT_FOUND = "el proveedor de correo entrante %s no existe"
+			MSG_IMAP_CONFIG = "imap necesita host, usuario y contraseña del buzón"
+			MSG_IMAP_SECURITY = "la seguridad imap %s no está soportada (tls o starttls)"
+			MSG_INFOBIP_INBOUND = "el aviso de Infobip no trae resultados"
+			MSG_META_CALLBACK_REQUIRED = "meta necesita la URL del callback y el verify token para fijar el webhook de la cuenta de WhatsApp Business"
 		}
 	}
 }

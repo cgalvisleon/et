@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -101,16 +103,33 @@ func metaErrorOf(err error) error {
 }
 
 /**
-* SubscribeApp: Suscribe la app de Meta del token a la cuenta de WhatsApp Business (POST /{waba_id}/subscribed_apps sin parámetros: los avisos van a la URL
-* de callback de la app; verificado en la documentación de Meta, «Webhooks override»). Meta responde {success: true}
+* SubscribeApp: Suscribe la app de Meta del token a la cuenta de WhatsApp Business (POST /{waba_id}/subscribed_apps). Sin callback (modo platform) los avisos
+* van a la URL de callback de la app; con callbackUri y verifyToken (modo tenant) Meta fija esa URL solo para esta cuenta (override_callback_uri y
+* verify_token en el cuerpo; Meta la verifica antes con un GET hub.challenge a esa URL). Verificado en la documentación de Meta, «Webhooks override».
+* Uno sin el otro → MSG_META_CALLBACK_REQUIRED. Meta responde {success: true}
+* @param callbackUri, verifyToken string
 * @return et.Json, error
 **/
-func (s *Meta) SubscribeApp() (et.Json, error) {
+func (s *Meta) SubscribeApp(callbackUri, verifyToken string) (et.Json, error) {
 	if s.WabaId == "" {
 		return et.Json{}, errors.New(MSG_META_WABA_REQUIRED)
 	}
+	callbackUri, verifyToken = strings.TrimSpace(callbackUri), strings.TrimSpace(verifyToken)
+	if (callbackUri == "") != (verifyToken == "") {
+		return et.Json{}, errors.New(MSG_META_CALLBACK_REQUIRED)
+	}
 
-	output, err := s.client.SubscribeApp(context.Background())
+	ctx := context.Background()
+	if callbackUri == "" {
+		output, err := s.client.SubscribeApp(ctx)
+		if err != nil {
+			return et.Json{}, metaErrorOf(err)
+		}
+		return output, nil
+	}
+
+	body := et.Json{"override_callback_uri": callbackUri, "verify_token": verifyToken}
+	output, err := s.client.Call(ctx, http.MethodPost, "/"+url.PathEscape(s.WabaId)+"/subscribed_apps", nil, body)
 	if err != nil {
 		return et.Json{}, metaErrorOf(err)
 	}
@@ -210,7 +229,8 @@ func metaInteractiveOf(media et.Json) *jwsp.Interactive {
 }
 
 /**
-* metaTemplateOf: Una plantilla aprobada de jwsp desde la forma de Infobip; con otp, el código va en el cuerpo y en el botón de copiar (jwsp.OtpComponents)
+* metaTemplateOf: Una plantilla aprobada de jwsp desde la forma de Infobip (encabezado, cuerpo y la parte variable de los botones URL de
+* templateData.buttons); con otp, el código va en el cuerpo y en el botón de copiar (jwsp.OtpComponents)
 * @param template et.Json, otp string
 * @return *jwsp.Template
 **/
@@ -230,6 +250,12 @@ func metaTemplateOf(template et.Json, otp string) *jwsp.Template {
 	}
 	if values := data.Json("body").ArrayStr("placeholders"); len(values) > 0 {
 		result.Components = append(result.Components, jwsp.BodyComponent(values...))
+	}
+	// Los botones URL con parte variable, en el orden de la plantilla (como templateData.buttons de Infobip)
+	for i, button := range data.ArrayJson("buttons") {
+		if strings.EqualFold(button.Str("type"), "URL") {
+			result.Components = append(result.Components, jwsp.UrlButtonComponent(i, button.Str("parameter")))
+		}
 	}
 	return result
 }
@@ -285,7 +311,11 @@ func metaSpecOf(structure et.Json) []jwsp.TemplateComponent {
 
 	buttons := []jwsp.TemplateButton{}
 	for _, button := range structure.ArrayJson("buttons") {
-		buttons = append(buttons, jwsp.TemplateButton{Type: cmp.Or(button.Str("type"), "QUICK_REPLY"), Text: button.Str("text")})
+		value := jwsp.TemplateButton{Type: cmp.Or(button.Str("type"), "QUICK_REPLY"), Text: button.Str("text"), Url: button.Str("url")}
+		if example := button.Str("urlExample"); example != "" {
+			value.Example = []string{example}
+		}
+		buttons = append(buttons, value)
 	}
 	if len(buttons) > 0 {
 		components = append(components, jwsp.TemplateComponent{Type: "BUTTONS", Buttons: buttons})

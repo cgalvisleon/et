@@ -1,31 +1,29 @@
 package ia
 
 import (
-	"strings"
-
 	"github.com/cgalvisleon/et/csv"
 )
 
 /**
-* extractCsvText: Renders CSV rows as newline-separated, comma-joined text lines.
-* @param data []byte
-* @return string, error
+* csvTable: The table of a CSV file (its first non-empty row is the header), named name
+* @param name string, data []byte
+* @return []Table, error
 **/
-func extractCsvText(data []byte) (string, error) {
+func csvTable(name string, data []byte) ([]Table, error) {
 	reader, err := csv.ReadCsv(data, 0)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	rows, err := reader.GetRows()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	lines := make([]string, 0, len(rows))
-	for _, row := range rows {
-		lines = append(lines, strings.Join(row, ", "))
+	table, ok := tableOf(name, rows)
+	if !ok {
+		return []Table{}, nil
 	}
 
-	return strings.Join(lines, "\n"), nil
+	return []Table{table}, nil
 }

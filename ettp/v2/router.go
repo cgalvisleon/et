@@ -130,7 +130,13 @@ func (s *Router) set(kind TypeRouter, method, path, solver string, typeHeader Tp
 
 		target = router
 		if i == len(tags)-1 {
+			// The destinations of the tenants are announced apart (SetTenantRouter): the default one does not drop them
+			var tenants map[string]string
+			if target.Solver != nil {
+				tenants = target.Solver.Tenants
+			}
 			target.Solver = newSolver(method, path)
+			target.Solver.Tenants = tenants
 			target.Solver.Kind = kind
 			target.Solver.Solver = solver
 			target.Solver.TypeHeader = typeHeader
@@ -246,11 +252,12 @@ func (s *Router) find(path string) (*Router, map[string]string, error) {
 }
 
 /**
-* findResolver
-* @param r *http.Request
+* findResolver: The resolver of the request; tenant is the one of its token (empty without one), whose own destination
+* the route uses if it has it
+* @param r *http.Request, tenant string
 * @return *Resolver, error
 **/
-func (s *Router) findResolver(req *http.Request) (*Resolver, error) {
+func (s *Router) findResolver(req *http.Request, tenant string) (*Resolver, error) {
 	// The escaped path: a parameter may carry an encoded "/" (%2F, like the id of an endpoint of the catalog), which
 	// the decoded URL.Path would split into two segments. The params keep their encoding, so the proxied URL does too
 	path := req.URL.EscapedPath()
@@ -259,7 +266,7 @@ func (s *Router) findResolver(req *http.Request) (*Resolver, error) {
 		return nil, err
 	}
 
-	return newResolver(req, target.Solver, params)
+	return newResolver(req, target.Solver, params, tenant)
 }
 
 /**

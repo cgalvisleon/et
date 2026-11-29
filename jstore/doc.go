@@ -4,7 +4,8 @@
 //
 // Open(Options) abre el store como un nodo de escritura. Insert(data) → id, Update(id, data), Delete(id) y
 // Restore(id) escriben; Get(id, n, status) y Read(offset, rows, stop) leen; Compact(backup) y Recover() son
-// mantenimiento exclusivo y a demanda. Insert, Update y Delete son ciegas (no leen antes de escribir); Restore lee la
+// mantenimiento exclusivo y a demanda. Insert y Update reciben any: []byte (o json.RawMessage) tal cual, string
+// como texto, nil vacío y cualquier otro valor (et.Json, un struct) como JSON. Insert, Update y Delete son ciegas (no leen antes de escribir); Restore lee la
 // entrada del id para no restaurar algo que Compact(false) ya descartó.
 //
 // # Archivos y directorios

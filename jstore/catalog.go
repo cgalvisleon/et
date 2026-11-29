@@ -30,19 +30,19 @@ func (s *Store) Close() error {
 
 /**
 * Insert guarda data con el próximo id del bloque del nodo, a ciegas.
-* @param data []byte
-* @return ID, error: el id asignado; ErrTooLarge si no cabe en un segmento
+* @param data any: []byte o json.RawMessage tal cual, string como texto, nil vacío, otro valor como JSON
+* @return ID, error: el id asignado; ErrTooLarge si no cabe en un segmento, el de json.Marshal
 **/
-func (s *Store) Insert(data []byte) (ID, error) {
+func (s *Store) Insert(data any) (ID, error) {
 	return s.insert(data)
 }
 
 /**
 * Update guarda una versión nueva de id, a ciegas; un id eliminado vuelve a quedar activo.
-* @param id ID, data []byte
-* @return error: ErrNotFound fuera de lo usado de su bloque, ErrNotOwner si el bloque es de otro nodo
+* @param id ID, data any: convertido como en Insert
+* @return error: ErrNotFound fuera de lo usado de su bloque, ErrNotOwner si el bloque es de otro nodo, el de json.Marshal
 **/
-func (s *Store) Update(id ID, data []byte) error {
+func (s *Store) Update(id ID, data any) error {
 	return s.update(id, data)
 }
 

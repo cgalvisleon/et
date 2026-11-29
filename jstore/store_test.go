@@ -1,6 +1,7 @@
 package jstore
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -306,4 +307,43 @@ func TestStoreNodes(t *testing.T) {
 		t.Fatalf("Compact solo: %v", err)
 	}
 	s1.Close()
+}
+
+func TestStoreData(t *testing.T) {
+	s := openStore(t, Options{RefsDir: t.TempDir()})
+	defer s.Close()
+
+	cases := []struct {
+		data any
+		want string
+	}{
+		{[]byte("bytes"), "bytes"},
+		{"texto", "texto"},
+		{json.RawMessage(`{"a":1}`), `{"a":1}`},
+		{map[string]any{"a": 1}, `{"a":1}`},
+		{struct{ A int }{1}, `{"A":1}`},
+		{nil, ""},
+	}
+	for _, c := range cases {
+		id, err := s.Insert(c.data)
+		if err != nil {
+			t.Fatalf("Insert(%T): %v", c.data, err)
+		}
+		mustGet(t, s, id, Active, []byte(c.want))
+	}
+	if err := s.Update(0, 3.5); err != nil {
+		t.Fatal(err)
+	}
+	mustGet(t, s, 0, Active, []byte("3.5"))
+
+	// Un valor que no se codifica no llega al segmento ni gasta un id.
+	if _, err := s.Insert(make(chan int)); err == nil {
+		t.Fatal("Insert de un canal sin error")
+	}
+	if err := s.Update(0, func() {}); err == nil {
+		t.Fatal("Update de una función sin error")
+	}
+	if id, _ := s.Insert("x"); id != ID(len(cases)) {
+		t.Fatalf("el id siguió en %d", id)
+	}
 }

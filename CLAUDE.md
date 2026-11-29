@@ -27,6 +27,7 @@ go run ./cmd/server   # TCP echo node (port 1377, -port flag); cmd/client is its
 go run ./cmd/jsql     # jsql driver demo
 go run ./cmd/store    # store example: Open, Store, Put, Read, Insert, Update, Delete, Remove, batch, snapshot, Vacuum, Close
 go run ./cmd/storecheck -dir <dir> [-repair]   # Engine.Verify (or Repair) of a store engine, prints the report; exit 0/1/2
+go run ./cmd/jstore [-dir <dir>]   # jstore example: Open, Insert, Update, Delete, Restore, Get, Read, Compact, Recover, Close (temp dir by default)
 go run ./cmd/ia       # RAG HTTP API (PORT, default 3300)
 go run ./cmd/create   # scaffolds Project/Microservice/Modelo/Rpc (`create modelo` prints a manual wiring step: file.MakeFile never overwrites)
 docker compose up -d  # optional local Ollama on 11434
@@ -132,7 +133,7 @@ A storage engine for `(id string, data []byte)` pairs to build databases on, mod
 
 ### `jstore/` — binary store by dense id (F-64)
 
-`jstore.Open(Options{RefsDir, SegmentDir, BackupDir, Node, Version, …})` → `Store`: `Insert(data) → (ID, error)`, `Update`, `Delete`, `Restore`, `Get(id, n, status)`, `Read(offset, rows, stop)`, `Compact(backup)`, `Recover`, `Close` (catalog layout: `catalog.go`; format and rules in `jstore/doc.go`; design, decisions and questions in `../features/data/et-jstore.json`). Nothing that grows with the ids lives in RAM: `refs` (16 KB pages, 24 B entries, position = id) is on disk; segments `segment-<nn>-<NNNNNN>` are the WAL (record before its Ref, group fsync, Ref queued and written in batches without fsync; checkpoint saves `Applied` in `node-<nn>`). Blocks of 102,300 ids per write node in `states` (several nodes on one machine, each with its own flock; only the owner writes). Compact and Recover are exclusive (`ErrBusy` with another node open). Tests: `go test -p 1 ./jstore` with and without `-race`.
+`jstore.Open(Options{RefsDir, SegmentDir, BackupDir, Node, Version, …})` → `Store`: `Insert(data any) → (ID, error)` (`[]byte`/`json.RawMessage` as is, `string` as text, `nil` empty, anything else as JSON), `Update(id, data any)`, `Delete`, `Restore`, `Get(id, n, status)`, `Read(offset, rows, stop)`, `Compact(backup)`, `Recover`, `Close` (catalog layout: `catalog.go`; format and rules in `jstore/doc.go`; design, decisions and questions in `../features/data/et-jstore.json`). Nothing that grows with the ids lives in RAM: `refs` (16 KB pages, 24 B entries, position = id) is on disk; segments `segment-<nn>-<NNNNNN>` are the WAL (record before its Ref, group fsync, Ref queued and written in batches without fsync; checkpoint saves `Applied` in `node-<nn>`). Blocks of 102,300 ids per write node in `states` (several nodes on one machine, each with its own flock; only the owner writes). Compact and Recover are exclusive (`ErrBusy` with another node open). Tests: `go test -p 1 ./jstore` with and without `-race`.
 
 ### `jwf/` (workflows and scripts)
 

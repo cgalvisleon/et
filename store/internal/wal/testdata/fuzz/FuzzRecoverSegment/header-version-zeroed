@@ -1,5 +1,0 @@
-go test fuzz v1
-byte('\x02')
-byte('\x11')
-uint16(8)
-[]byte("0")

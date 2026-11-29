@@ -1,19 +1,49 @@
 package jstore
 
+import "encoding/json"
+
+/**
+* toBytes convierte data en los bytes que se guardan: []byte (o json.RawMessage) tal cual, string como texto, nil vacío
+* y cualquier otro valor como JSON.
+* @param data any
+* @return []byte, error: el de json.Marshal si el valor no se puede codificar
+**/
+func toBytes(data any) ([]byte, error) {
+	switch v := data.(type) {
+	case nil:
+		return nil, nil
+	case []byte:
+		return v, nil
+	case json.RawMessage:
+		return v, nil
+	case string:
+		return []byte(v), nil
+	}
+	return json.Marshal(data)
+}
+
 // insert anexa un registro nuevo con el próximo id del bloque del nodo (ciego).
-func (s *Store) insert(data []byte) (ID, error) {
+func (s *Store) insert(data any) (ID, error) {
+	bt, err := toBytes(data)
+	if err != nil {
+		return 0, err
+	}
 	rec, err := s.commit(func() (record, []byte, error) {
 		id, err := s.nextIDLocked()
-		return record{ID: id, Version: s.opts.Version, Status: Active, Kind: KindData}, data, err
+		return record{ID: id, Version: s.opts.Version, Status: Active, Kind: KindData}, bt, err
 	})
 	return rec.ID, err
 }
 
 // update anexa una versión nueva de id (ciego); un eliminado vuelve a quedar activo.
-func (s *Store) update(id ID, data []byte) error {
-	_, err := s.commit(func() (record, []byte, error) {
+func (s *Store) update(id ID, data any) error {
+	bt, err := toBytes(data)
+	if err != nil {
+		return err
+	}
+	_, err = s.commit(func() (record, []byte, error) {
 		err := s.usedLocked(id)
-		return record{ID: id, Version: s.opts.Version, Status: Active, Kind: KindData}, data, err
+		return record{ID: id, Version: s.opts.Version, Status: Active, Kind: KindData}, bt, err
 	})
 	return err
 }

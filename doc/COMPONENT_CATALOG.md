@@ -4,7 +4,7 @@
 >
 > Se omiten `cmd/` y `create/`.
 
-Generado: 2026-10-10; regenerado entero desde `go doc` el 2026-10-27 (funciones y métodos de cada paquete; se quitaron `jtcp` y `jws`, que ya no existen).
+Generado: 2026-10-10; regenerado entero desde `go doc` el 2026-10-27 (funciones y métodos de cada paquete; se quitaron `jtcp` y `jws`, que ya no existen); `jstore` agregado el 2026-11-29.
 
 ## `aws`
 
@@ -1409,6 +1409,29 @@ func (s *Sqlite) Load(model *jsql.Model, timeout ...time.Duration) (string, erro
 func (s *Sqlite) Query(query *jsql.Query, timeout ...time.Duration) (string, error)
 func (s *Sqlite) Test(ctx context.Context, connection jsql.Connection, query string) error
 func (s *Sqlite) UseSchema() bool
+```
+
+## `jstore`
+
+Datos binarios por id denso con el índice en disco: `Put`, `Set`, `Remove`, `Restore`, `Get`, `Read`, `Compact`, `Recover` (F-64). Formatos y reglas en `jstore/doc.go`.
+
+Funciones y métodos:
+
+```go
+func OpenRefs(path string) (*Refs, error)
+func (r *Refs) Close() error
+func (r *Refs) Get(id ID, n int) ([]Entry, error)
+func (r *Refs) Put(id ID, refs ...Ref) error
+func Open(opts Options) (*Store, error)
+func (s *Store) Close() error
+func (s *Store) Compact(backup bool) error
+func (s *Store) Get(id ID, n int, status int8) ([]Record, error)
+func (s *Store) Put(data any) (ID, error)
+func (s *Store) Read(offset, rows int, stop ID) ([]Record, error)
+func (s *Store) Recover() error
+func (s *Store) Remove(id ID) error
+func (s *Store) Restore(id ID) error
+func (s *Store) Set(id ID, data any) error
 ```
 
 ## `jwf`

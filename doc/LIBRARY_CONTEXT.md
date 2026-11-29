@@ -38,7 +38,7 @@ Detalle de dependencias y flujos en `ARCHITECTURE_SUMMARY.md`.
 | --- | --- |
 | `et` | `Json` con accesores tipados y rutas anidadas; `Item`, `Items`, `List`; condiciones que dan lo mismo en memoria (`EvaluateObject`, `From(...).Where(...)`) que en SQL. Reglas en `et/spec.md`. |
 | `jsql` | Modelos, DDL, consultas, comandos con `RETURNING`, triggers Go/JS, relaciones (en lotes), series. Drivers: postgres, sqlite, mysql, mssql, oracle, josefina. |
-| `store` | Almacén clave/valor append-only (WAL) de un nodo, con replicación por LSN. |
+| `jstore` | Datos binarios por id denso (`Put`, `Set`, `Remove`, `Restore`, `Get`, `Read`, `Compact`, `Recover`), con el índice en disco y escrituras concurrentes que comparten cada fsync. |
 | `tcp`, `websocket` | Cliente/servidor TCP con hub, y pub/sub por WebSocket. |
 | `stores` | Instancias, ACL, configuración por tenant y estado de formularios sobre `jsql`. |
 | `router` | API HTTP por servicio con catálogo de endpoints y envoltorios `Item`/`Items`/`List`. |

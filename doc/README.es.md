@@ -55,6 +55,7 @@ Los paquetes de infraestructura (`cache`, `event`, `jsql`) leen su configuració
 - Búsqueda de texto: un modelo declara `searches` (`{"name": "fts", "fields": ["name", "tags"], "lang": "simple"}`, o `model.DefineSearch`) y un where pide `{"fts": {"search": "bomba agua -diesel"}}` (palabras, `"frase"`, `-excluida`, `or`); `"orders": [{"fts": false}]` ordena por relevancia. Postgres usa un índice GIN de `tsvector` y `ts_rank`, MySQL un índice `FULLTEXT` y `MATCH`; los demás motores buscan con `LIKE`. El índice se crea también en una tabla que ya existe. `"indexes": [{"name": "name", "method": "trgm"}]` agrega un índice `pg_trgm` para `like '%x%'` en Postgres. Detalle en `jsql/spec.md` §6.1.
 - `full_text`, la búsqueda de un modelo: `"full_text": ["code", "name", "description", "tags"]`, `"full_text_lang": "es"`, `"full_text_langs": ["en"]` (o `model.DefineFullText(fields...)`, `DefineFullTextLang(lang, langs...)`), y una consulta JSQL (la consulta descrita en JSON) pide `"search": "bomba agua"` o `"search": {"text": "pumps", "lang": "en"}` (`Query.Search(texto, lang...)`, `.search(texto, lang)` en scripts): se une con `AND` a todo el where y, sin `orders`, ordena por relevancia. Sin `full_text` la consulta falla con `MSG_FULLTEXT_UNDEFINED`. El idioma es un código ISO (`es` → `spanish`, `en` → `english`…; uno desconocido es `simple`), también en el operador: `{"fts": {"search": {"text": "…", "lang": "en"}}}`.
 - **Cambio de comportamiento:** el idioma por omisión de una búsqueda es `spanish` (era `simple`; `DB_SEARCH_LANG` lo cambia). Postgres construye un índice GIN por idioma declarado, los crea y borra con `CREATE/DROP INDEX CONCURRENTLY` fuera de transacción (sin bloquear escrituras), rehace uno inválido y borra los índices de búsqueda que hizo jsql y que ya no usa ninguna búsqueda; MySQL usa `ALGORITHM=INPLACE, LOCK=SHARED` (las escrituras esperan mientras se construye un `FULLTEXT`). `DB_SEARCH_INDEXES=off` lo apaga al iniciar y `db.ApplySearchIndexes(model)` los aplica a mano.
+- **Retirado:** el motor `store` (F-23), `cmd/store` y `cmd/storecheck`. El store por id denso es `jstore` (`Put`, `Set`, `Remove`, `Restore`, `Get`, `Read`, `Compact`, `Recover`). El código que importa `github.com/cgalvisleon/et/store` (en josefina: `internal/etstore`) necesita la v1.0.53 o anterior (josefina fija la v1.0.51) o pasarse a `jstore`.
 
 ## Paquetes
 
@@ -97,8 +98,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | `queue` | `New[T](size, maxEvents, period, handler)`, `Push`, `Len`, `Close` | `q.Push(item)` |
 | `crontab` | `New(tag, store, opts...)` (instancia; `WithHandler`) o `Load` (global), `CronJob`, `ScheduleJob`, `StopJob`, `StartJob`, `RemoveJob`, `GetJob`, `Http*`; estados `pending`→`scheduled`⇄`running`→`finished`/`failed`, `paused`, `missed`, `canceled`; `LastRun`, `WithRetries`, `WithTimeout`; las réplicas con el mismo tag eligen una líder y la relevan | `crontab.CronJob(tag, owner, "0 * * * *", 0, nil, fn)` |
 | `resilience` | `New()`, `LoadInstance(Params)`, `Instance.Run`, `IsDone`, `IsFailed`, `Stop` | `inst, _ := r.LoadInstance(resilience.Params{Fn: send, TotalAttempts: 3})` |
-| `store` | `Open(dir)` → `Engine` (`Store`, `DropStore`, `Stores`, `Checkpoint`, `Vacuum`, `NewBatch`, `Snapshot`, `SnapshotFor`, `WaitDurable`, `Verify`, `Repair`, `Stats`, `OnStats`, `Pressure`, `DirUsage`, `StoreIn`, `DropStoreIn`, `Backup`, `BackupTo`, `PendingArchive`, `SetArchived`, `SwitchWAL`, `WalSince`, `ApplyWal`, `ReplayLSN`, `Promote`, `CreateSlot`, `CreateLogicalSlot`, `DropSlot`, `Slots`, `AdvanceSlot`, `AdvanceLogicalSlot`, `Changes`, `ChangesWith`, `ChangesFrom`, `ChangeHead`, `Close`; `OpenWith(dir, Options)`, `OpenAt(dir, lsn)`, `OpenAtTime(dir, t)`, `OpenReplica(dir)`, `OpenReplicaWith(dir, Options)`) → `Store` (`Name`, `Put`, `Remove`, `Insert`, `Update`, `Delete`, `Read`, `GetVersion`, `Exists`, `Count`, `Empty`, `Deferred`, `DirUsage`, `Keys`, `KeysAfter`, `KeysPrefix`, `ForEach`, `ForEachPrefix`, `ForEachRange`, `ForEachBorrowed`, sus formas `…In(lote, …)`, `ReadAt`/`GetVersionAt`/`ExistsAt`/`ForEachAt`/`CountAt(snapshot, …)`); `Batch` (`Commit`, `CommitDeferred`, `Rollback`, `SetOrigin`, `CommitLSN`); motor al estilo PostgreSQL con MVCC (F-23) | `s, _ := e.Store("users"); s.Put("id", data)` |
-| `jstore` | `Open(Options)` → `Store` (`Put`, `Set`, `Remove`, `Restore`, `Get(id, n, status)`, `Read(offset, rows, stop)` con `offset` = posición entre los activos, `Compact(backup)`, `Recover`, `Close`); datos binarios por id denso con el índice en disco (`refs` paginado), segmentos de solo anexar que son también el WAL, escrituras ciegas agrupadas por página, varios nodos de escritura en una máquina (F-64) | `id, _ := s.Put(et.Json{...})` |
+| `jstore` | `Open(Options)` → `Store` (`Put`, `Set`, `Remove`, `Restore`, `Get(id, n, status)`, `Read(offset, rows, stop)` con `offset` = posición entre los activos, `Compact(backup)`, `Recover`, `Close`); datos binarios por id denso con el índice en disco (`refs` paginado), segmentos de solo anexar que son también el WAL, escrituras concurrentes que comparten cada fsync (group commit), `Put`/`Set` reciben `any` (F-64) | `id, _ := s.Put(et.Json{...})` |
 
 ### Seguridad
 
@@ -344,170 +344,43 @@ q.Push(et.Json{"id": 1})
 defer q.Close()
 ```
 
-### Store embebido clave/valor
+### Store binario por id denso (`jstore`)
 
-`store` es un motor de almacenamiento para construir bases de datos sobre él, tomando como referencia el almacenamiento de PostgreSQL (F-23): un árbol B+ en disco en páginas de 8 KB, una caché de páginas de tamaño fijo (nada del índice vive en RAM), un WAL por página con imágenes enteras tras cada checkpoint, MVCC con ids de transacción de 64 bits, checkpoints en segundo plano y una recuperación que solo reproduce el WAL desde el último checkpoint. Un motor es un directorio (un proceso a la vez) con varios stores de `(id string, data []byte)`; los ids miden de 1 a 2.000 bytes y los valores hasta 64 MiB (los grandes van a páginas de desborde). Diseño, formatos y orden de los bloqueos: [`store/doc.go`](../store/doc.go). Manual de operación (dimensionar, durabilidad, respaldo y PITR, réplicas, Verify/Repair, qué hacer ante cada error): [`store/MANUAL.md`](../store/MANUAL.md).
+`jstore` guarda datos por un id denso `uint64` sin tener en memoria nada que crezca con los ids (F-64). El índice, `refs`, es un archivo de páginas de 16 KB donde la posición de un id sale de una cuenta, así que una lectura es un `pread` de `refs` y otro del registro. Los segmentos `segment-<nn>-<NNNNNN>` son de solo anexar y son también el WAL: cada operación se escribe y se hace durable ahí antes que su `Ref`.
 
-**Operaciones sueltas.** `Put` y `Remove` son ciegos; `Insert`, `Update` y `Delete` devuelven si escribieron; `Read`, `Exists` (sin leer el valor), `Count` (un contador, O(1)) y `Empty` (O(1), como `TRUNCATE`; `ErrBusy` mientras haya lotes o snapshots abiertos). Cada una es su propia transacción: lee la versión más nueva confirmada (Read Committed), espera hasta `LOCK_TIMEOUT` a otro escritor del mismo id (después `ErrConflict`) y, con `SYNC_ON_WRITE` (por omisión), vuelve cuando el WAL está en disco; los escritores comparten cada fsync.
+**Escrituras.** `Put(data)` asigna el próximo id y lo devuelve; `Set(id, data)` escribe una versión nueva; `Remove(id)` marca el id como eliminado; `Restore(id)` lo vuelve a activo. `Put`, `Set` y `Remove` son ciegas (no leen nada antes de escribir). `data` es `any`: `[]byte` y `json.RawMessage` se guardan tal cual, un `string` como texto, `nil` vacío y cualquier otro valor (`et.Json`, un struct) como JSON.
 
-**Lotes y snapshots.** Un lote (`NewBatch`, los métodos `…In`, `Commit`/`Rollback`) es atómico entre stores, ve sus propios cambios y lee de su snapshot (Repeatable Read: escribir un id que otro confirmó después de que empezó el lote da `ErrSerialization`; se reintenta el lote). Un `Snapshot` da lecturas consistentes con `ReadAt`, `ExistsAt`, `GetVersionAt`, `ForEachAt` y `CountAt` (O(n)). Los dos terminan al pasar `TRANSACTION_TIMEOUT` (`ErrTimeout`). Las versiones viejas se limpian en segundo plano (`VACUUM_INTERVAL`, `VACUUM_THRESHOLD`; `Close` también limpia si quedan al menos `VACUUM_THRESHOLD` escrituras sin limpiar, así un proceso que se reinicia seguido no hace crecer el disco) o con `Vacuum()`, que además borra las páginas del árbol que quedan vacías (como el nbtree de PostgreSQL) y las devuelve al espacio libre: con una carga que reemplaza y borra, el disco se estabiliza en unas 1,4 × los datos vivos (`Stats.PagesDeleted`, `Stats.PagesRecycled`). Una hoja que recibe claves que crecen al final de un grupo (un índice de valor + id) se parte en el punto de inserción y deja la izquierda casi llena, y una escritura que no cabe poda antes las versiones que ningún snapshot ve, como nbtree.
+**Escrituras concurrentes.** Muchas goroutines pueden escribir en un mismo `Store`: anexar solo copia el registro a un búfer en memoria, y el primer escritor que espera escribe el búfer y hace un fsync para todos los que anexaron antes (group commit). Con 256 escritores en macOS son unos 28.000 `Put`/s; con un escritor, un fsync por `Put`.
 
-**Recorridos.** Siguen las hojas en orden de id, ascendente o descendente, con offset y limit, por prefijo o rango `[from, to)`: `ForEach`, `ForEachPrefix`, `ForEachRange`, `Keys`, `KeysPrefix` y `KeysAfter` (paginar) toman un snapshot propio; las formas `…At` usan el tuyo. El callback no tiene nada tomado mientras corre (puede usar el motor), `ForEachBorrowed` presta `data` solo dentro del callback, y los recorridos grandes usan un anillo de búferes en vez de vaciar la caché.
+**Lecturas.** `Get(id, n, status)` devuelve los registros con ese status (`jstore.Active` o `jstore.Deleted`) entre los `n` ids desde `id`. `Read(offset, rows, stop)` recorre los registros activos en orden de id: `offset` es una posición (0 = el primer registro), `rows` cuántos (0 = sin tope) y `stop` un id donde termina (0 = hasta el último bloque).
 
-**Escritura diferida y versiones.** `store.Deferred()` (`Put`, `Remove`, `Insert`, `Update`, `Delete`) y `batch.CommitDeferred()` confirman sin esperar el fsync, como `synchronous_commit = off` de PostgreSQL: se ven enseguida y un corte puede perderlas enteras (nunca a medias) hasta que `engine.WaitDurable()` vuelva. Un escritor de fondo del WAL las hace durables igual en `WAL_WRITER_DELAY`, y `SYNC_ON_WRITE=false` difiere toda confirmación. `GetVersion`, `GetVersionIn` y `GetVersionAt` devuelven el valor con su versión (el LSN que lo escribió, 0 si no existe); la escritura condicional es un lote, que da `ErrSerialization` si el id cambió después de que empezó.
-
-**DDL transaccional.** `engine.StoreIn(tx, name)` abre un store para un lote o lo crea dentro del lote, y `engine.DropStoreIn(tx, name)` lo borra cuando el lote confirma, así un catálogo y sus stores nacen o mueren juntos. Hasta el `Commit` solo el lote ve el store que creó (`Store(name)` desde fuera espera hasta `LOCK_TIMEOUT` y después da `ErrStorePending`). `Rollback`, el tiempo máximo o un corte no dejan rastro. Un lote con DDL siempre espera el fsync, también con `CommitDeferred`.
-
-**Revisión y reparación.** `engine.Verify()` revisa el motor abierto sin cambiar nada (control, catálogo, archivos huérfanos y, de a un store, su árbol, sus cadenas de desborde, la lista de libres, el mapa de visibilidad, el congelado y `Count`) y devuelve un `Report`. `engine.Repair()` además arregla, con WAL, lo que se puede sin perder nada sano (archivos huérfanos, páginas sin dueño, cadenas huérfanas, bits del mapa mal puestos, un `Count` equivocado, un borrado de páginas cortado por una caída) e informa lo demás. `go run ./cmd/storecheck -dir <dir> [-repair]` imprime el informe.
-
-**Estadísticas, presión y uso de disco.** `engine.Stats()` es una foto barata de contadores atómicos: caché, WAL, checkpoints, limpieza, lotes y snapshots abiertos, XID, lecturas, escrituras, confirmaciones, estado del disco, del archivo continuo, la presión y latencias p50/p99 de confirmaciones, lecturas puntuales y fsync del WAL. `engine.OnStats(intervalo, fn)` manda una en cada intervalo hasta su `stop` o `Close`. `engine.Pressure()` dice qué tan cerca está el motor de frenar a los escritores (0 = nada, ≥ 1 = ya frena): la mayor de cinco razones (WAL sin reciclar, WAL que espera al archivador, WAL que retiene la ranura más atrasada, registros del WAL sin fsync, páginas sucias), o 1 con el motor de solo lectura o inutilizable; `Stats.PressureCause` la nombra. `engine.DirUsage()` y `store.DirUsage()` dan los bytes en disco, del largo de los archivos.
-
-**Disco lleno o lento.** Los segmentos del WAL se preasignan con ceros y los archivos de datos crecen escribiendo antes la página nueva (y ceros en cada bloque intermedio, sin dejar un hueco que el sistema de archivos no reserva), así el disco lleno casi siempre sale antes de escribir nada: `ErrDiskFull` (se compara con `errors.Is`), nada cambió y las escrituras vuelven solas cuando hay lugar. Donde ya no puede volver atrás (un fsync fallido) el motor queda de solo lectura: las lecturas siguen, las escrituras devuelven `ErrDiskFull` con `ErrFailed`, y `Close` más `Open` recupera todo lo confirmado. Un disco lento frena a los escritores en vez de crecer: con más de 2 × `MAX_WAL_SIZE` de WAL sin reciclar esperan a un checkpoint (después `ErrThrottled`), y las confirmaciones diferidas esperan un fsync cuando hay 8.192 registros sin fsync.
-
-**Respaldo en caliente y restauración.** `engine.Backup(dir)` copia el motor abierto a un directorio vacío mientras siguen las escrituras, los lotes y el DDL, como `pg_basebackup`, y `store.Open(dir)` restaura la copia: comprueba primero que el WAL copiado llegue al fin del respaldo (si no, `ErrBackupIncomplete`) y después lo rehace, así la copia tiene exactamente lo confirmado al terminar el respaldo. `BackupInfo` informa los LSN, los archivos, los bytes y la duración. `engine.BackupTo(sink)` hace lo mismo hacia un flujo: un `BackupSink` recibe cada archivo una vez con su largo (`File(nombre, largo) (io.WriteCloser, error)`, lo que pide un tar), sin directorio intermedio; restaurar es sacar los archivos y abrir el directorio. Su `backup_label` sale dos veces, «en curso» al principio y el final al terminar, así un flujo cortado no se puede abrir.
-
-**Archivo continuo del WAL y recuperación a un punto en el tiempo.** Con `WAL_ARCHIVE=on` ningún segmento sellado del WAL se recicla hasta que tu archivador llame a `engine.SetArchived(seg)`; `engine.PendingArchive()` lista los sellados sin archivar (con `Size`, los bytes que vale la pena copiar) y `engine.SwitchWAL()` sella antes el activo. Un archivador atrasado frena a los escritores, salvo que `WAL_ARCHIVE_MAX_SIZE` ponga tope al WAL retenido (el corte se ve en `Stats.ArchiveGap`). Una copia de `Backup` más los segmentos archivados copiados a su `wal/` se restaura hasta el final de lo archivado con `Open`, hasta un LSN con `store.OpenAt(dir, lsn)` o hasta una hora con `store.OpenAtTime(dir, t)` (para antes de la primera confirmación de lote, checkpoint o fin de respaldo con hora posterior a `t`; las escrituras sueltas no llevan hora y van con lo que las rodea). `ErrRecoveryTarget` si no se puede alcanzar.
-
-**Replicación.** Una réplica empieza de una copia de `Backup` abierta con `store.OpenReplica(dir)`: es de solo lectura para el usuario (`ErrReadOnly`) y aplica el WAL del primario byte a byte, `primary.WalSince(replica.ReplayLSN())` → `Next` → `replica.ApplyWal`, después `replica.WaitDurable()` y `primary.AdvanceSlot(nombre, replica.ReplayLSN())`. El transporte es tuyo. Una ranura (`CreateSlot`, antes del respaldo) retiene el WAL que la réplica todavía necesita hasta `MAX_SLOT_WAL_KEEP_SIZE` (después se invalida y la réplica necesita un respaldo nuevo; `Stats` y `Pressure` muestran ranuras, atraso y WAL retenido). Para un flujo de cambios por id, `CreateLogicalSlot` + `engine.Changes(ranura)` entrega cada transacción confirmada en orden de confirmación (put, delete, create, drop, empty), nunca una abortada; las transacciones grandes pasan a disco. `ChangesWith(ranura, ChangeFilter{Store, ID, Origin})` lo filtra, `ChangesFrom(pos, filtro)` lee desde una posición sin ranura (no retiene WAL; anda también en una réplica; `ErrWalRemoved` si ya se recicló), `ChangeHead()` es la posición actual sin esperar a los lotes abiertos, `lector.Pos()` la posición tras lo entregado y `AdvanceLogicalSlot(nombre, pos)` lleva una ranura al consumidor más atrasado. `lote.SetOrigin(n)` marca un lote (va en su registro de confirmación y sale como `TxInfo.Origin`, así un nodo multi salta lo que aplicó de otro) y `lote.CommitLSN()` es su `TxInfo.CommitLSN`. El tope de 16 ranuras alcanza para una física por réplica más una lógica por nodo. `replica.Promote()` vuelve primario a una réplica sin cerrarla (lo que estaba en curso en el primario viejo queda abortado; los snapshots abiertos siguen); `Open` sobre su directorio también la promueve.
-
-**Configuración.** Las variables de entorno (tamaños en MB y tiempos en segundos, salvo que se diga otra cosa) están en la fila `store` de [Variables de entorno](#variables-de-entorno); se leen al abrir el motor. `store.OpenWith(dir, store.Options{CacheMB, WALSegmentMB, MaxWALMB, WALBuffersKB, SyncOnWrite, CheckpointTimeout, …})` y `OpenReplicaWith` dan a un motor su propia configuración, así un proceso abre varios (un campo en cero deja la variable; uno negativo apaga lo que 0 apaga).
-
-**Formato en disco.** El control, el catálogo, `backup_label`, `archive_status` y `slots` llevan la versión de formato, y también el encabezado de 32 bytes al principio de cada segmento del WAL (un segmento archivado, copiado o enviado dice su propia versión); las páginas la suya en `pd_pagesize_version` y la página meta de cada store la propia; los archivos de estados de transacciones los cubre el control. `Open` revisa esas versiones antes de leer o cambiar nada: una que no sabe leer da `ErrFormatVersion` (con el archivo y la versión) y deja el directorio intacto. El daño que encuentra el WAL (un segmento sellado cortado, un encabezado de segmento roto) cumple `errors.Is(err, store.ErrCorrupt)`. El formato 1 está congelado desde el 2026-11-21 (tarea 54 de F-23; directorio de referencia `store/testdata/format-v1`). **Formato 2** (tareas 132 y 134, 2026-11-22): este binario escribe la versión 2 y lee la 1 y la 2; `Open` migra solo un directorio del 1 (sin herramienta ni reescribir los datos: el segmento activo del WAL, el control y el catálogo pasan al 2), y un binario del 1 ya no lo abre (haz antes un `Backup`; actualiza las réplicas antes que el primario). El 2 agrega la **compresión de valores**: los valores de `STORE_COMPRESSION_MIN` bytes o más (256) que achican al menos un octavo se guardan comprimidos con `STORE_COMPRESSION` (`s2` por omisión, `zstd`, `auto` = S2 bajo 2 KB y zstd desde ahí, u `off`; `Options.Compression`/`CompressionMin`), antes de decidir entre la hoja y el desborde; las lecturas, los recorridos, las réplicas y el flujo lógico de cambios reciben siempre los bytes originales. Con documentos JSON tipo josefina el store de documentos pasa de 1,64 × el JSON a 1,10 × con S2 (0,94 × con zstd, con 5 veces la CPU de un recorrido completo). Agrega también las **hojas de la forma 2**: cada hoja guarda una vez el prefijo que comparten sus ids (hasta 255 B) y cada versión solo el resto de su id detrás de una cabecera de 20 bytes (12 una vez congelada; era de 28), así los stores de índices tipo josefina ocupan ~25 % menos disco y un modelo entero ~21 % menos (`TestIndexHeaderShare`), con lecturas y escrituras puntuales más rápidas. Las hojas se migran de a poco: una hoja del formato 1 se reescribe en la forma 2 cuando una escritura la cambia, y la limpieza termina las que quedan (recorre todas las hojas de un store sin migrar y después lo marca); `Stats.LeafForm1Stores`, `Stats.LeafRewrites` y el `Report.LeavesForm1` de Verify dicen cuánto falta, y `Engine.Vacuum()` la fuerza. El formato 2 está congelado desde el 2026-11-22 (directorio de referencia `store/testdata/format-v2`) (diseño en `store/doc.go`, «Formato 2»; tabla y regla en «Versiones del formato»). Los directorios escritos antes del 2026-11-21 (segmentos del WAL sin encabezado) no abren: `ErrFormatVersion`, migrar con el binario anterior.
-
-**Rendimiento de escritura.** Las confirmaciones durables concurrentes comparten cada fsync (group commit; un líder a la vez, los demás esperan un solo aviso). Los registros esperan en un búfer del WAL (`WAL_BUFFERS`, 1 MB) y salen con una escritura por tanda, al confirmar, en el próximo fsync o al llenarse, en lugar de un `pwrite` por registro. La partición de una hoja pide su página nueva antes de bloquear la hoja (el archivo crece 1/64 de su largo, hasta 16 páginas, que quedan en la lista de libres), así la hoja de más a la derecha de un id ordenado por tiempo nunca queda bloqueada mientras crece el archivo; en macOS una escritura a un archivo de datos espera al `F_FULLFSYNC` en curso. Crear un store cuesta un fsync del WAL (compartido por las altas concurrentes; un lote con `StoreIn` comparte uno para todas), y el catálogo y `data/` se sincronizan en el próximo checkpoint. El escritor de fondo también limpia páginas sucias cuando pasan la mitad de la caché, sin esperar al reemplazo.
+**Mantenimiento.** `Compact(backup)` deja solo la última versión de cada id; con `backup = true` los eliminados pasan a `backup-<nn>-<NNNNNN>`, con `false` se descartan. `Recover()` rehace `refs` desde los segmentos y los backups. Los dos son exclusivos: responden `ErrBusy` mientras otro nodo tenga el store abierto.
 
 ```go
-engine, err := store.Open("./data")
+s, err := jstore.Open(jstore.Options{RefsDir: "./data", Version: 1})
 if err != nil {
-    return err
+	log.Fatal(err)
 }
-defer engine.Close() // checkpoint final
+defer s.Close()
 
-customers, err := engine.Store("customers") // lo abre o lo crea
-err = customers.Put("c-001", []byte(`{"name":"Ana"}`))
-data, found, err := customers.Read("c-001")
-created, err := customers.Insert("c-002", []byte(`{"name":"Luis"}`)) // false si c-002 ya existe
-changed, err := customers.Update("c-001", []byte(`{"name":"Ana M."}`)) // false si no existe o no cambió
-deleted, err := customers.Delete("c-002")                             // false si no existe
-err = customers.Remove("c-003")                                       // borrado ciego
-n := customers.Count()
+id, _ := s.Put(et.Json{"name": "Ana", "age": 31})
+_ = s.Set(id, et.Json{"name": "Ana Pérez", "age": 32})
 
-// Un lote: atómico entre stores, un fsync en Commit
-orders, _ := engine.Store("orders")
-tx := engine.NewBatch()
-_ = customers.PutIn(tx, "c-001", []byte(`{"name":"Ana","orders":1}`))
-_, _ = orders.InsertIn(tx, "o-001", []byte(`{"customer":"c-001"}`))
-if err := tx.Commit(); err != nil { // ErrSerialization: reintentar el lote
-    return err
-}
+recs, _ := s.Get(id, 1, jstore.Active)
+person, _ := et.ToJson(string(recs[0].Data))
+fmt.Println(person.Str("name")) // Ana Pérez
 
-// Un snapshot: lecturas consistentes mientras otros escriben
-view := engine.Snapshot()
-defer view.Close()
-data, found, err = customers.ReadAt(view, "c-001")
+_ = s.Remove(id)
+_ = s.Restore(id)
 
-// Recorridos: ids en orden sobre un snapshot; devolver false corta
-err = customers.ForEach(func(id string, data []byte) (bool, error) {
-    fmt.Println(id, string(data))
-    return true, nil
-}, true, 0, 100) // ascendente, offset 0, hasta 100
-page, err := customers.KeysAfter("", 50) // página siguiente: KeysAfter(page[len(page)-1], 50)
-exists, err := customers.Exists("c-001")
-
-// Escritura diferida: sin fsync por escritura; un WaitDurable para todo el grupo
-deferred := customers.Deferred()
-for _, ev := range events {
-    _ = deferred.Put(ev.ID, ev.Data) // visible ya, durable tras WaitDurable
-}
-err = engine.WaitDurable()
-
-// Versiones: el LSN de la versión visible (0 si no existe)
-data, version, found, err := customers.GetVersion("c-001")
-
-// DDL transaccional: un store creado y llenado en un lote, y uno viejo borrado con él
-tx = engine.NewBatch()
-v2, err := engine.StoreIn(tx, "customers_v2") // solo tx lo ve hasta el Commit
-_ = v2.PutIn(tx, "c-001", []byte(`{"name":"Ana"}`))
-_ = engine.DropStoreIn(tx, "orders") // se borra cuando tx confirma
-if err := tx.Commit(); err != nil { // con error o Rollback: sin customers_v2, orders intacto
-    return err
-}
-
-// Verify (solo lectura) o Repair (arregla lo que puede, seguro ante un corte); el daño va en el informe
-report, err := engine.Verify()
-fmt.Print(report.String()) // totales y una línea por hallazgo
-if !report.Clean() {
-    report, err = engine.Repair() // report.Pending(): lo que queda
-}
-
-// Stats: una foto barata; OnStats manda una en cada intervalo hasta stop() o Close
-st := engine.Stats()
-fmt.Println(st.CacheDirty, st.WALSinceCheckpoint, st.CommitLatency.P99, st.FsyncLatency.P50)
-stop := engine.OnStats(10*time.Second, func(st store.Stats) { log.Printf("reads %d, commits %d", st.Reads, st.Commits) })
-defer stop()
-
-// Presión y uso de disco: frenar antes de una carga masiva si el motor está cerca de frenar
-if engine.Pressure() >= 0.8 {
-    time.Sleep(100 * time.Millisecond)
-}
-usage, _ := engine.DirUsage()
-fmt.Println(usage.Total, usage.WAL, usage.Stores["customers"])
-
-// Respaldo en caliente: las escrituras siguen mientras copia; Open sobre la copia la restaura
-info, err := engine.Backup("/backups/2026-11-20")
-if err != nil {
-    return err
-}
-fmt.Println(info.EndLSN, info.Bytes, info.Took)
-restored, err := store.Open("/backups/2026-11-20") // rehace su WAL hasta el fin del respaldo
-
-// Archivador (WAL_ARCHIVE=on): copiar cada segmento sellado y después marcarlo archivado
-segments, err := engine.PendingArchive()
-for _, seg := range segments {
-    if err := copyFile(seg.Path, filepath.Join("/archive", seg.Name), seg.Size); err != nil {
-        break // se reintenta en la próxima vuelta: SetArchived solo con la copia a salvo
-    }
-    _ = engine.SetArchived(seg.Segment)
-}
-// A un punto en el tiempo: la copia del respaldo más los segmentos archivados en su wal/, hasta un LSN
-pitr, err := store.OpenAt("/backups/2026-11-20", targetLSN)
-
-// Replicación: primero la ranura, después el respaldo del que parte la réplica
-_, _ = primary.CreateSlot("replica-1")
-_, _ = primary.Backup("/replica")
-replica, err := store.OpenReplica("/replica")
-reader, _ := primary.WalSince(replica.ReplayLSN())
-for {
-    entries, err := reader.Next(1 << 20) // solo lo durable; ErrWalRemoved = hace falta un respaldo nuevo
-    if err != nil || len(entries) == 0 {
-        break // se vuelve a pedir después
-    }
-    _ = replica.ApplyWal(entries) // en la vida real viaja por tu transporte
-}
-_ = replica.WaitDurable()
-_ = primary.AdvanceSlot("replica-1", replica.ReplayLSN())
-
-// Flujo lógico de cambios: transacciones confirmadas, en orden de confirmación
-_, _ = primary.CreateLogicalSlot("search-index")
-feed, _ := primary.Changes("search-index")
-_, err = feed.Next(0, func(tx store.TxInfo, c store.Change) error {
-    fmt.Println(tx.CommitLSN, c.Op, c.Store, c.ID, len(c.Data))
-    return nil
-})
-_ = feed.Confirm() // el próximo lector de la ranura sigue desde acá
-
-// Sin ranura, desde una posición guardada y con filtro: salta lo que vino de otro nodo
-pos, _ := primary.ChangeHead()
-live, _ := primary.ChangesFrom(pos, store.ChangeFilter{Origin: func(o uint16) bool { return o == 0 }})
-_, _ = live.Next(0, func(tx store.TxInfo, c store.Change) error { return nil })
-pos = live.Pos() // se guarda; ChangesFrom(pos, …) sigue sin repetir ni saltar
-
-// Failover sin cerrar la réplica
-_ = replica.Promote()
-
-// Dos motores en un proceso, cada uno con su caché y su WAL
-local, _ := store.OpenWith("/data/local", store.Options{CacheMB: 4, WALSegmentMB: 4})
+page, _ := s.Read(0, 20, 0) // los primeros 20 registros activos
+_ = page
+_ = s.Compact(true)
 ```
+
+`go run ./cmd/jstore` recorre toda la API en un directorio temporal (`-dir ./data` lo conserva). Los formatos de archivo y las reglas están en `jstore/doc.go`.
+
+El motor `store` al estilo PostgreSQL (F-23) salió del repositorio; v1.0.53 es la última etiqueta que lo tiene.
 
 ### Workflows con `jwf`
 
@@ -584,7 +457,6 @@ hits, _ := index.Search(ctx, tenantId, projectId, "reset the router", 5, 0.3, em
 | `jia`, `ia` | `OPENAI_API_KEY` (`ia.LoadIndex` no la necesita); `ia` además `IA_EMBEDDING_MODEL`, `IA_CHAT_MODEL`, `IA_CHUNK_SIZE`, `IA_CHUNK_OVERLAP`, `IA_TOP_K` |
 | `dt` | `PRODUCTION` (`true` guarda en Redis) |
 | `jwf`, `jsql` | `MAX_AUDIT_LOG` (1000) |
-| `store` | `STORE_CACHE_SIZE` (MB, 128), `WAL_SEGMENT_SIZE` (MB, 128), `SYNC_ON_WRITE` (true), `CHECKPOINT_TIMEOUT` (s, 300), `MAX_WAL_SIZE` (MB, 1024), `LOCK_TIMEOUT` (s, 5), `TRANSACTION_TIMEOUT` (s, 600; 0 = sin tope), `VACUUM_INTERVAL` (s, 60; 0 = apagada), `VACUUM_THRESHOLD` (escrituras, 1000), `WAL_WRITER_DELAY` (ms, 200; 0 = apagado), `WAL_ARCHIVE` (`off`; `on`/`true`/`1`/`yes` lo activan), `WAL_ARCHIVE_MAX_SIZE` (MB, 0 = sin tope: frena), `MAX_SLOT_WAL_KEEP_SIZE` (MB, 4096; 0 = sin tope: frena), `WAL_BUFFERS` (KB, 1024; 0 = una escritura por registro) |
 | `validator` | `LANG` |
 | `middleware` | `TELEMETRY_FORMAT` (`text` en una terminal, `json` en otro caso, `off`), `TELEMETRY_LOG` (`all`, `errors`), `LATENCY_LIMIT` (1000 ms, `WARN` por encima), `REQUESTS_LIMIT` (400 por segundo por método y ruta) |
 
@@ -595,8 +467,7 @@ go run ./cmd/create      # scaffolding: proyecto, microservicio, modelo, rpc
 go run ./cmd/apigateway  # API gateway (ettp)
 go run ./cmd/server      # nodo TCP (puerto 1377); ./cmd/client se conecta a él
 go run ./cmd/ia          # API HTTP de RAG (PORT, por defecto 3300)
-go run ./cmd/store       # ejemplo de store: Open, Store, Put, Read, Insert, Update, Delete, Remove, batch, snapshot, Vacuum, Close
-go run ./cmd/storecheck -dir <dir> [-repair]  # revisa (o repara) un motor de store e imprime el informe
+go run ./cmd/jstore      # ejemplo de jstore con et.Json: Put, Set, Remove, Restore, Get, Read, Compact, Recover
 ```
 
 También `cmd/et`, `cmd/daemon`, `cmd/jsql`, `cmd/install`, `cmd/watcher`, `cmd/resilience`, `cmd/wsp` y `cmd/jwf`.
@@ -608,7 +479,7 @@ gofmt -w .
 go build ./... && go vet ./...
 go test -race ./et/ ./jsql/ ./jwf/   # núcleo, helpers de jsql y scripts (sin servicios)
 cd jsql/drivers/test && go test -v   # jsql contra cada driver disponible
-go test -p 1 ./store/...             # el motor store, sin servicios (un binario de prueba a la vez)
+go test -p 1 -race ./jstore         # el store jstore, sin servicios (JSTORE_BENCH=1 además mide Put/s)
 ./version.sh --minor                 # sube el tag de git, actualiza los README y hace push
 ```
 

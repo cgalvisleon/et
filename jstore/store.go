@@ -76,7 +76,9 @@ type failure struct{ err error }
 // Store es un nodo de escritura sobre los directorios de un store.
 //
 // Candados, en este orden: mu (escrituras: NodeState, segmento activo, bloques) → viewMu (lecturas contra la cola y
-// refs; flush, Compact y Recover lo toman exclusivo) → qmu (la cola) y posMu (segmento activo para el fsync de grupo).
+// refs; flush, Compact y Recover lo toman exclusivo) → syncMu (turno del líder del fsync de grupo; no se tiene durante
+// el pwrite ni el fsync) → qmu (la cola) y posMu
+// (segmento activo y búfer de lo anexado que falta escribir).
 type Store struct {
 	opts      Options
 	refs      *Refs
@@ -101,15 +103,60 @@ type Store struct {
 	posMu   sync.Mutex
 	seg     *os.File
 	segEnd  int64
-	written int64 // bytes anexados desde Open, en todos los segmentos
+	written int64  // bytes anexados desde Open, en todos los segmentos
+	pend    []byte // lo anexado al segmento activo que todavía no se escribió en el archivo
+	pendOff int64  // dónde empieza pend en el segmento activo
 
-	syncMu sync.Mutex
-	synced int64
+	syncMu   sync.Mutex
+	syncing  bool       // un líder está escribiendo el búfer o haciendo fsync
+	synced   int64      // written hasta donde el segmento es durable
+	syncDone *sync.Cond // avisa que el líder terminó
 
 	qmu      sync.Mutex
 	queue    map[ID]change
 	inflight int
 	idle     *sync.Cond
+}
+
+// refreshStates relee cuántos bloques hay registrados (otros nodos registran los suyos).
+func (s *Store) refreshStates() error {
+	n, err := s.states.count()
+	if err != nil {
+		return err
+	}
+	s.nextState.Store(n)
+	return nil
+}
+
+// usable dice si el store acepta operaciones.
+func (s *Store) usable() error {
+	if s.closed {
+		return ErrClosed
+	}
+	if f := s.failed.Load(); f != nil {
+		return fmt.Errorf("%w: %v", ErrFailed, f.err)
+	}
+	return nil
+}
+
+// fail deja al store sin escrituras: un pwrite o un fsync que falla no se reintenta.
+func (s *Store) fail(err error) {
+	s.failed.CompareAndSwap(nil, &failure{err: err})
+}
+
+// errNoop: la operación no tiene nada que escribir (Restore de un activo).
+var errNoop = errors.New("jstore: nada que hacer")
+
+// exclusive toma el store para Compact o Recover: ningún otro nodo abierto; devuelve cómo soltarlo.
+func (s *Store) exclusive() (func(), error) {
+	if err := lockTry(s.storeLock, true); err != nil {
+		lockWait(s.storeLock, false)
+		if errors.Is(err, errWouldBlock) {
+			return nil, ErrBusy
+		}
+		return nil, err
+	}
+	return func() { lockWait(s.storeLock, false) }, nil
 }
 
 // open abre el store como el nodo opts.Node: toma los candados, relee el segmento desde Applied y hace un checkpoint.
@@ -126,6 +173,7 @@ func open(opts Options) (*Store, error) {
 	s := &Store{opts: opts, own: map[uint32]uint8{}, queue: map[ID]change{}}
 	s.cache.files = map[fileKey]*os.File{}
 	s.idle = sync.NewCond(&s.qmu)
+	s.syncDone = sync.NewCond(&s.syncMu)
 	if err := s.openFiles(); err != nil {
 		s.release()
 		return nil, err
@@ -320,169 +368,6 @@ func (s *Store) markFull(k uint32) {
 	}
 }
 
-// newSegment crea el segmento num del nodo y lo deja activo.
-func (s *Store) newSegment(num uint32) error {
-	f, err := s.createFile(fileKey{node: s.opts.Node, num: num})
-	if err != nil {
-		return err
-	}
-	s.posMu.Lock()
-	s.seg, s.segEnd = f, fileHeader
-	s.posMu.Unlock()
-	s.ns.Segment = num
-	return nil
-}
-
-// refreshStates relee cuántos bloques hay registrados (otros nodos registran los suyos).
-func (s *Store) refreshStates() error {
-	n, err := s.states.count()
-	if err != nil {
-		return err
-	}
-	s.nextState.Store(n)
-	return nil
-}
-
-// usable dice si el store acepta operaciones.
-func (s *Store) usable() error {
-	if s.closed {
-		return ErrClosed
-	}
-	if f := s.failed.Load(); f != nil {
-		return fmt.Errorf("%w: %v", ErrFailed, f.err)
-	}
-	return nil
-}
-
-// fail deja al store sin escrituras: un pwrite o un fsync que falla no se reintenta.
-func (s *Store) fail(err error) {
-	s.failed.CompareAndSwap(nil, &failure{err: err})
-}
-
-// errNoop: la operación no tiene nada que escribir (Restore de un activo).
-var errNoop = errors.New("jstore: nada que hacer")
-
-// commit registra una operación en el segmento activo, espera el fsync de su grupo y encola su cambio.
-func (s *Store) commit(prepare func() (record, []byte, error)) (record, error) {
-	s.mu.Lock()
-	if err := s.usable(); err != nil {
-		s.mu.Unlock()
-		return record{}, err
-	}
-	rec, data, err := prepare()
-	if err != nil {
-		s.mu.Unlock()
-		return record{}, err
-	}
-	key, off, err := s.appendLocked(&rec, data)
-	if err != nil {
-		s.mu.Unlock()
-		return record{}, err
-	}
-	target := s.written
-	s.qmu.Lock()
-	s.inflight++
-	s.qmu.Unlock()
-	s.mu.Unlock()
-
-	err = s.waitSync(target)
-	if err == nil {
-		s.enqueue(rec.ID, changeOf(rec, key, off))
-	}
-	s.qmu.Lock()
-	s.inflight--
-	if s.inflight == 0 {
-		s.idle.Broadcast()
-	}
-	s.qmu.Unlock()
-	if err != nil {
-		return record{}, err
-	}
-	s.maintain()
-	return rec, nil
-}
-
-// appendLocked anexa un registro al segmento activo con el próximo LSN del nodo (rota el segmento si no cabe).
-func (s *Store) appendLocked(rec *record, data []byte) (fileKey, int64, error) {
-	size := int64(recordHeader + len(data))
-	if size > s.opts.SegmentSize-fileHeader {
-		return fileKey{}, 0, ErrTooLarge
-	}
-	rec.LSN = s.ns.NextLSN
-	s.ns.NextLSN++
-	rec.Node = s.opts.Node
-	buf := encodeRecord(*rec, data)
-	rec.Length, rec.DataCRC = uint32(len(data)), checksum(data)
-	if s.segEnd+size > s.opts.SegmentSize {
-		if err := s.rotateLocked(); err != nil {
-			return fileKey{}, 0, err
-		}
-	}
-	off := s.segEnd
-	if _, err := s.seg.WriteAt(buf, off); err != nil {
-		s.fail(err)
-		return fileKey{}, 0, err
-	}
-	s.posMu.Lock()
-	s.segEnd += size
-	s.written += size
-	s.posMu.Unlock()
-	return fileKey{node: s.opts.Node, num: s.ns.Segment}, off, nil
-}
-
-// rotateLocked sella el segmento activo (fsync) y abre el siguiente.
-func (s *Store) rotateLocked() error {
-	if err := s.seg.Sync(); err != nil {
-		s.fail(err)
-		return err
-	}
-	if err := s.newSegment(s.ns.Segment + 1); err != nil {
-		s.fail(err)
-		return err
-	}
-	return nil
-}
-
-// waitSync espera a que lo escrito hasta target sea durable: el primero que llega hace un fsync que cubre a todos los
-// que escribieron antes (group commit). Un segmento sellado ya hizo su fsync al rotar.
-func (s *Store) waitSync(target int64) error {
-	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
-	if s.synced >= target {
-		return nil
-	}
-	s.posMu.Lock()
-	f, upto := s.seg, s.written
-	s.posMu.Unlock()
-	if err := f.Sync(); err != nil {
-		s.fail(err)
-		return err
-	}
-	s.synced = upto
-	return nil
-}
-
-// maintain ejecuta la cola si llegó a su tope y hace un checkpoint cada CheckpointBytes de segmento.
-func (s *Store) maintain() {
-	if s.queued() >= s.opts.QueueMax {
-		s.flush()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.closed && s.written-s.ckptAt >= s.opts.CheckpointBytes {
-		s.checkpointLocked()
-	}
-}
-
-// waitIdle espera a que no quede ninguna operación entre su escritura y su encolado.
-func (s *Store) waitIdle() {
-	s.qmu.Lock()
-	for s.inflight > 0 {
-		s.idle.Wait()
-	}
-	s.qmu.Unlock()
-}
-
 // checkpointLocked ejecuta la cola, hace fsync de refs y de states y guarda el NodeState con Applied = el final del
 // segmento activo: Open relee desde ahí.
 func (s *Store) checkpointLocked() error {
@@ -502,11 +387,14 @@ func (s *Store) saveLocked() error {
 			return err
 		}
 	}
-	for _, f := range []*os.File{s.refs.f, s.states.f, s.seg} {
+	for _, f := range []*os.File{s.refs.f, s.states.f} {
 		if err := f.Sync(); err != nil {
 			s.fail(err)
 			return err
 		}
+	}
+	if err := s.syncSegment(); err != nil {
+		return err
 	}
 	s.ns.AppliedSeg, s.ns.AppliedOff = s.ns.Segment, uint32(s.segEnd)
 	if err := saveNodeState(s.nodeFile, &s.ns); err != nil {
@@ -554,16 +442,4 @@ func (s *Store) release() {
 	if s.storeLock != nil {
 		s.storeLock.Close()
 	}
-}
-
-// exclusive toma el store para Compact o Recover: ningún otro nodo abierto; devuelve cómo soltarlo.
-func (s *Store) exclusive() (func(), error) {
-	if err := lockTry(s.storeLock, true); err != nil {
-		lockWait(s.storeLock, false)
-		if errors.Is(err, errWouldBlock) {
-			return nil, ErrBusy
-		}
-		return nil, err
-	}
-	return func() { lockWait(s.storeLock, false) }, nil
 }

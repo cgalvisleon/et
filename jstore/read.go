@@ -36,39 +36,59 @@ func (s *Store) get(id ID, n int, status int8) ([]Record, error) {
 	return out, nil
 }
 
-// read recorre los ids desde offset hasta stop (sin incluirlo) y devuelve hasta rows registros activos; con stop = 0,
-// hasta el final del bloque de offset si rows = 0, o hasta el último bloque registrado si no.
-func (s *Store) read(offset ID, rows int, stop ID) ([]Record, error) {
-	if rows < 0 {
+// read recorre los registros activos desde el id 0 en tramos de ReadPage, salta los primeros offset (solo leyendo
+// refs, sin leer sus datos) y devuelve hasta rows (0 = sin tope), sin pasar del id stop (0 = hasta el último bloque).
+func (s *Store) read(offset, rows int, stop ID) ([]Record, error) {
+	if offset < 0 || rows < 0 {
 		return nil, ErrCount
 	}
-	end := stop
-	if end == 0 {
-		if rows == 0 {
-			end = blockStart(blockOf(offset) + 1)
-		} else {
-			if err := s.refreshStates(); err != nil {
-				return nil, err
-			}
-			end = blockStart(s.nextState.Load())
-		}
+	if s.isClosed() {
+		return nil, ErrClosed
 	}
-	end = min(end, maxID)
+	if err := s.refreshStates(); err != nil {
+		return nil, err
+	}
+	end := blockStart(s.nextState.Load())
+	if stop > 0 {
+		end = min(end, stop)
+	}
 	chunk := ID(max(1, min(MaxCount, s.opts.ReadPage/EntrySize)))
 	out := []Record{}
-	for cur := offset; cur < end; cur += chunk {
-		recs, err := s.get(cur, int(min(chunk, end-cur)), Active)
-		if err != nil {
-			return nil, err
-		}
-		for _, rec := range recs {
-			out = append(out, rec)
-			if rows > 0 && len(out) == rows {
-				return out, nil
-			}
+	for cur := ID(0); cur < end; cur += chunk {
+		done, err := s.readChunk(cur, int(min(chunk, end-cur)), &offset, rows, &out)
+		if err != nil || done {
+			return out, err
 		}
 	}
 	return out, nil
+}
+
+// readChunk agrega a out los activos de n ids desde id, después de saltar los que quedan de offset; true si ya hay rows.
+func (s *Store) readChunk(id ID, n int, offset *int, rows int, out *[]Record) (bool, error) {
+	s.viewMu.RLock()
+	defer s.viewMu.RUnlock()
+	refs, err := s.refsOf(id, n)
+	if err != nil {
+		return false, err
+	}
+	for i, ref := range refs {
+		if ref.File == FileNone || ref.Status != Active {
+			continue
+		}
+		if *offset > 0 {
+			*offset--
+			continue
+		}
+		data, err := s.readData(id+ID(i), ref)
+		if err != nil {
+			return false, err
+		}
+		*out = append(*out, Record{ID: id + ID(i), Version: ref.Version, Status: ref.Status, Data: data})
+		if rows > 0 && len(*out) == rows {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // registered dice si el bloque de id está registrado (relee states solo si parece que no).

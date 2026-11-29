@@ -1,6 +1,6 @@
-// Ejemplo de jstore con et.Json: Open, Insert, Update, Delete, Restore, Get, Read, Compact, Recover y Close.
+// Ejemplo de jstore con et.Json: Open, Put, Set, Remove, Restore, Get, Read, Compact, Recover y Close.
 //
-// Insert y Update reciben el et.Json y lo guardan como JSON; Get y Read devuelven esos bytes, que et.ToJson lee.
+// Put y Set reciben el et.Json y lo guardan como JSON; Get y Read devuelven esos bytes, que et.ToJson lee.
 //
 //	go run ./cmd/jstore              # en un directorio temporal que se borra al final
 //	go run ./cmd/jstore -dir ./data  # en ./data, que queda para mirarlo
@@ -32,7 +32,7 @@ func main() {
 	s, err := jstore.Open(jstore.Options{RefsDir: *dir, Node: 0, Version: 1})
 	check(err)
 
-	// Insert es ciego: guarda el et.Json como JSON y responde el id asignado.
+	// Put es ciego: guarda el et.Json como JSON y responde el id asignado.
 	people := []et.Json{
 		{"name": "Ana", "age": 31, "city": "Bogotá"},
 		{"name": "Beto", "age": 45, "city": "Cali"},
@@ -42,18 +42,18 @@ func main() {
 	}
 	ids := []jstore.ID{}
 	for _, person := range people {
-		id, err := s.Insert(person)
+		id, err := s.Put(person)
 		check(err)
 		ids = append(ids, id)
 	}
-	fmt.Println("insertados:", ids)
+	fmt.Println("guardados con Put:", ids)
 
-	// Update crea una versión nueva en el segmento; Delete marca el id como eliminado.
+	// Set crea una versión nueva en el segmento; Remove marca el id como eliminado.
 	beto := people[1].Clone()
 	beto.Set("name", "Beto Pérez")
 	beto.Set("age", 46)
-	check(s.Update(ids[1], beto))
-	check(s.Delete(ids[2]))
+	check(s.Set(ids[1], beto))
+	check(s.Remove(ids[2]))
 
 	show(s, "activos", ids[0], len(ids), jstore.Active)
 	show(s, "eliminados", ids[0], len(ids), jstore.Deleted)
@@ -62,13 +62,16 @@ func main() {
 	check(s.Restore(ids[2]))
 	show(s, "después de Restore", ids[0], len(ids), jstore.Active)
 
-	// Read recorre ids activos: desde offset, hasta rows registros, sin pasar de stop.
-	recs, err := s.Read(ids[1], 2, 0)
+	// Read recorre los activos en orden: offset es la posición del primero (0 = el primer registro), rows cuántos.
+	recs, err := s.Read(1, 2, 0)
 	check(err)
 	print("Read(offset 1, rows 2)", recs)
+	recs, err = s.Read(0, 0, 0)
+	check(err)
+	print("Read(offset 0): todos", recs)
 
 	// Compact(true) deja solo la última versión de cada id y manda los eliminados al backup.
-	check(s.Delete(ids[4]))
+	check(s.Remove(ids[4]))
 	check(s.Compact(true))
 	show(s, "eliminados tras Compact(true)", ids[0], len(ids), jstore.Deleted)
 
@@ -81,7 +84,7 @@ func main() {
 	// Al reabrir, el nodo sigue con el próximo id.
 	s, err = jstore.Open(jstore.Options{RefsDir: *dir, Node: 0, Version: 1})
 	check(err)
-	id, err := s.Insert(et.Json{"name": "Fabio", "age": 24, "city": "Manizales"})
+	id, err := s.Put(et.Json{"name": "Fabio", "age": 24, "city": "Manizales"})
 	check(err)
 	fmt.Println("al reabrir, el próximo id es", id)
 	check(s.Close())

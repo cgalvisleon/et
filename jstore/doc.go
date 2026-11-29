@@ -2,11 +2,26 @@
 //
 // # API
 //
-// Open(Options) abre el store como un nodo de escritura. Insert(data) → id, Update(id, data), Delete(id) y
-// Restore(id) escriben; Get(id, n, status) y Read(offset, rows, stop) leen; Compact(backup) y Recover() son
-// mantenimiento exclusivo y a demanda. Insert y Update reciben any: []byte (o json.RawMessage) tal cual, string
-// como texto, nil vacío y cualquier otro valor (et.Json, un struct) como JSON. Insert, Update y Delete son ciegas (no leen antes de escribir); Restore lee la
+// Open(Options) abre el store como un nodo de escritura. Put(data) → id, Set(id, data), Remove(id) y Restore(id)
+// escriben; Get(id, n, status) y Read(offset, rows, stop) leen; Compact(backup) y Recover() son mantenimiento exclusivo
+// y a demanda. Put y Set reciben any: []byte (o json.RawMessage) tal cual, string como texto, nil vacío y cualquier
+// otro valor (et.Json, un struct) como JSON. Put, Set y Remove son ciegas (no leen antes de escribir); Restore lee la
 // entrada del id para no restaurar algo que Compact(false) ya descartó.
+//
+// # Archivos del paquete
+//
+//	catalog.go      la API pública (envolturas delgadas)
+//	store.go        Options, el struct Store y sus candados, Open (relectura del segmento y bloques), checkpoint y Close
+//	write.go        Put, Set, Remove y Restore, ids por bloque, anexar, fsync de grupo y la cola de cambios sobre refs
+//	read.go         Get y Read
+//	maintenance.go  Compact y Recover
+//	refs.go         el formato de refs
+//	format.go       los demás formatos en disco: el registro y el encabezado de archivo, el NodeState y states
+//	files.go        nombres, recorrido y caché de segmentos y backups
+//	lock_*.go       flock (unix) y su versión vacía
+//	msg.go          los errores
+//
+// Pruebas: store_test.go (helpers y una prueba por tema; TestGroupCommitBench solo con JSTORE_BENCH=1) y refs_test.go.
 //
 // # Archivos y directorios
 //
@@ -30,7 +45,7 @@
 //	byte 12  Length  (4)  largo de los datos
 //	byte 16  CRC     (4)  CRC-32C de los datos
 //	byte 20  Node    (2)  nodo que escribió el registro
-//	byte 22  Status  (1)  0 activo, -1 eliminado (Delete y Restore escriben solo este byte)
+//	byte 22  Status  (1)  0 activo, -1 eliminado (Remove y Restore escriben solo este byte)
 //	byte 23  File    (1)  0 hueco (el id no existe), 1 segment-<Node>-<Segment>, 2 backup-<Node>-<Segment>
 //
 // # Bloques y nodos
@@ -42,9 +57,12 @@
 //
 // # Escritura: el segmento es el WAL
 //
-// Cada operación se anexa al segmento activo del nodo (registro de 40 B + datos, ver record.go) con el próximo LSN
-// del nodo; el primero que espera hace un fsync que cubre a todos los que escribieron antes (group commit). Recién
-// entonces su cambio entra a la cola en memoria y se confirma. La cola se ejecuta en lote sobre refs, ordenada por id
+// Cada operación se anexa al segmento activo del nodo (registro de 40 B + datos, ver format.go) con el próximo LSN
+// del nodo: con mu solo se copia a un búfer en memoria, sin syscall. El primero que espera es el líder: sin mu ni
+// syncMu escribe el búfer con un pwrite y hace un fsync que cubre a todos los que anexaron antes (group commit);
+// mientras dura, los demás siguen anexando al búfer, y al terminar despierta a todos los que cubrió. Un búfer de más
+// de 1 MB (pendMax) se escribe sin esperar al fsync. Recién después del fsync su cambio entra a la cola en memoria y se
+// confirma. La cola se ejecuta en lote sobre refs, ordenada por id
 // (un pwrite por tramo de hasta WritePage, 1 B por cambio de Status), sin fsync: al llegar a QueueMax y en cada
 // checkpoint, que además hace fsync de refs y states y guarda en el NodeState Applied (hasta dónde del segmento refs
 // es durable). Open relee el segmento desde Applied y corta su cola rota. Un registro siempre está antes que su Ref:
@@ -53,7 +71,9 @@
 // # Lectura
 //
 // Get lee con un pread las entradas de los n ids, les aplica la cola y lee cada registro donde dice su Ref,
-// verificando su encabezado, su id y su CRC. Durante una escritura se ve la versión anterior. Lo que escribe otro
+// verificando su encabezado, su id y su CRC. Read recorre los activos en orden de id desde el id 0: offset es una
+// posición (0 = el primer registro activo) y los saltados solo se cuentan en refs, sin leer sus datos; cuesta leer las
+// entradas de los ids anteriores, no sus registros. Durante una escritura se ve la versión anterior. Lo que escribe otro
 // nodo se ve cuando su cola llega a refs.
 //
 // # Compact y Recover

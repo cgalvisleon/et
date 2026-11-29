@@ -48,7 +48,7 @@ const (
 	PageSize = 16 << 10
 	// PerPage es cuántas entradas caben en una página: 682 (16 B de encabezado + 682 × 24 = 16 KB).
 	PerPage = (PageSize - pageHeader) / EntrySize
-	// MaxCount es el máximo de refs por Put o Get (unos 1,5 MB de entradas).
+	// MaxCount es el máximo de refs por Get (unos 1,5 MB de entradas).
 	MaxCount = 1 << 16
 
 	pageHeader = 16 // número de página (8) + 8 reservados

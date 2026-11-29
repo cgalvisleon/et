@@ -29,36 +29,36 @@ func (s *Store) Close() error {
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
-* Insert guarda data con el próximo id del bloque del nodo, a ciegas.
+* Put guarda data con el próximo id del bloque del nodo, a ciegas.
 * @param data any: []byte o json.RawMessage tal cual, string como texto, nil vacío, otro valor como JSON
 * @return ID, error: el id asignado; ErrTooLarge si no cabe en un segmento, el de json.Marshal
 **/
-func (s *Store) Insert(data any) (ID, error) {
-	return s.insert(data)
+func (s *Store) Put(data any) (ID, error) {
+	return s.put(data)
 }
 
 /**
-* Update guarda una versión nueva de id, a ciegas; un id eliminado vuelve a quedar activo.
-* @param id ID, data any: convertido como en Insert
+* Set guarda una versión nueva de id, a ciegas; un id eliminado vuelve a quedar activo.
+* @param id ID, data any: convertido como en Put
 * @return error: ErrNotFound fuera de lo usado de su bloque, ErrNotOwner si el bloque es de otro nodo, el de json.Marshal
 **/
-func (s *Store) Update(id ID, data any) error {
-	return s.update(id, data)
+func (s *Store) Set(id ID, data any) error {
+	return s.set(id, data)
 }
 
 /**
-* Delete marca id como eliminado, a ciegas: lápida en el segmento y 1 byte en refs; los datos quedan hasta Compact.
+* Remove marca id como eliminado, a ciegas: lápida en el segmento y 1 byte en refs; los datos quedan hasta Compact.
 * @param id ID
-* @return error: los de Update
+* @return error: los de Set
 **/
-func (s *Store) Delete(id ID) error {
-	return s.delete(id)
+func (s *Store) Remove(id ID) error {
+	return s.remove(id)
 }
 
 /**
 * Restore vuelve a activo un id eliminado; lee su entrada para no restaurar algo que Compact(false) ya descartó.
 * @param id ID
-* @return error: los de Update, y ErrNotFound si sus datos ya no existen
+* @return error: los de Set, y ErrNotFound si sus datos ya no existen
 **/
 func (s *Store) Restore(id ID) error {
 	return s.restore(id)
@@ -78,12 +78,12 @@ func (s *Store) Get(id ID, n int, status int8) ([]Record, error) {
 }
 
 /**
-* Read recorre los ids desde offset y devuelve hasta rows registros activos, hasta stop (sin incluirlo); con stop = 0
-* llega al final del bloque de offset si rows = 0, o al último bloque registrado si no.
-* @param offset ID, rows int (0 = sin tope), stop ID (0 = sin id final)
-* @return []Record, error
+* Read recorre los registros activos en orden de id, salta los primeros offset (0 = desde el primero) y devuelve hasta
+* rows, sin pasar del id stop (sin incluirlo).
+* @param offset int (registros activos a saltar), rows int (0 = sin tope), stop ID (0 = hasta el último bloque)
+* @return []Record, error: ErrCount si offset o rows son negativos
 **/
-func (s *Store) Read(offset ID, rows int, stop ID) ([]Record, error) {
+func (s *Store) Read(offset, rows int, stop ID) ([]Record, error) {
 	return s.read(offset, rows, stop)
 }
 

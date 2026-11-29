@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // openStore abre un store en dir como el nodo node.
@@ -67,15 +69,15 @@ func TestStoreCRUD(t *testing.T) {
 	defer s.Close()
 
 	for i := 0; i < 5; i++ {
-		id, err := s.Insert(payload(ID(i), 1))
+		id, err := s.Put(payload(ID(i), 1))
 		if err != nil || id != ID(i) {
-			t.Fatalf("Insert = %d, %v", id, err)
+			t.Fatalf("Put = %d, %v", id, err)
 		}
 	}
-	if err := s.Update(1, payload(1, 2)); err != nil {
+	if err := s.Set(1, payload(1, 2)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Delete(2); err != nil {
+	if err := s.Remove(2); err != nil {
 		t.Fatal(err)
 	}
 
@@ -98,7 +100,7 @@ func TestStoreCRUD(t *testing.T) {
 	}
 
 	// Fuera de lo usado del bloque: ErrNotFound sin leer.
-	for _, err := range []error{s.Update(5, nil), s.Delete(99), s.Restore(5)} {
+	for _, err := range []error{s.Set(5, nil), s.Remove(99), s.Restore(5)} {
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("id sin usar: %v", err)
 		}
@@ -108,23 +110,75 @@ func TestStoreCRUD(t *testing.T) {
 	}
 }
 
+func TestStoreData(t *testing.T) {
+	s := openStore(t, Options{RefsDir: t.TempDir()})
+	defer s.Close()
+
+	cases := []struct {
+		data any
+		want string
+	}{
+		{[]byte("bytes"), "bytes"},
+		{"texto", "texto"},
+		{json.RawMessage(`{"a":1}`), `{"a":1}`},
+		{map[string]any{"a": 1}, `{"a":1}`},
+		{struct{ A int }{1}, `{"A":1}`},
+		{nil, ""},
+	}
+	for _, c := range cases {
+		id, err := s.Put(c.data)
+		if err != nil {
+			t.Fatalf("Put(%T): %v", c.data, err)
+		}
+		mustGet(t, s, id, Active, []byte(c.want))
+	}
+	if err := s.Set(0, 3.5); err != nil {
+		t.Fatal(err)
+	}
+	mustGet(t, s, 0, Active, []byte("3.5"))
+
+	// Un valor que no se codifica no llega al segmento ni gasta un id.
+	if _, err := s.Put(make(chan int)); err == nil {
+		t.Fatal("Put de un canal sin error")
+	}
+	if err := s.Set(0, func() {}); err == nil {
+		t.Fatal("Set de una función sin error")
+	}
+	if id, _ := s.Put("x"); id != ID(len(cases)) {
+		t.Fatalf("el id siguió en %d", id)
+	}
+}
+
 func TestStoreRead(t *testing.T) {
 	s := openStore(t, Options{RefsDir: t.TempDir(), ReadPage: PageSize})
 	defer s.Close()
 	for i := 0; i < 1000; i++ {
-		if _, err := s.Insert(payload(ID(i), 1)); err != nil {
+		if _, err := s.Put(payload(ID(i), 1)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	s.Delete(10)
+	s.Remove(10)
 
 	all, err := s.Read(0, 0, 0)
-	if err != nil || len(all) != 999 {
-		t.Fatalf("Read hasta el final del bloque = %d, %v", len(all), err)
+	if err != nil || len(all) != 999 || all[0].ID != 0 {
+		t.Fatalf("Read de todo = %d, %v", len(all), err)
 	}
+	// offset es una posición entre los activos: el id 10 eliminado no cuenta.
 	some, _ := s.Read(5, 10, 0)
 	if len(some) != 10 || some[0].ID != 5 || some[9].ID != 15 {
-		t.Fatalf("Read 10 desde 5 = %v", idsOf(some))
+		t.Fatalf("Read 10 desde la posición 5 = %v", idsOf(some))
+	}
+	if one, _ := s.Read(10, 1, 0); len(one) != 1 || one[0].ID != 11 {
+		t.Fatalf("Read de la posición 10 = %v", idsOf(one))
+	}
+	if tail, _ := s.Read(998, 0, 0); len(tail) != 1 || tail[0].ID != 999 {
+		t.Fatalf("Read del último = %v", idsOf(tail))
+	}
+	if past, _ := s.Read(999, 0, 0); len(past) != 0 {
+		t.Fatalf("Read más allá del último = %v", idsOf(past))
+	}
+	if _, err := s.Read(-1, 0, 0); !errors.Is(err, ErrCount) {
+		t.Fatalf("Read con offset negativo: %v", err)
 	}
 	upto, _ := s.Read(0, 0, 20)
 	if len(upto) != 19 || upto[18].ID != 19 {
@@ -136,10 +190,10 @@ func TestStoreCrashReplay(t *testing.T) {
 	dir := t.TempDir()
 	s := openStore(t, Options{RefsDir: dir})
 	for i := 0; i < 5; i++ {
-		s.Insert(payload(ID(i), 1))
+		s.Put(payload(ID(i), 1))
 	}
-	s.Update(3, payload(3, 2))
-	s.Delete(4)
+	s.Set(3, payload(3, 2))
+	s.Remove(4)
 	crash(s)
 
 	// Una cola rota al final del segmento se corta al abrir.
@@ -151,8 +205,53 @@ func TestStoreCrashReplay(t *testing.T) {
 	defer s.Close()
 	mustGet(t, s, 3, Active, payload(3, 2))
 	mustGet(t, s, 4, Deleted, payload(4, 1))
-	if id, _ := s.Insert(payload(5, 1)); id != 5 {
+	if id, _ := s.Put(payload(5, 1)); id != 5 {
 		t.Fatalf("el id sigue en %d", id)
+	}
+}
+
+func TestStoreGroupCommit(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, Options{RefsDir: dir})
+
+	// 32 escritores a la vez; algunos registros de 300 KB llenan el búfer de anexados (pendMax) antes del fsync.
+	var mu sync.Mutex
+	want := map[ID][]byte{}
+	var wg sync.WaitGroup
+	for g := 0; g < 32; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				data := []byte(fmt.Sprintf("escritor %d registro %d", g, i))
+				if i%10 == 0 {
+					data = append(data, make([]byte, 300<<10)...)
+				}
+				id, err := s.Put(data)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				mu.Lock()
+				want[id] = data
+				mu.Unlock()
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	// Lo confirmado es durable aunque el proceso muera sin checkpoint.
+	crash(s)
+	s = openStore(t, Options{RefsDir: dir})
+	defer s.Close()
+	if len(want) != 32*40 {
+		t.Fatalf("ids distintos = %d", len(want))
+	}
+	for id, data := range want {
+		recs, err := s.Get(id, 1, Active)
+		if err != nil || len(recs) != 1 || string(recs[0].Data) != string(data) {
+			t.Fatalf("id %d después de la caída: %v", id, err)
+		}
 	}
 }
 
@@ -169,7 +268,7 @@ func TestStoreBlocks(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 50; i++ {
-				if _, err := s.Insert([]byte("x")); err != nil {
+				if _, err := s.Put([]byte("x")); err != nil {
 					t.Error(err)
 					return
 				}
@@ -188,12 +287,41 @@ func TestStoreBlocks(t *testing.T) {
 
 	s = openStore(t, Options{RefsDir: dir})
 	defer s.Close()
-	if id, _ := s.Insert(nil); id != 1500 {
+	if id, _ := s.Put(nil); id != 1500 {
 		t.Fatalf("al reabrir sigue en %d", id)
 	}
-	if err := s.Update(1499, []byte("y")); err != nil {
-		t.Fatalf("Update en un bloque lleno: %v", err)
+	if err := s.Set(1499, []byte("y")); err != nil {
+		t.Fatalf("Set en un bloque lleno: %v", err)
 	}
+}
+
+func TestStoreNodes(t *testing.T) {
+	dir := t.TempDir()
+	s0 := openStore(t, Options{RefsDir: dir, Node: 0})
+	s1 := openStore(t, Options{RefsDir: dir, Node: 1})
+
+	a, _ := s0.Put([]byte("del nodo 0"))
+	b, _ := s1.Put([]byte("del nodo 1"))
+	if blockOf(a) == blockOf(b) {
+		t.Fatalf("dos nodos en el mismo bloque: %d %d", a, b)
+	}
+	if err := s1.Set(a, nil); !errors.Is(err, ErrNotOwner) {
+		t.Fatalf("Set de un id ajeno: %v", err)
+	}
+	if err := s0.Compact(true); !errors.Is(err, ErrBusy) {
+		t.Fatalf("Compact con otro nodo abierto: %v", err)
+	}
+	if _, err := Open(Options{RefsDir: dir, Node: 0}); !errors.Is(err, ErrLocked) {
+		t.Fatalf("el mismo nodo dos veces: %v", err)
+	}
+
+	// Lo que escribe un nodo lo leen los demás cuando su cola llega a refs.
+	s0.Close()
+	mustGet(t, s1, a, Active, []byte("del nodo 0"))
+	if err := s1.Compact(true); err != nil {
+		t.Fatalf("Compact solo: %v", err)
+	}
+	s1.Close()
 }
 
 func TestStoreCompact(t *testing.T) {
@@ -201,13 +329,13 @@ func TestStoreCompact(t *testing.T) {
 	s := openStore(t, Options{RefsDir: dir, SegmentSize: 4 << 10})
 	defer s.Close()
 	for i := 0; i < 100; i++ {
-		s.Insert(payload(ID(i), 1))
+		s.Put(payload(ID(i), 1))
 	}
 	for i := 0; i < 50; i++ {
-		s.Update(ID(i), payload(ID(i), 2))
+		s.Set(ID(i), payload(ID(i), 2))
 	}
-	s.Delete(60)
-	s.Delete(61)
+	s.Remove(60)
+	s.Remove(61)
 
 	if err := s.Compact(true); err != nil {
 		t.Fatal(err)
@@ -232,7 +360,7 @@ func TestStoreCompact(t *testing.T) {
 	}
 
 	// Sin backup, el eliminado se descarta: su entrada queda como hueco y no se puede restaurar.
-	s.Delete(70)
+	s.Remove(70)
 	if err := s.Compact(false); err != nil {
 		t.Fatal(err)
 	}
@@ -251,14 +379,14 @@ func TestStoreRecover(t *testing.T) {
 	dir := t.TempDir()
 	s := openStore(t, Options{RefsDir: dir})
 	for i := 0; i < 20; i++ {
-		s.Insert(payload(ID(i), 1))
+		s.Put(payload(ID(i), 1))
 	}
-	s.Update(5, payload(5, 2))
-	s.Delete(6)
-	s.Delete(7)
+	s.Set(5, payload(5, 2))
+	s.Remove(6)
+	s.Remove(7)
 	s.Restore(7)
 	s.Compact(true)
-	s.Delete(8)
+	s.Remove(8)
 	s.Close()
 
 	// refs se pierde: Open solo relee desde el último checkpoint, Recover lo rehace todo.
@@ -275,75 +403,37 @@ func TestStoreRecover(t *testing.T) {
 	mustGet(t, s, 6, Deleted, payload(6, 1))
 	mustGet(t, s, 7, Active, payload(7, 1))
 	mustGet(t, s, 8, Deleted, payload(8, 1))
-	if id, _ := s.Insert(nil); id != 20 {
+	if id, _ := s.Put(nil); id != 20 {
 		t.Fatalf("después de Recover el id sigue en %d", id)
 	}
 }
 
-func TestStoreNodes(t *testing.T) {
-	dir := t.TempDir()
-	s0 := openStore(t, Options{RefsDir: dir, Node: 0})
-	s1 := openStore(t, Options{RefsDir: dir, Node: 1})
-
-	a, _ := s0.Insert([]byte("del nodo 0"))
-	b, _ := s1.Insert([]byte("del nodo 1"))
-	if blockOf(a) == blockOf(b) {
-		t.Fatalf("dos nodos en el mismo bloque: %d %d", a, b)
+// TestGroupCommitBench mide Put/s con 1 a 256 escritores; solo con JSTORE_BENCH=1.
+func TestGroupCommitBench(t *testing.T) {
+	if os.Getenv("JSTORE_BENCH") == "" {
+		t.Skip("JSTORE_BENCH=1 para medir")
 	}
-	if err := s1.Update(a, nil); !errors.Is(err, ErrNotOwner) {
-		t.Fatalf("Update de un id ajeno: %v", err)
-	}
-	if err := s0.Compact(true); !errors.Is(err, ErrBusy) {
-		t.Fatalf("Compact con otro nodo abierto: %v", err)
-	}
-	if _, err := Open(Options{RefsDir: dir, Node: 0}); !errors.Is(err, ErrLocked) {
-		t.Fatalf("el mismo nodo dos veces: %v", err)
-	}
-
-	// Lo que escribe un nodo lo leen los demás cuando su cola llega a refs.
-	s0.Close()
-	mustGet(t, s1, a, Active, []byte("del nodo 0"))
-	if err := s1.Compact(true); err != nil {
-		t.Fatalf("Compact solo: %v", err)
-	}
-	s1.Close()
-}
-
-func TestStoreData(t *testing.T) {
-	s := openStore(t, Options{RefsDir: t.TempDir()})
-	defer s.Close()
-
-	cases := []struct {
-		data any
-		want string
-	}{
-		{[]byte("bytes"), "bytes"},
-		{"texto", "texto"},
-		{json.RawMessage(`{"a":1}`), `{"a":1}`},
-		{map[string]any{"a": 1}, `{"a":1}`},
-		{struct{ A int }{1}, `{"A":1}`},
-		{nil, ""},
-	}
-	for _, c := range cases {
-		id, err := s.Insert(c.data)
-		if err != nil {
-			t.Fatalf("Insert(%T): %v", c.data, err)
+	for _, writers := range []int{1, 8, 64, 256} {
+		s := openStore(t, Options{RefsDir: t.TempDir()})
+		var n atomic.Int64
+		stop := time.Now().Add(2 * time.Second)
+		var wg sync.WaitGroup
+		data := make([]byte, 256)
+		for w := 0; w < writers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for time.Now().Before(stop) {
+					if _, err := s.Put(data); err != nil {
+						t.Error(err)
+						return
+					}
+					n.Add(1)
+				}
+			}()
 		}
-		mustGet(t, s, id, Active, []byte(c.want))
-	}
-	if err := s.Update(0, 3.5); err != nil {
-		t.Fatal(err)
-	}
-	mustGet(t, s, 0, Active, []byte("3.5"))
-
-	// Un valor que no se codifica no llega al segmento ni gasta un id.
-	if _, err := s.Insert(make(chan int)); err == nil {
-		t.Fatal("Insert de un canal sin error")
-	}
-	if err := s.Update(0, func() {}); err == nil {
-		t.Fatal("Update de una función sin error")
-	}
-	if id, _ := s.Insert("x"); id != ID(len(cases)) {
-		t.Fatalf("el id siguió en %d", id)
+		wg.Wait()
+		s.Close()
+		t.Logf("escritores %3d: %7.0f Put/s", writers, float64(n.Load())/2)
 	}
 }

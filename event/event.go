@@ -30,6 +30,7 @@ type Params struct {
 	Host     string
 	User     string
 	Password string
+	Token    string // authorization token (servers with token auth); used instead of User/Password
 }
 
 /**
@@ -76,6 +77,7 @@ func New(params Params) (*Conn, error) {
 
 	opts := []nats.Option{
 		nats.UserInfo(params.User, params.Password),
+		nats.Token(params.Token),
 		nats.ReconnectWait(2 * time.Second),
 		nats.MaxReconnects(-1),
 		nats.ReconnectHandler(func(nc *nats.Conn) {

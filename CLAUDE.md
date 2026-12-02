@@ -177,7 +177,7 @@ func (s *T) HttpFoo(w http.ResponseWriter, r *http.Request) {
 | --- | --- |
 | `jsql` | `DB_DRIVER`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_RECORD_LIMIT`, `DB_SEARCH_LANG` (`spanish`), `DB_SEARCH_INDEXES` (`on`), `DB_IS_DEBUG`, `DB_APP_NAME`, `DB_SSLMODE` (postgres), `DB_SSL`/`DB_SSL_VERIFY` (oracle), `DB_POOL_MAX_OPEN`, `DB_POOL_MAX_IDLE`, `DB_POOL_LIFETIME`, `DB_POOL_IDLE_TIME` |
 | `cache` | `REDIS_HOST`, `REDIS_PASSWORD`, `REDIS_DB` |
-| `event` | `NATS_HOST`, `NATS_USER`, `NATS_PASSWORD` |
+| `event` | `NATS_HOST`, `NATS_USER`, `NATS_PASSWORD` (`event.New(Params{Host, User, Password, Token})`: `Token` for token-auth servers, kept out of the logged URL) |
 | `graph` | `NEO4J_HOST`, `NEO4J_USER`, `NEO4J_PASSWORD` |
 | `jia`, `ia` | `OPENAI_API_KEY` |
 | `ia` | `IA_SCHEMA`, `IA_EMBEDDING_MODEL`, `IA_CHAT_MODEL`, `IA_CHUNK_SIZE`, `IA_CHUNK_OVERLAP`, `IA_TOP_K` |

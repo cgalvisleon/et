@@ -32,7 +32,10 @@ func Quoted(v et.Value) string {
 		if v.Value == nil {
 			return "NULL"
 		}
-		return fmt.Sprintf("%v", v.Value)
+		if n, ok := jsql.NumberLiteral(v.Value); ok {
+			return n
+		}
+		return sqliteQuoteJson(v.Value)
 	case et.BOOL:
 		b, ok := v.Value.(bool)
 		if !ok {
@@ -193,6 +196,9 @@ func sqliteQuoteAggregate(val any) string {
 	}
 
 	expr, ok := agg.Value.Value.(string)
+	if ok && !jsql.IsFieldRef(expr) {
+		return "NULL"
+	}
 	if !ok {
 		expr = Quoted(agg.Value)
 	}

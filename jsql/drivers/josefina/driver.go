@@ -49,6 +49,8 @@ func chain(params et.Json) string {
 	query := url.Values{}
 	query.Set("sslmode", sslMode)
 	query.Set("application_name", appName)
+	// jsql writes text literals doubling the quote only: a backslash must not be an escape (S13)
+	query.Set("standard_conforming_strings", "on")
 	query.Set("options", "-c language=jql")
 	dsn := url.URL{
 		Scheme:   "postgres",

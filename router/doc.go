@@ -23,7 +23,8 @@ const (
 * allows destructive tools, and Validate checks the query and the body against their schemas before the handler (400).
 * Tool and Description override the tool name (<group>_<action>) and add to the route name in the MCP server. Params
 * (the {params} of the path, an object with one property each) is completed when the route is mounted: a {param} missing
-* in it becomes a required string with a generic description, so give it only to describe or type a param.
+* in it becomes a required string with a generic description, so give it only to describe or type a param. Agent marks a
+* write that an in-app assistant may offer as a tool only after its user confirms each call; MCP servers ignore it.
 **/
 type Doc struct {
 	Description string  `json:"description,omitempty"`
@@ -37,6 +38,7 @@ type Doc struct {
 	Tool        string  `json:"tool,omitempty"`
 	Destructive bool    `json:"destructive,omitempty"`
 	Validate    bool    `json:"validate,omitempty"`
+	Agent       bool    `json:"agent,omitempty"`
 }
 
 /**
@@ -57,7 +59,7 @@ func (s *Doc) ToJson() et.Json {
 			result[key] = text
 		}
 	}
-	flags := map[string]bool{"mcp": s.MCP, "destructive": s.Destructive, "validate": s.Validate}
+	flags := map[string]bool{"mcp": s.MCP, "destructive": s.Destructive, "validate": s.Validate, "agent": s.Agent}
 	for key, flag := range flags {
 		if flag {
 			result[key] = true

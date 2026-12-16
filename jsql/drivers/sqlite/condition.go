@@ -24,6 +24,15 @@ func sanitizeQualifiedIdent(s string) string {
 }
 
 /**
+* sqliteIdent: name as a double-quoted SQLite identifier (a double quote inside is doubled).
+* @param name string
+* @return string
+**/
+func sqliteIdent(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+/**
 * sqliteAttribCast: Returns the SQLite CAST type for JSON text extraction when the
 * ATTRIB TypeData requires a non-text comparison. Returns empty string for text
 * types (no cast needed).

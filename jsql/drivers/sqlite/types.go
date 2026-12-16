@@ -2,8 +2,10 @@ package sqlite
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/cgalvisleon/et/et"
+	"github.com/cgalvisleon/et/jsql"
 )
 
 /**
@@ -40,9 +42,12 @@ func sqliteDefault(tp et.TypeData, val any) string {
 	}
 	switch tp {
 	case et.INT, et.FLOAT:
-		return fmt.Sprintf("%v", val)
+		if n, ok := jsql.NumberLiteral(val); ok {
+			return n
+		}
+		return sqliteQuoteString(val)
 	case et.BOOL:
-		return fmt.Sprintf("%v", val)
+		return sqliteBoolDefault(val)
 	case et.JSON:
 		return "'{}'"
 	case et.ARRAY, et.ARRAY_JSON, et.ARRAY_STRING, et.ARRAY_INT, et.ARRAY_FLOAT, et.ARRAY_BOOL, et.ARRAY_DATETIME:
@@ -50,6 +55,26 @@ func sqliteDefault(tp et.TypeData, val any) string {
 	case et.DATETIME:
 		return "CURRENT_TIMESTAMP"
 	default:
-		return fmt.Sprintf("'%v'", val)
+		return sqliteQuoteString(val)
 	}
+}
+
+/**
+* sqliteBoolDefault: A BOOL default: a bool, a number or the words true/false as they are; anything else quoted.
+* @param val any
+* @return string
+**/
+func sqliteBoolDefault(val any) string {
+	switch v := val.(type) {
+	case bool:
+		return fmt.Sprintf("%v", v)
+	case string:
+		if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
+			return v
+		}
+	}
+	if n, ok := jsql.NumberLiteral(val); ok {
+		return n
+	}
+	return sqliteQuoteString(val)
 }

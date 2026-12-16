@@ -44,7 +44,10 @@ func Quoted(v et.Value) string {
 		if v.Value == nil {
 			return "NULL"
 		}
-		return fmt.Sprintf("%v", v.Value)
+		if n, ok := jsql.NumberLiteral(v.Value); ok {
+			return n
+		}
+		return msQuoteJson(v.Value)
 	case et.BOOL:
 		return msQuoteBool(v.Value)
 	case et.DATETIME:
@@ -83,7 +86,10 @@ func QuotedAs(tp et.TypeData, val any) string {
 		case bool:
 			return msQuoteBool(val)
 		}
-		return fmt.Sprintf("%v", val)
+		if n, ok := jsql.NumberLiteral(val); ok {
+			return n
+		}
+		return msQuoteJson(val)
 	case et.BOOL:
 		return msQuoteBool(val)
 	case et.DATETIME:
@@ -302,6 +308,9 @@ func msQuoteAggregate(val any) string {
 		return "NULL"
 	}
 	expr, ok := agg.Value.Value.(string)
+	if ok && !jsql.IsFieldRef(expr) {
+		return "NULL"
+	}
 	if !ok {
 		expr = Quoted(agg.Value)
 	}

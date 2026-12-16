@@ -41,7 +41,10 @@ func Quoted(v et.Value) string {
 		if v.Value == nil {
 			return "NULL"
 		}
-		return fmt.Sprintf("%v", v.Value)
+		if n, ok := jsql.NumberLiteral(v.Value); ok {
+			return n
+		}
+		return oraQuoteJson(v.Value)
 	case et.BOOL:
 		return oraQuoteBool(v.Value)
 	case et.DATETIME:
@@ -81,7 +84,10 @@ func QuotedAs(tp et.TypeData, val any) string {
 		case bool:
 			return oraQuoteBool(val)
 		}
-		return fmt.Sprintf("%v", val)
+		if n, ok := jsql.NumberLiteral(val); ok {
+			return n
+		}
+		return oraQuoteJson(val)
 	case et.BOOL:
 		return oraQuoteBool(val)
 	case et.DATETIME:
@@ -297,6 +303,9 @@ func oraQuoteAggregate(val any) string {
 	}
 
 	expr, ok := agg.Value.Value.(string)
+	if ok && !jsql.IsFieldRef(expr) {
+		return "NULL"
+	}
 	if !ok {
 		expr = Quoted(agg.Value)
 	}

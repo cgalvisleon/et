@@ -149,6 +149,26 @@ func (s *DB) QueryTx(tx *Tx, sql et.Json) (et.Items, error) {
 }
 
 /**
+* QueryUntrusted: Runs a JSQL descriptor that comes from outside the service (a client, an agent) under the limits of
+* opts: no scripts, administration, define nor programs unless allowed, allowed schemas only, no hidden fields, capped
+* rows and lists, a where for update and delete. Query stays the trusted entry.
+* @param sql et.Json, opts QueryOptions
+* @return et.Items, error
+**/
+func (s *DB) QueryUntrusted(sql et.Json, opts QueryOptions) (et.Items, error) {
+	return s.queryUntrusted(nil, sql, opts)
+}
+
+/**
+* QueryUntrustedTx: QueryUntrusted within the transaction tx.
+* @param tx *Tx, sql et.Json, opts QueryOptions
+* @return et.Items, error
+**/
+func (s *DB) QueryUntrustedTx(tx *Tx, sql et.Json, opts QueryOptions) (et.Items, error) {
+	return s.queryUntrusted(tx, sql, opts)
+}
+
+/**
 * ConnectTo: Creates the DB from params and opens its connection (Init).
 * @param params ConnectParams
 * @return *DB, error
@@ -221,6 +241,25 @@ func (s *DB) RemoveModel(schema, name string) error {
 **/
 func (s *DB) GetModel(schema, name string) (*Model, error) {
 	return s.getModel(schema, name)
+}
+
+/**
+* ForgetReflected: Removes from memory the models read from the catalog (tables this process did not define) of a
+* schema, or of every schema with ""; the next query that names one reads it again. Returns how many it removed.
+* @param schema string
+* @return int
+**/
+func (s *DB) ForgetReflected(schema string) int {
+	return s.forgetReflected(schema)
+}
+
+/**
+* SetReflectTTL: How long a model read from the catalog is kept before the next query reads it again (0: forever,
+* the default; DB_REFLECT_TTL in seconds).
+* @param ttl time.Duration
+**/
+func (s *DB) SetReflectTTL(ttl time.Duration) {
+	s.setReflectTTL(ttl)
 }
 
 /**
@@ -1934,6 +1973,33 @@ func SQLParse(sql string, args ...any) string {
 **/
 func Quoted(val any) any {
 	return quoted(val)
+}
+
+/**
+* NumberLiteral: A numeric value as SQL text (Go numbers, or json.Number/text that parse as a finite number).
+* @param val any
+* @return string, bool (false when val is not a number)
+**/
+func NumberLiteral(val any) (string, bool) {
+	return numberLiteral(val)
+}
+
+/**
+* IsFieldRef: Whether s is a plain field reference (name, alias.name or *).
+* @param s string
+* @return bool
+**/
+func IsFieldRef(s string) bool {
+	return isFieldRef(s)
+}
+
+/**
+* IsAttribPath: Whether s is a plain attribute name or path (a, a->b), safe to write as is.
+* @param s string
+* @return bool
+**/
+func IsAttribPath(s string) bool {
+	return isAttribPath(s)
 }
 
 /**

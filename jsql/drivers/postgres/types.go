@@ -2,8 +2,10 @@ package postgres
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/cgalvisleon/et/et"
+	"github.com/cgalvisleon/et/jsql"
 )
 
 /**
@@ -65,9 +67,12 @@ func pgDefault(tp et.TypeData, val any) string {
 	}
 	switch tp {
 	case et.INT, et.FLOAT:
-		return fmt.Sprintf("%v", val)
+		if n, ok := jsql.NumberLiteral(val); ok {
+			return n
+		}
+		return pgQuoteString(val)
 	case et.BOOL:
-		return fmt.Sprintf("%v", val)
+		return pgBoolDefault(val)
 	case et.JSON, et.ARRAY, et.ARRAY_JSON, et.VAL_BETWEEN:
 		return pgQuoteJson(val)
 	case et.ARRAY_STRING, et.ARRAY_INT, et.ARRAY_FLOAT, et.ARRAY_BOOL, et.ARRAY_DATETIME:
@@ -77,4 +82,24 @@ func pgDefault(tp et.TypeData, val any) string {
 	default:
 		return pgQuoteString(val)
 	}
+}
+
+/**
+* pgBoolDefault: A BOOL default: a bool, a number or the words true/false as they are; anything else quoted.
+* @param val any
+* @return string
+**/
+func pgBoolDefault(val any) string {
+	switch v := val.(type) {
+	case bool:
+		return fmt.Sprintf("%v", v)
+	case string:
+		if strings.EqualFold(v, "true") || strings.EqualFold(v, "false") {
+			return v
+		}
+	}
+	if n, ok := jsql.NumberLiteral(val); ok {
+		return n
+	}
+	return pgQuoteString(val)
 }

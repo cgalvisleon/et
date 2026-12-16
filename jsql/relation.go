@@ -520,6 +520,51 @@ func batchRows(tx *Tx, values []any, build func(chunk []any) *Query) ([]et.Json,
 }
 
 /**
+* batchRowsCapped: batchRows for an untrusted query (perParent > 0): each chunk reads at most perParent rows per value,
+* and overflow tells that some chunk had more (the caller then loads each parent on its own, capped). With
+* perParent <= 0 it is batchRows.
+* @param tx *Tx, values []any, perParent int, build func(chunk []any) *Query
+* @return []et.Json, bool, error
+**/
+func batchRowsCapped(tx *Tx, values []any, perParent int, build func(chunk []any) *Query) ([]et.Json, bool, error) {
+	if perParent <= 0 {
+		rows, err := batchRows(tx, values, build)
+		return rows, false, err
+	}
+	result := make([]et.Json, 0)
+	for i := 0; i < len(values); i += batchSize {
+		end := min(i+batchSize, len(values))
+		limit := perParent * (end - i)
+		q := build(values[i:end])
+		q.unlimited = false
+		q.Rows = limit + 1
+		items, err := q.AllTx(tx)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(items.Result) > limit {
+			return nil, true, nil
+		}
+		result = append(result, items.Result...)
+	}
+	return result, false, nil
+}
+
+/**
+* capRelation: Under a guard (perParent > 0), the query of one parent reads its first perParent rows: the page the
+* relation shows is cut from them (pageOf), so a page past perParent is empty.
+* @param q *Query, perParent int
+* @return *Query
+**/
+func capRelation(q *Query, perParent int) *Query {
+	if perParent > 0 {
+		q.Rows = perParent
+		q.Offset = 0
+	}
+	return q
+}
+
+/**
 * groupRows: Groups rows by the value of field; with remove, field is deleted from each row.
 * @param rows []et.Json, field string, remove bool
 * @return map[string][]et.Json
@@ -553,6 +598,18 @@ func pageOf(list []et.Json, page, rows int) []et.Json {
 		return []et.Json{}
 	}
 	return list[start:min(start+rows, len(list))]
+}
+
+/**
+* firstN: The first n rows of list (all of them when n <= 0).
+* @param list []et.Json, n int
+* @return []et.Json
+**/
+func firstN(list []et.Json, n int) []et.Json {
+	if n > 0 && len(list) > n {
+		return list[:n]
+	}
+	return list
 }
 
 /**
@@ -612,26 +669,37 @@ func (s *Query) rowsOf(rows int) int {
 * @return error
 **/
 func (s *Query) setDetail(tx *Tx, items []et.Json, name string, detail *QueryDetail) error {
-	k, fk, ok := singleKey(detail.Keys)
-	if !ok || len(items) == 1 {
+	child, perParent := s.guard.child(), s.guard.detailRows()
+	byItem := func() error {
 		for _, item := range items {
 			if !hasKeys(item, detail.Keys) {
 				// Without its keys the query would have no filter and bring every record.
 				item[name] = []et.Json{}
 				continue
 			}
-			result, err := detail.GetQuery(item).AllTx(tx)
+			q := detail.GetQuery(item)
+			q.guard = child
+			result, err := capRelation(q, perParent).AllTx(tx)
 			if err != nil {
 				return err
 			}
 			item[name] = result.Result
+			if perParent > 0 {
+				item[name] = pageOf(result.Result, detail.Page, s.rowsOf(detail.Rows))
+			}
 		}
 		return nil
 	}
 
+	k, fk, ok := singleKey(detail.Keys)
+	if !ok || len(items) == 1 {
+		return byItem()
+	}
+
 	field := fk
-	rows, err := batchRows(tx, keyValues(items, k), func(chunk []any) *Query {
+	rows, overflow, err := batchRowsCapped(tx, keyValues(items, k), perParent, func(chunk []any) *Query {
 		q := NewQuery(detail.To.Model, "A")
+		q.guard = child
 		q.Where(In(fk, chunk))
 		if len(detail.Select) > 0 {
 			field = batchKey
@@ -644,12 +712,15 @@ func (s *Query) setDetail(tx *Tx, items []et.Json, name string, detail *QueryDet
 	if err != nil {
 		return err
 	}
+	if overflow {
+		return byItem()
+	}
 
 	groups := groupRows(rows, field, field == batchKey)
 	for _, item := range items {
 		list := []et.Json{}
 		if v, ok := item[k]; ok && v != nil {
-			list = pageOf(groups[valueKey(v)], detail.Page, s.rowsOf(detail.Rows))
+			list = pageOf(firstN(groups[valueKey(v)], perParent), detail.Page, s.rowsOf(detail.Rows))
 		}
 		item[name] = list
 	}
@@ -672,24 +743,36 @@ func (s *Query) setMaster(tx *Tx, items []et.Json, name string, master *QueryDet
 		item[name] = list
 	}
 
-	k, fk, ok := singleKey(master.Keys)
-	if !ok || len(items) == 1 || len(master.Select) == 0 || master.Bridge == nil || master.Bridge.Model == nil {
+	child, perParent := s.guard.child(), s.guard.detailRows()
+	byItem := func() error {
 		for _, item := range items {
 			if !hasKeys(item, master.Keys) {
 				assign(item, []et.Json{})
 				continue
 			}
-			result, err := master.GetQuery(item).AllTx(tx)
+			q := master.GetQuery(item)
+			q.guard = child
+			result, err := capRelation(q, perParent).AllTx(tx)
 			if err != nil {
 				return err
 			}
-			assign(item, result.Result)
+			list := result.Result
+			if perParent > 0 {
+				list = pageOf(list, 1, s.rowsOf(master.Rows))
+			}
+			assign(item, list)
 		}
 		return nil
 	}
 
-	rows, err := batchRows(tx, keyValues(items, k), func(chunk []any) *Query {
+	k, fk, ok := singleKey(master.Keys)
+	if !ok || len(items) == 1 || len(master.Select) == 0 || master.Bridge == nil || master.Bridge.Model == nil {
+		return byItem()
+	}
+
+	rows, overflow, err := batchRowsCapped(tx, keyValues(items, k), perParent, func(chunk []any) *Query {
 		q := NewQuery(master.To.Model, "A")
+		q.guard = child
 		on := make([]*et.Condition, 0, len(master.ToKeys))
 		for tk, tfk := range master.ToKeys {
 			on = append(on, Eq("B."+tfk, "A."+tk))
@@ -704,12 +787,15 @@ func (s *Query) setMaster(tx *Tx, items []et.Json, name string, master *QueryDet
 	if err != nil {
 		return err
 	}
+	if overflow {
+		return byItem()
+	}
 
 	groups := groupRows(rows, batchKey, true)
 	for _, item := range items {
 		list := []et.Json{}
 		if v, ok := item[k]; ok && v != nil {
-			list = pageOf(groups[valueKey(v)], 1, s.rowsOf(master.Rows))
+			list = pageOf(firstN(groups[valueKey(v)], perParent), 1, s.rowsOf(master.Rows))
 		}
 		assign(item, list)
 	}
@@ -738,11 +824,12 @@ func rollupValue(item et.Json, name string, rollup *QueryRollups, first et.Json)
 * @param tx *Tx, item et.Json, name string, rollup *QueryRollups
 * @return error
 **/
-func setRollupRow(tx *Tx, item et.Json, name string, rollup *QueryRollups) error {
+func setRollupRow(tx *Tx, item et.Json, name string, rollup *QueryRollups, g *guard) error {
 	qry, ok := rollup.GetQuery(item)
 	if !ok {
 		return nil
 	}
+	qry.guard = g
 
 	if rollup.Operation == RollupCount && len(rollup.Select) == 0 {
 		count, err := qry.CountTx(tx)
@@ -780,22 +867,33 @@ func (s *QueryRollups) hasRowRefs() bool {
 * @return error
 **/
 func (s *Query) setRollup(tx *Tx, items []et.Json, name string, rollup *QueryRollups) error {
-	k, fk, ok := singleKey(rollup.Keys)
-	if !ok || len(items) == 1 || rollup.hasRowRefs() || rollup.To == nil || rollup.To.Model == nil {
+	child := s.guard.child()
+	byItem := func() error {
 		for _, item := range items {
-			if err := setRollupRow(tx, item, name, rollup); err != nil {
+			if err := setRollupRow(tx, item, name, rollup, child); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 
+	k, fk, ok := singleKey(rollup.Keys)
+	if !ok || len(items) == 1 || rollup.hasRowRefs() || rollup.To == nil || rollup.To.Model == nil {
+		return byItem()
+	}
+
 	aggregate := rollup.Operation.IsAggregate()
 	count := rollup.Operation == RollupCount && len(rollup.Select) == 0
+	perParent := 0
+	if !aggregate && !count {
+		// Grouped rollups give one row per parent; the others read rows and keep the first one of each parent.
+		perParent = s.guard.detailRows()
+	}
 	aliases := make([]string, 0, len(rollup.Select))
 	field := fk
-	rows, err := batchRows(tx, keyValues(items, k), func(chunk []any) *Query {
+	rows, overflow, err := batchRowsCapped(tx, keyValues(items, k), perParent, func(chunk []any) *Query {
 		q := NewQuery(rollup.To.Model, "A")
+		q.guard = child
 		q.addCondition(rollupConditions([]*et.Condition{In(fk, chunk)}, rollup.Where))
 		switch {
 		case count:
@@ -828,6 +926,9 @@ func (s *Query) setRollup(tx *Tx, items []et.Json, name string, rollup *QueryRol
 	})
 	if err != nil {
 		return err
+	}
+	if overflow {
+		return byItem()
 	}
 
 	groups := groupRows(rows, field, field == batchKey)

@@ -42,6 +42,177 @@ func sqlParse(sql string, args ...any) string {
 var placeholder = regexp.MustCompile(`\$\d+`)
 
 /**
+* sqlParseFor: sqlParse in the dialect of a driver: MySQL also escapes the backslash of text values (its literals
+* read \ as an escape), every other engine doubles the single quote only.
+* @param driver, sql string, args ...any
+* @return string
+**/
+func sqlParseFor(driver, sql string, args ...any) string {
+	if driver != DriverMysql || len(args) == 0 {
+		return sqlParse(sql, args...)
+	}
+	escaped := make([]any, len(args))
+	for i, arg := range args {
+		escaped[i] = mysqlArg(arg)
+	}
+	return sqlParse(sql, escaped...)
+}
+
+// rawLiteral: a value already written as a SQL literal, which quoted leaves as it is
+type rawLiteral string
+
+/**
+* mysqlArg: A text argument (or a pointer to one) as a MySQL literal, with \ and ' escaped; other values unchanged.
+* @param arg any
+* @return any
+**/
+func mysqlArg(arg any) any {
+	switch v := arg.(type) {
+	case string:
+		return rawLiteral(mysqlText(v))
+	case *string:
+		if v != nil {
+			return rawLiteral(mysqlText(*v))
+		}
+	}
+	return arg
+}
+
+/**
+* mysqlText: s as a MySQL string literal: \ and ' escaped.
+* @param s string
+* @return string
+**/
+func mysqlText(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+/**
+* mysqlIdent: name as a MySQL identifier between backticks (a backtick inside is doubled).
+* @param name string
+* @return string
+**/
+func mysqlIdent(name string) string {
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+}
+
+/**
+* numberLiteral: A numeric value as SQL text: Go numbers as %v, json.Number and text only when they parse as a
+* finite number. Anything else (lists, objects, words) is not a number.
+* @param val any
+* @return string, bool
+**/
+func numberLiteral(val any) (string, bool) {
+	switch v := val.(type) {
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
+		return fmt.Sprintf("%v", v), true
+	case json.Number:
+		return numericText(v.String())
+	case string:
+		return numericText(v)
+	}
+	return "", false
+}
+
+/**
+* numericText: s when it is a finite decimal number (no NaN, Inf nor hex).
+* @param s string
+* @return string, bool
+**/
+func numericText(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if !numericPattern.MatchString(s) {
+		return "", false
+	}
+	if _, err := strconv.ParseFloat(s, 64); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+var numericPattern = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$`)
+
+// fieldRefPattern: a column of a query as an aggregate may name it: name, alias.name or *
+var fieldRefPattern = regexp.MustCompile(`^(\*|([A-Za-z0-9_]+\.)?([A-Za-z0-9_]+|\*))$`)
+
+/**
+* isFieldRef: Whether s is a plain field reference (name, alias.name or *), the only text an aggregate value takes.
+* @param s string
+* @return bool
+**/
+func isFieldRef(s string) bool {
+	return fieldRefPattern.MatchString(strings.TrimSpace(s))
+}
+
+// attribPathPattern: an attribute as a query may name it: name or a path a->b
+var attribPathPattern = regexp.MustCompile(`^[A-Za-z0-9_]+(->[A-Za-z0-9_]+)*$`)
+
+/**
+* isAttribPath: Whether s is a plain attribute name or path (a, a->b), safe to write as is.
+* @param s string
+* @return bool
+**/
+func isAttribPath(s string) bool {
+	return attribPathPattern.MatchString(s)
+}
+
+// identPattern: a name the DDL writes as is (schema, table, column, index)
+var identPattern = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+
+// literalPattern: a SQL string literal ('…' with ” or \ escapes)
+var literalPattern = regexp.MustCompile(`'(?:[^'\\]|''|\\.)*'`)
+
+// secretMask: what ToJson and the scripts' getParams show instead of a password
+const secretMask = "***"
+
+// secretKeys: the connection params that are never shown
+var secretKeys = []string{"password", "token", "secret"}
+
+/**
+* maskSecrets: A copy of connection params with the password (and token or secret) replaced by secretMask.
+* @param params et.Json
+* @return et.Json
+**/
+func maskSecrets(params et.Json) et.Json {
+	result := params.Clone()
+	for _, key := range secretKeys {
+		if value, ok := result[key]; ok && value != nil && value != "" {
+			result[key] = secretMask
+		}
+	}
+	return result
+}
+
+/**
+* debugSQL: Logs generated SQL; with DB_DEBUG_VALUES=false its text literals are replaced by '?'.
+* @param label, sql string
+**/
+func debugSQL(label, sql string) {
+	if !debugValues() {
+		sql = redactSQL(sql)
+	}
+	logs.Debug(label, sql)
+}
+
+/**
+* redactSQL: sql with each text literal replaced by '?'.
+* @param sql string
+* @return string
+**/
+func redactSQL(sql string) string {
+	return literalPattern.ReplaceAllString(sql, "'?'")
+}
+
+/**
+* debugValues: Whether the debug log may show values (DB_DEBUG_VALUES, true by default).
+* @return bool
+**/
+func debugValues() bool {
+	return envar.GetBool("DB_DEBUG_VALUES", true)
+}
+
+/**
 * quoted: Returns val formatted as a SQL literal (quoted string, bare number, NULL, etc.).
 * Pointers are dereferenced (nil is NULL); anything else goes as its JSON text, quoted.
 * @param val any
@@ -50,6 +221,8 @@ var placeholder = regexp.MustCompile(`\$\d+`)
 func quoted(val any) any {
 	format := `'%v'`
 	switch v := val.(type) {
+	case rawLiteral:
+		return string(v)
 	case string:
 		return fmt.Sprintf(format, EscapeSQLString(v))
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, bool:

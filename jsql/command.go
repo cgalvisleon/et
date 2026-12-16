@@ -7,7 +7,6 @@ import (
 
 	"github.com/cgalvisleon/et/et"
 	"github.com/cgalvisleon/et/jwf"
-	"github.com/cgalvisleon/et/logs"
 	"github.com/cgalvisleon/et/reg"
 )
 
@@ -49,6 +48,7 @@ type Command struct {
 	isDebug        bool              `json:"-"`
 	isTest         bool              `json:"-"`
 	err            error             `json:"-"` // a where that could not be read (B14): the command fails when it runs
+	guard          *guard            `json:"-"` // the limits of an untrusted command (QueryUntrusted); nil: none
 }
 
 /**
@@ -323,7 +323,7 @@ func (s *Command) afterDelete(fn TriggerFunction) *Command {
 func (s *Command) exec(tx *Tx, sql string) (et.Json, error) {
 	items, err := s.db.SqlTx(tx, sql)
 	if err != nil {
-		return et.Json{}, err
+		return et.Json{}, s.guard.sqlError(err)
 	}
 	if len(items.Result) == 0 {
 		return et.Json{}, nil
@@ -410,6 +410,7 @@ func (s *Command) rowsLimit() int {
 **/
 func (s *Command) rowsQuery() *Query {
 	query := NewQuery(s.model).addCondition(s.Conditions)
+	query.guard = s.guard
 	if rows := s.rowsLimit(); rows > 0 {
 		query.Rows = rows
 	} else {
@@ -460,7 +461,7 @@ func (s *Command) insert(tx *Tx) (et.Items, error) {
 		}
 
 		if s.isDebug {
-			logs.Debug("INSERT:", sql)
+			debugSQL("INSERT:", sql)
 		}
 
 		returned := et.Json{}
@@ -537,7 +538,7 @@ func (s *Command) update(tx *Tx) (et.Items, error) {
 		}
 
 		if s.isDebug {
-			logs.Debug("UPDATE:", sql)
+			debugSQL("UPDATE:", sql)
 		}
 
 		returned := et.Json{}
@@ -612,7 +613,7 @@ func (s *Command) delete(tx *Tx) (et.Items, error) {
 		}
 
 		if s.isDebug {
-			logs.Debug("DELETE:", sql)
+			debugSQL("DELETE:", sql)
 		}
 
 		returned := et.Json{}
@@ -653,8 +654,9 @@ func (s *Command) upsert(tx *Tx) (et.Items, error) {
 		return et.Items{}, ErrUpsertWhereRequired
 	}
 	model := s.model
-	isExists, err := NewQuery(model).
-		addCondition(s.Conditions).
+	exists := NewQuery(model).addCondition(s.Conditions)
+	exists.guard = s.guard
+	isExists, err := exists.
 		setDebug(s.isDebug).
 		ExistsTx(tx)
 	if err != nil {
@@ -712,7 +714,7 @@ func (s *Command) execTx(tx *Tx) (result et.Items, err error) {
 	if commit {
 		err = tx.Commit()
 		if err != nil {
-			return et.Items{}, err
+			return et.Items{}, s.guard.sqlError(err)
 		}
 	}
 

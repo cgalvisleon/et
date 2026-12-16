@@ -3,8 +3,10 @@ package router
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -190,5 +192,48 @@ func TestMCPSourceToolsCall(t *testing.T) {
 	}
 	if len(source.calls) != calls {
 		t.Fatalf("a refused call reached the source")
+	}
+}
+
+/**
+* TestMCPAgentTool: A route with Doc.Agent (without MCP) as a tool for an assistant: its schema and its request
+**/
+func TestMCPAgentTool(t *testing.T) {
+	body := Object(et.Json{"name": String("Nombre"), "config": Object(et.Json{})}, "name")
+	doc := Doc{Body: body, Agent: true}
+	endpoint := Endpoint{Method: PUT, Path: "/api/tenancy/app-models/{id}", Name: "Actualizar un modelo", Doc: &doc}
+	def := MCPToolDef{Name: "tenancy_app_models_update", Endpoint: endpoint}
+
+	tool := MCPToolJson(def)
+	if tool.Str("name") != "tenancy_app_models_update" {
+		t.Fatalf("name: %v", tool["name"])
+	}
+	required := tool.Json("inputSchema")["required"]
+	if fmt.Sprint(required) != "[id name]" {
+		t.Fatalf("required: %v", required)
+	}
+	if tool.Json("annotations").Bool("readOnlyHint") {
+		t.Fatal("a PUT is not read only")
+	}
+
+	base := httptest.NewRequest(POST, "/ask", nil)
+	base.Header.Set("Authorization", "Bearer x")
+	req, err := MCPRequest(base, def, et.Json{"id": "model:a b", "name": "notes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Method != PUT || req.URL.RequestURI() != "/api/tenancy/app-models/model:a%20b" || req.Header.Get("Authorization") != "Bearer x" {
+		t.Fatalf("request: %s %s %s", req.Method, req.URL.RequestURI(), req.Header.Get("Authorization"))
+	}
+	data, _ := io.ReadAll(req.Body)
+	if string(data) != `{"name":"notes"}` {
+		t.Fatalf("body: %s", data)
+	}
+
+	if _, err := MCPRequest(base, def, et.Json{"name": "notes"}); err == nil {
+		t.Fatal("a missing path param must fail")
+	}
+	if !doc.ToJson().Bool("agent") {
+		t.Fatal("agent in the doc json")
 	}
 }

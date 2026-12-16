@@ -458,15 +458,52 @@ func mcpToolsOf(defs []MCPToolDef, destructive bool) []mcpTool {
 			name = name + "_" + strings.ToLower(endpoint.Method)
 		}
 		names[name] = true
-		tool := mcpTool{endpoint: endpoint, name: name, params: PathParams(endpoint.Path)}
-		for key := range schemaJson(endpoint.Doc.Query["properties"]) {
-			tool.query = append(tool.query, key)
-		}
-		body := endpoint.Doc.Body
-		tool.wrapped = len(body) > 0 && len(schemaJson(body["properties"])) == 0
-		result = append(result, tool)
+		result = append(result, newMCPTool(endpoint, name))
 	}
 	return result
+}
+
+/**
+* newMCPTool: The tool of a route with its name: its path params, its query params and if its body goes wrapped
+* @param endpoint Endpoint, name string
+* @return mcpTool
+**/
+func newMCPTool(endpoint Endpoint, name string) mcpTool {
+	tool := mcpTool{endpoint: endpoint, name: name, params: PathParams(endpoint.Path)}
+	for key := range schemaJson(endpoint.Doc.Query["properties"]) {
+		tool.query = append(tool.query, key)
+	}
+	body := endpoint.Doc.Body
+	tool.wrapped = len(body) > 0 && len(schemaJson(body["properties"])) == 0
+	return tool
+}
+
+/**
+* MCPToolJson: The tool of a definition as tools/list gives it ({name, title, description, inputSchema, annotations}),
+* with def.Name as is and whatever its Doc.MCP: for a client that offers routes as tools by itself (an assistant)
+* @param def MCPToolDef
+* @return et.Json
+**/
+func MCPToolJson(def MCPToolDef) et.Json {
+	if def.Endpoint.Doc == nil {
+		def.Endpoint.Doc = &Doc{}
+	}
+	tool := newMCPTool(def.Endpoint, def.Name)
+	return tool.toJson()
+}
+
+/**
+* MCPRequest: The HTTP request of a call of the tool of a definition with its arguments (path params, query params and
+* body, as tools/call builds it), with the headers and the context of r; its URL is the path of the route
+* @param r *http.Request, def MCPToolDef, args et.Json
+* @return *http.Request, error
+**/
+func MCPRequest(r *http.Request, def MCPToolDef, args et.Json) (*http.Request, error) {
+	if def.Endpoint.Doc == nil {
+		def.Endpoint.Doc = &Doc{}
+	}
+	tool := newMCPTool(def.Endpoint, def.Name)
+	return tool.request(r, args)
 }
 
 /**

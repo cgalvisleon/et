@@ -272,7 +272,7 @@ func wrapConnection(connection Connection) map[string]any {
 	return map[string]any{
 		wrapRef: connection,
 		"getParams": func() map[string]any {
-			params := toJsMap(connection.GetParams())
+			params := toJsMap(maskSecrets(connection.GetParams()))
 			if timeout, ok := params["timeout"].(time.Duration); ok {
 				params["timeout"] = timeout.Milliseconds()
 			}

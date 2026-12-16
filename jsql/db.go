@@ -32,6 +32,7 @@ type DB struct {
 	driver      Driver                                   `json:"-"`
 	db          *sql.DB                                  `json:"-"`
 	timeout     time.Duration                            `json:"-"`
+	reflectTTL  time.Duration                            `json:"-"` // a reflected model older than this is read again (0: never; DB_REFLECT_TTL in seconds)
 	onAuditLog  func(userId string, action string) error `json:"-"`
 	muSchemas   sync.RWMutex                             `json:"-"`
 	muAudit     sync.Mutex                               `json:"-"`
@@ -78,6 +79,7 @@ func newDB(params ConnectParams) (*DB, error) {
 		isDebug:     params.IsDebug || envar.GetBool("DEBUG", false),
 		driver:      drv,
 		timeout:     params.Timeout,
+		reflectTTL:  time.Duration(envar.GetInt("DB_REFLECT_TTL", 0)) * time.Second,
 	}
 
 	return result, nil
@@ -92,6 +94,10 @@ func newDB(params ConnectParams) (*DB, error) {
 **/
 func loadDb(def et.Json) (*DB, error) {
 	params := def.Json("params").Clone()
+	// A ToJson hides the password: without it the connection takes the one of its environment (DB_PASSWORD)
+	if params.Str("password") == secretMask {
+		delete(params, "password")
+	}
 	if timeout, ok := params["timeout"].(time.Duration); ok {
 		params["timeout"] = timeout.Milliseconds()
 	}
@@ -185,7 +191,7 @@ func (s *DB) toJson() et.Json {
 		"host":         s.Host,
 		"driver":       s.Driver,
 		"name":         s.Name,
-		"params":       s.Params,
+		"params":       maskSecrets(s.Params),
 		"schemas":      schemas,
 		"record_limit": s.RecordLimit,
 		"audit_log":    auditLog.All(),
@@ -302,7 +308,7 @@ func (s *DB) load(model *Model) error {
 	}
 
 	if model.IsDebug {
-		logs.Debug("DDL:\n", sql)
+		debugSQL("DDL:\n", sql)
 	}
 
 	_, err = s.SqlTx(nil, sql)
@@ -323,7 +329,7 @@ func (s *DB) command(command *Command) (string, error) {
 		return "", errors.New(MSG_DRIVER_NOT_FOUND)
 	}
 
-	if s.isDebug {
+	if s.isDebug && debugValues() {
 		logs.Debugf("command:%s", command.ToJson().ToEscapeHTML())
 	}
 
@@ -340,7 +346,7 @@ func (s *DB) query(query *Query) (string, error) {
 		return "", errors.New(MSG_DRIVER_NOT_FOUND)
 	}
 
-	if s.isDebug {
+	if s.isDebug && debugValues() {
 		logs.Debugf("query:%s", query.ToJson().ToEscapeHTML())
 	}
 
@@ -462,7 +468,7 @@ func (s *DB) getModel(schema, name string) (*Model, error) {
 * @return et.Items, error
 **/
 func (s *DB) sqlTx(tx *Tx, query string, arg ...any) (et.Items, error) {
-	query = SQLParse(query, arg...)
+	query = sqlParseFor(s.Driver, query, arg...)
 	if tx != nil {
 		rows, err := tx.Query(s.db, query)
 		if err != nil {

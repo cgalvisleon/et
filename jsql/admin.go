@@ -1,8 +1,15 @@
 package jsql
 
 import (
+	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cgalvisleon/et/et"
 )
@@ -95,7 +102,7 @@ func (s *DB) adminSQL(op, kind, name string, desc et.Json) ([]string, error) {
 		ifExists = "IF EXISTS "
 	}
 	unsupported := fmt.Errorf(MSG_ADMIN_UNSUPPORTED, s.Driver, op+" "+kind)
-	password := strings.ReplaceAll(desc.Str("password"), "'", "''")
+	password := desc.Str("password")
 
 	switch op + " " + kind {
 	case "drop model":
@@ -127,14 +134,14 @@ func (s *DB) adminSQL(op, kind, name string, desc et.Json) ([]string, error) {
 		case DriverPostgres, DriverJosefina, DriverMssql:
 			return []string{"DROP DATABASE " + ifExists + quoteIdent(name)}, nil
 		case DriverMysql:
-			return []string{"DROP DATABASE " + ifExists + "`" + name + "`"}, nil
+			return []string{"DROP DATABASE " + ifExists + mysqlIdent(name)}, nil
 		}
 	case "drop user":
 		switch s.Driver {
 		case DriverPostgres, DriverJosefina:
 			return []string{"DROP USER " + ifExists + quoteIdent(name)}, nil
 		case DriverMysql:
-			return []string{"DROP USER " + ifExists + "'" + name + "'"}, nil
+			return []string{"DROP USER " + ifExists + mysqlText(name)}, nil
 		case DriverMssql:
 			return []string{"DROP LOGIN " + quoteIdent(name)}, nil
 		}
@@ -144,12 +151,16 @@ func (s *DB) adminSQL(op, kind, name string, desc et.Json) ([]string, error) {
 		}
 		verb := strings.ToUpper(op)
 		switch s.Driver {
-		case DriverPostgres, DriverJosefina:
-			return []string{verb + " USER " + quoteIdent(name) + " WITH PASSWORD '" + password + "'"}, nil
+		case DriverPostgres:
+			// The verifier goes instead of the password, so it is not left in the log of the server (log_statement)
+			// nor in pg_stat_activity; the user signs in with the same password.
+			return []string{verb + " USER " + quoteIdent(name) + " WITH PASSWORD " + quoteText(scramVerifier(password))}, nil
+		case DriverJosefina:
+			return []string{verb + " USER " + quoteIdent(name) + " WITH PASSWORD " + quoteText(password)}, nil
 		case DriverMysql:
-			return []string{verb + " USER '" + name + "' IDENTIFIED BY '" + password + "'"}, nil
+			return []string{verb + " USER " + mysqlText(name) + " IDENTIFIED BY " + mysqlText(password)}, nil
 		case DriverMssql:
-			return []string{verb + " LOGIN " + quoteIdent(name) + " WITH PASSWORD = '" + password + "'"}, nil
+			return []string{verb + " LOGIN " + quoteIdent(name) + " WITH PASSWORD = " + quoteText(password)}, nil
 		}
 	}
 	return nil, unsupported
@@ -168,7 +179,10 @@ func (s *DB) adminTable(ref string) string {
 			return model.Table
 		}
 	}
-	if schema == "" || s.Driver == DriverSqlite || s.Driver == DriverMysql {
+	if s.Driver == DriverMysql {
+		return mysqlIdent(table)
+	}
+	if schema == "" || s.Driver == DriverSqlite {
 		return quoteIdent(table)
 	}
 	return quoteIdent(schema) + "." + quoteIdent(table)
@@ -201,6 +215,54 @@ func (s *DB) adminTruncateAll(kind, name string) ([]string, error) {
 	return []string{"TRUNCATE TABLE " + strings.Join(tables, ", ")}, nil
 }
 
+// pgHashed: a password Postgres already takes as a hash (a SCRAM-SHA-256 verifier or md5 + 32 hex digits)
+var pgHashed = regexp.MustCompile(`^(SCRAM-SHA-256\$\d+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+|md5[0-9a-f]{32})$`)
+
+/**
+* scramVerifier: The SCRAM-SHA-256 verifier Postgres (10+) keeps for a password, as it computes it:
+* SCRAM-SHA-256$4096:<salt>$<StoredKey>:<ServerKey> (RFC 5802/7677, 16 random bytes of salt). A password that is
+* already a hash, or that is not ASCII (Postgres normalizes it with SASLprep first), goes as it is.
+* @param password string
+* @return string
+**/
+func scramVerifier(password string) string {
+	if pgHashed.MatchString(password) {
+		return password
+	}
+	for i := 0; i < len(password); i++ {
+		if password[i] >= utf8.RuneSelf {
+			return password
+		}
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return password
+	}
+	return scramVerifierWith(password, salt)
+}
+
+/**
+* scramVerifierWith: The SCRAM-SHA-256 verifier of an ASCII password with the given salt (4096 iterations).
+* @param password string, salt []byte
+* @return string
+**/
+func scramVerifierWith(password string, salt []byte) string {
+	const iterations = 4096
+	salted, err := pbkdf2.Key(sha256.New, password, salt, iterations, sha256.Size)
+	if err != nil {
+		return password
+	}
+	mac := func(key []byte, text string) []byte {
+		h := hmac.New(sha256.New, key)
+		h.Write([]byte(text))
+		return h.Sum(nil)
+	}
+	stored := sha256.Sum256(mac(salted, "Client Key"))
+	server := mac(salted, "Server Key")
+	b64 := base64.StdEncoding.EncodeToString
+	return fmt.Sprintf("SCRAM-SHA-256$%d:%s$%s:%s", iterations, b64(salt), b64(stored[:]), b64(server))
+}
+
 /**
 * quoteIdent: An identifier in double quotes (the SQL standard)
 * @param name string
@@ -208,4 +270,13 @@ func (s *DB) adminTruncateAll(kind, name string) ([]string, error) {
 **/
 func quoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+/**
+* quoteText: s as a standard SQL string literal (a single quote inside is doubled).
+* @param s string
+* @return string
+**/
+func quoteText(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }

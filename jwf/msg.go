@@ -28,6 +28,7 @@ var (
 	MSG_INSTANCE_STOP                 = "instance stop"
 	MSG_RESILIENCE_NO_RESULT          = "resilience no return result"
 	MSG_INVALID_SOURCE                = "invalid source"
+	MSG_SCRIPT_TIMEOUT                = "the script ran over %s"
 	MSG_STEP_DEFINITION_IS_NIL        = "step definition is nil"
 	MSG_TRIGGER_NOT_FOUND             = "trigger not found"
 	MSG_STEP_ON_PUBLISH_IS_UNKNOWN    = "step on publish is unknown %v"
@@ -69,5 +70,6 @@ func init() {
 		MSG_STEP_ON_PUBLISH_IS_UNKNOWN = "on publish de step desconocido %v"
 		MSG_STEP_ON_PUBLISH_IS_NIL = "on publish de step es nulo"
 		MSG_MODEL_NOT_FOUND = "modelo no encontrado: %s"
+		MSG_SCRIPT_TIMEOUT = "el script pasó de %s"
 	}
 }

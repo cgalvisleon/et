@@ -2,9 +2,11 @@ package jsql
 
 import (
 	"database/sql"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cgalvisleon/et/et"
 	"github.com/cgalvisleon/et/utility"
@@ -95,6 +97,7 @@ func (s *DB) reflectModel(schema, name string) (*Model, error) {
 		}
 	}
 	model.IsInit = true
+	model.reflectedAt = time.Now()
 
 	sch = s.getSchema(schema)
 	sch.mu.Lock()
@@ -105,6 +108,83 @@ func (s *DB) reflectModel(schema, name string) (*Model, error) {
 	model.schema = sch
 	sch.Models[model.Name] = model
 	return model, nil
+}
+
+/**
+* isReflected: Whether the model was read from the catalog (reflectModel) and not defined by this process.
+* @return bool
+**/
+func (s *Model) isReflected() bool {
+	return !s.reflectedAt.IsZero()
+}
+
+/**
+* freshModel: A reflected model older than the DB_REFLECT_TTL (SetReflectTTL) is forgotten and read again from the
+* catalog, so a column added or removed in the table is seen; a defined model, or a TTL of 0, is returned as it is.
+* @param model *Model
+* @return *Model, error
+**/
+func (s *DB) freshModel(model *Model) (*Model, error) {
+	if !model.isReflected() || s.reflectTTL <= 0 || time.Since(model.reflectedAt) < s.reflectTTL {
+		return model, nil
+	}
+	s.forgetModel(model)
+	result, err := s.reflectModel(model.Schema, model.Name)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, fmt.Errorf(MSG_INVALID_FROM, model.Schema+"."+model.Name)
+	}
+	return result, nil
+}
+
+/**
+* forgetModel: Removes a reflected model from its schema, only when it is still the one registered.
+* @param model *Model
+**/
+func (s *DB) forgetModel(model *Model) {
+	sch, ok := s.lookupSchema(model.Schema)
+	if !ok {
+		return
+	}
+	sch.mu.Lock()
+	defer sch.mu.Unlock()
+	if current, ok := sch.Models[model.Name]; ok && current == model {
+		delete(sch.Models, model.Name)
+	}
+}
+
+/**
+* forgetReflected: Removes the reflected models of a schema ("" every schema); the defined ones stay. The next query
+* that names one reads it again from the catalog.
+* @param schema string
+* @return int the models removed
+**/
+func (s *DB) forgetReflected(schema string) int {
+	result := 0
+	for _, sch := range s.schemaList() {
+		if schema != "" && !strings.EqualFold(sch.Name, utility.Normalize(schema)) {
+			continue
+		}
+		sch.mu.Lock()
+		for name, model := range sch.Models {
+			if model.isReflected() {
+				delete(sch.Models, name)
+				result++
+			}
+		}
+		sch.mu.Unlock()
+	}
+	return result
+}
+
+/**
+* setReflectTTL: How long a reflected model is kept before it is read again from the catalog (0: forever).
+* @param ttl time.Duration
+**/
+func (s *DB) setReflectTTL(ttl time.Duration) {
+	s.reflectTTL = ttl
 }
 
 /**

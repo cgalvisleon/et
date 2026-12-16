@@ -10,7 +10,6 @@ import (
 
 	"github.com/cgalvisleon/et/et"
 	"github.com/cgalvisleon/et/jwf"
-	"github.com/cgalvisleon/et/logs"
 	"github.com/cgalvisleon/et/reg"
 )
 
@@ -156,6 +155,7 @@ type Query struct {
 	err            error                    `json:"-"`
 	unlimited      bool                     `json:"-"`
 	fullText       *et.Condition            `json:"-"` // the search of the key "search" (setSearch), joined with AND when it runs
+	guard          *guard                   `json:"-"` // the limits of an untrusted query (QueryUntrusted); nil: none
 }
 
 /**
@@ -850,7 +850,7 @@ func (s *DB) modelOf(ref jsonFrom, defaultSchema string) (*Model, error) {
 	}
 	if schema != "" {
 		if model, err := s.GetModel(schema, ref.Model); err == nil {
-			return model, nil
+			return s.freshModel(model)
 		}
 		model, err := s.reflectModel(schema, ref.Model)
 		if err != nil {
@@ -876,7 +876,7 @@ func (s *DB) modelOf(ref jsonFrom, defaultSchema string) (*Model, error) {
 	if result == nil {
 		return nil, fmt.Errorf(MSG_FROM_SCHEMA_REQUIRED, ref)
 	}
-	return result, nil
+	return s.freshModel(result)
 }
 
 /**
@@ -899,7 +899,7 @@ func (s *Query) loadFrom(value any) error {
 	defaultSchema := s.Froms[0].Schema
 	froms := make([]*From, 0, len(refs))
 	for i, ref := range refs {
-		model, err := s.db.modelOf(ref, defaultSchema)
+		model, err := s.db.resolveModel(ref, defaultSchema, s.guard)
 		if err != nil {
 			return err
 		}
@@ -944,7 +944,7 @@ func (s *Query) loadJoins(query et.Json, key string, tp JoinType) error {
 		if to.As == "" {
 			return fmt.Errorf(MSG_AS_REQUIRED_IN_JOIN, to)
 		}
-		modelTo, err := s.db.modelOf(to, defaultSchema)
+		modelTo, err := s.db.resolveModel(to, defaultSchema, s.guard)
 		if err != nil {
 			return err
 		}
@@ -1075,9 +1075,12 @@ func (s *Query) allTx(tx *Tx) (et.Items, error) {
 	if err != nil {
 		return et.Items{}, err
 	}
+	if err := s.guard.checkRelations(s); err != nil {
+		return et.Items{}, err
+	}
 
 	if s.isDebug {
-		logs.Debug("SQL:\n", sql)
+		debugSQL("SQL:\n", sql)
 	}
 
 	if s.isTest {
@@ -1086,7 +1089,7 @@ func (s *Query) allTx(tx *Tx) (et.Items, error) {
 
 	result, err := s.db.SqlTx(tx, sql)
 	if err != nil {
-		return et.Items{}, err
+		return et.Items{}, s.guard.sqlError(err)
 	}
 
 	if err := s.setRelations(tx, result.Result); err != nil {
@@ -1205,7 +1208,7 @@ func (s *Query) existsTx(tx *Tx) (bool, error) {
 	}
 
 	if s.isDebug {
-		logs.Debug("SQL:\n", sql)
+		debugSQL("SQL:\n", sql)
 	}
 
 	if s.isTest {
@@ -1214,7 +1217,7 @@ func (s *Query) existsTx(tx *Tx) (bool, error) {
 
 	result, err := s.db.SqlTx(tx, sql)
 	if err != nil {
-		return false, err
+		return false, s.guard.sqlError(err)
 	}
 
 	if !result.Ok {
@@ -1254,7 +1257,7 @@ func (s *Query) countTx(tx *Tx) (int, error) {
 	}
 
 	if s.isDebug {
-		logs.Debug("SQL:\n", sql)
+		debugSQL("SQL:\n", sql)
 	}
 
 	if s.isTest {
@@ -1263,7 +1266,7 @@ func (s *Query) countTx(tx *Tx) (int, error) {
 
 	result, err := s.db.SqlTx(tx, sql)
 	if err != nil {
-		return 0, err
+		return 0, s.guard.sqlError(err)
 	}
 
 	if !result.Ok {

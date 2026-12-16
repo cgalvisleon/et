@@ -55,13 +55,25 @@ func (s *DB) queryJson(sql et.Json) (et.Items, error) {
 * @return et.Items, error
 **/
 func (s *DB) queryJsonTx(tx *Tx, sql et.Json) (et.Items, error) {
+	return s.queryJsonWith(tx, sql, nil)
+}
+
+/**
+* queryJsonWith: queryJsonTx under the limits of an untrusted query (guard; nil: none, the trusted DB.Query).
+* @param tx *Tx, sql et.Json, g *guard
+* @return et.Items, error
+**/
+func (s *DB) queryJsonWith(tx *Tx, sql et.Json, g *guard) (et.Items, error) {
 	keys := map[string]string{}
 	for k := range sql {
 		keys[strings.ToLower(strings.TrimSpace(k))] = k
 	}
 
 	if original, ok := keys[programKey]; ok {
-		return s.runProgram(tx, sql[original])
+		if err := g.allow("steps"); err != nil {
+			return et.Items{}, err
+		}
+		return s.runProgram(tx, sql[original], g)
 	}
 
 	found := ""
@@ -75,24 +87,27 @@ func (s *DB) queryJsonTx(tx *Tx, sql et.Json) (et.Items, error) {
 		found = kind
 	}
 	if found != "" {
-		return s.parseCommand(tx, found, sql[keys[found]])
+		return s.parseCommand(tx, found, sql[keys[found]], g)
 	}
 
 	for _, op := range keywordsAdmin {
 		if original, ok := keys[op]; ok {
+			if err := g.allow(op); err != nil {
+				return et.Items{}, err
+			}
 			return s.parseAdmin(op, sql[original])
 		}
 	}
 
 	for _, kind := range keywordsDDL {
 		if original, ok := keys[kind]; ok {
-			return s.parseDDL(sql[original])
+			return s.parseDDL(sql[original], g)
 		}
 	}
 
 	for _, kind := range keywordsQuery {
 		if _, ok := keys[kind]; ok {
-			return s.parseQuery(tx, sql)
+			return s.parseQuery(tx, sql, g)
 		}
 	}
 
@@ -102,10 +117,10 @@ func (s *DB) queryJsonTx(tx *Tx, sql et.Json) (et.Items, error) {
 /**
 * parseQuery: Runs a query descriptor: from (required) plus the keys of spec §5.4, also accepted
 * with the SQL-like spelling (select, group by, order by, having, left join…) and offset.
-* @param tx *Tx, sql et.Json
+* @param tx *Tx, sql et.Json, g *guard
 * @return et.Items, error
 **/
-func (s *DB) parseQuery(tx *Tx, sql et.Json) (et.Items, error) {
+func (s *DB) parseQuery(tx *Tx, sql et.Json, g *guard) (et.Items, error) {
 	query := normalizeQuery(sql)
 	refs, err := fromRefs(query["from"])
 	if err != nil {
@@ -117,13 +132,17 @@ func (s *DB) parseQuery(tx *Tx, sql et.Json) (et.Items, error) {
 
 	// The primary model is resolved here (also without schema); loadFrom then applies the from
 	// references using its schema as the default one.
-	model, err := s.modelOf(refs[0], "")
+	model, err := s.resolveModel(refs[0], "", g)
 	if err != nil {
 		return et.Items{}, err
 	}
 
 	result := NewQuery(model)
+	result.guard = g
 	if _, err := result.loadQuery(query); err != nil {
+		return et.Items{}, err
+	}
+	if err := g.checkQuery(result); err != nil {
 		return et.Items{}, err
 	}
 	return result.AllTx(tx)
@@ -134,10 +153,10 @@ func (s *DB) parseQuery(tx *Tx, sql et.Json) (et.Items, error) {
 * upsert: rows it works on, 0 = all; default DB_RECORD_LIMIT up to 1000) and the JS triggers
 * before_insert, after_insert, before_update, after_update, before_delete, after_delete,
 * before_insert_update and after_insert_update. It returns the affected records (RETURNING).
-* @param tx *Tx, kind string, value any
+* @param tx *Tx, kind string, value any, g *guard
 * @return et.Items, error
 **/
-func (s *DB) parseCommand(tx *Tx, kind string, value any) (et.Items, error) {
+func (s *DB) parseCommand(tx *Tx, kind string, value any, g *guard) (et.Items, error) {
 	desc, ok := jsonOf(value)
 	if !ok {
 		return et.Items{}, errJsonCommandInvalid
@@ -151,8 +170,11 @@ func (s *DB) parseCommand(tx *Tx, kind string, value any) (et.Items, error) {
 	if len(refs) == 0 {
 		return et.Items{}, errJsonFromRequired
 	}
-	model, err := s.modelOf(refs[0], "")
+	model, err := s.resolveModel(refs[0], "", g)
 	if err != nil {
+		return et.Items{}, err
+	}
+	if err := g.checkCommand(model, kind, desc); err != nil {
 		return et.Items{}, err
 	}
 
@@ -182,8 +204,12 @@ func (s *DB) parseCommand(tx *Tx, kind string, value any) (et.Items, error) {
 		command = model.Upsert(desc.Json("data"))
 	}
 	command.Conditions = append(command.Conditions, conditions...)
+	command.guard = g
 	if _, ok := desc["limit"]; ok {
 		command.Limit(desc.Int("limit"))
+	}
+	if err := g.checkCommandRows(command); err != nil {
+		return et.Items{}, err
 	}
 
 	scripts := func(key string) []*jwf.Script {
@@ -210,16 +236,19 @@ func (s *DB) parseCommand(tx *Tx, kind string, value any) (et.Items, error) {
 /**
 * parseDDL: Runs a define descriptor: the Define structure in JSON. The model is defined and
 * initialized (its table is created when missing) and returned as its JSON definition.
-* @param value any
+* @param value any, g *guard
 * @return et.Items, error
 **/
-func (s *DB) parseDDL(value any) (et.Items, error) {
+func (s *DB) parseDDL(value any, g *guard) (et.Items, error) {
 	bt, err := json.Marshal(value)
 	if err != nil {
 		return et.Items{}, err
 	}
 	var define Define
 	if err := json.Unmarshal(bt, &define); err != nil {
+		return et.Items{}, err
+	}
+	if err := g.checkDefine(s, define); err != nil {
 		return et.Items{}, err
 	}
 

@@ -252,7 +252,7 @@ interface JsqlConnection {
 
 /** Connection object of a driver (jsql.newConnection). */
 interface JsqlConnectionObject {
-  /** The connection params (timeout in milliseconds). */
+  /** The connection params (timeout in milliseconds; the password shows as "***"). */
   getParams(): JsqlConnection & { driver: string };
   setDatabase(name: string): void;
   /** database (postgres, mysql, mssql), file (sqlite) or service_name (oracle). */
@@ -348,6 +348,7 @@ interface JsqlDefine {
 }
 
 interface JsqlDB {
+  /** host, driver, name, params (the password as "***"), schemas, record_limit, audit_log. */
   toJson(): JsqlRecord;
   init(): void;
   close(): void;
@@ -639,7 +640,7 @@ interface JsqlPackage {
   connectTo(params: JsqlConnectParams): JsqlDB;
   /** Creates the database of the params when it does not exist. timeoutMs: 0 or none never fails by timeout. */
   createDB(params: JsqlConnectParams, timeoutMs?: number): void;
-  /** Database from its JSON (db.toJson()). */
+  /** Database from its JSON (db.toJson()); a "***" password takes the one of DB_PASSWORD. */
   loadDb(params: JsqlRecord): JsqlDB;
   /** Drops the whole database. timeoutMs: 0 or none never fails by timeout. */
   dropDB(db: JsqlDB, timeoutMs?: number): void;

@@ -46,6 +46,7 @@ const (
 type program struct {
 	db       *DB
 	tx       *Tx
+	guard    *guard
 	consts   et.Json
 	vars     et.Json
 	maxSteps int
@@ -59,10 +60,10 @@ type program struct {
 /**
 * runProgram: Runs a steps descriptor {const, vars, do, max_steps} in tx, or in a new transaction it commits at the
 * end (rolled back on any error). Returns what return gives or, without return, the result of the last step.
-* @param tx *Tx, value any
+* @param tx *Tx, value any, g *guard (nil: a trusted program)
 * @return et.Items, error
 **/
-func (s *DB) runProgram(tx *Tx, value any) (et.Items, error) {
+func (s *DB) runProgram(tx *Tx, value any, g *guard) (et.Items, error) {
 	def, ok := jsonOf(value)
 	if !ok {
 		return et.Items{}, fmt.Errorf(MSG_STEPS_INVALID, "steps must be an object {const, vars, do}")
@@ -78,11 +79,13 @@ func (s *DB) runProgram(tx *Tx, value any) (et.Items, error) {
 	}
 	p := &program{
 		db:       s,
+		guard:    g,
 		consts:   def.Json("const"),
 		vars:     def.Json("vars").Clone(),
-		maxSteps: def.ValInt(defaultProgramMaxSteps, "max_steps"),
+		maxSteps: g.capSteps(def.ValInt(defaultProgramMaxSteps, "max_steps")),
 		limit:    limit,
 	}
+	g.startProgram()
 	if err := p.validate(steps, 1, false); err != nil {
 		return et.Items{}, err
 	}
@@ -97,7 +100,7 @@ func (s *DB) runProgram(tx *Tx, value any) (et.Items, error) {
 	}
 	if commit {
 		if err := tx.Commit(); err != nil {
-			return et.Items{}, err
+			return et.Items{}, g.sqlError(err)
 		}
 	}
 
@@ -185,6 +188,9 @@ func (p *program) step(step et.Json, depth int) (flow, error) {
 	if p.count > p.maxSteps {
 		return flowNext, fmt.Errorf(MSG_STEPS_MAX, p.maxSteps)
 	}
+	if err := p.guard.checkTime(); err != nil {
+		return flowNext, err
+	}
 
 	switch controlOf(step) {
 	case "if":
@@ -207,6 +213,9 @@ func (p *program) step(step et.Json, depth int) (flow, error) {
 	case "error":
 		return flowNext, fmt.Errorf("%v", p.bind(step["error"]))
 	case "script":
+		if err := p.guard.allow("scripts"); err != nil {
+			return flowNext, err
+		}
 		value, err := p.runScript(step.Str("script"))
 		if err != nil {
 			return flowNext, err
@@ -229,7 +238,7 @@ func (p *program) step(step et.Json, depth int) (flow, error) {
 	if bound == nil {
 		return flowNext, fmt.Errorf(MSG_STEPS_INVALID, fmt.Sprintf("unknown step: %s", step.ToString()))
 	}
-	items, err := p.db.queryJsonTx(p.tx, bound)
+	items, err := p.db.queryJsonWith(p.tx, bound, p.guard)
 	if err != nil {
 		return flowNext, err
 	}
@@ -331,7 +340,7 @@ func (p *program) condition(head et.Json) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		items, err := p.db.queryJsonTx(p.tx, resolved.(et.Json))
+		items, err := p.db.queryJsonWith(p.tx, resolved.(et.Json), p.guard)
 		if err != nil {
 			return false, err
 		}
@@ -391,7 +400,7 @@ func (p *program) runFor(step et.Json, depth int) (flow, error) {
 	if !ok {
 		return flowNext, fmt.Errorf(MSG_FOR_INVALID, "for must be an object")
 	}
-	max := head.ValInt(p.limit, "max")
+	max := p.guard.capSteps(head.ValInt(p.limit, "max"))
 	if max <= 0 {
 		return flowNext, fmt.Errorf(MSG_FOR_INVALID, "max must be greater than 0")
 	}
@@ -730,7 +739,7 @@ func (p *program) runSubquery(query et.Json, one bool) (any, error) {
 	if one && !limited {
 		query["limit"] = 1
 	}
-	items, err := p.db.queryJsonTx(p.tx, query)
+	items, err := p.db.queryJsonWith(p.tx, query, p.guard)
 	if err != nil {
 		return nil, err
 	}
@@ -738,7 +747,7 @@ func (p *program) runSubquery(query et.Json, one bool) (any, error) {
 	if !one && !limited && items.Count >= p.limit {
 		probe := query.Clone()
 		probe["limit"], probe["offset"] = 1, items.Count
-		more, err := p.db.queryJsonTx(p.tx, probe)
+		more, err := p.db.queryJsonWith(p.tx, probe, p.guard)
 		if err != nil {
 			return nil, err
 		}

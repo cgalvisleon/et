@@ -2,6 +2,7 @@ package jwf
 
 import (
 	"testing"
+	"time"
 
 	"github.com/cgalvisleon/et/et"
 )
@@ -93,4 +94,22 @@ func bindLike(source any, vars et.Json) any {
 		return value
 	}
 	return walk(source)
+}
+
+/**
+* TestScriptTimeout: With SetScriptTimeout a script that never ends is interrupted; without it there is no limit.
+* @param t *testing.T
+**/
+func TestScriptTimeout(t *testing.T) {
+	SetScriptTimeout(100 * time.Millisecond)
+	defer SetScriptTimeout(0)
+
+	start := time.Now()
+	_, _, err := Run("while (true) {}", nil)
+	if err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("not interrupted: %v after %v", err, time.Since(start))
+	}
+	if value, _, err := Run("1 + 1", nil); err != nil || value != int64(2) {
+		t.Errorf("a short script: %v %v", value, err)
+	}
 }

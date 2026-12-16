@@ -10,7 +10,6 @@ import (
 
 	"github.com/cgalvisleon/et/envar"
 	"github.com/cgalvisleon/et/et"
-	"github.com/cgalvisleon/et/logs"
 )
 
 /**
@@ -482,7 +481,7 @@ func (s *DB) applySearchIndexes(model *Model) error {
 		return err
 	}
 	if model.IsDebug {
-		logs.Debug("DDL indexes:\n", sql)
+		debugSQL("DDL indexes:\n", sql)
 	}
 	_, err = s.SqlTx(nil, sql)
 	return err

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cgalvisleon/et/envar"
 	"github.com/cgalvisleon/et/et"
@@ -86,6 +87,7 @@ type Model struct {
 	schema        *Schema                 `json:"-"`
 	muReplace     sync.Mutex              `json:"-"`
 	muDef         sync.Mutex              `json:"-"` // serializes definitions; they replace maps and slices (copy on write)
+	reflectedAt   time.Time               `json:"-"` // when reflectModel read it from the catalog; zero: defined by this process
 }
 
 /**
@@ -241,6 +243,7 @@ func (s *Model) Replace(other *Model) {
 	s.afterInserts = other.afterInserts
 	s.afterUpdates = other.afterUpdates
 	s.afterDeletes = other.afterDeletes
+	s.reflectedAt = other.reflectedAt
 	s.db = other.db
 	s.schema = other.schema
 }
@@ -426,6 +429,9 @@ func (s *Model) init() error {
 	}
 
 	s.setTable()
+	if err := s.checkDDL(); err != nil {
+		return err
+	}
 	_, err := s.initModel(s.db)
 	if err != nil {
 		return err
@@ -455,6 +461,39 @@ func (s *Model) init() error {
 		}
 	}
 
+	return nil
+}
+
+/**
+* checkDDL: Checks that every name the DDL writes as is (schema, table, columns, keys and indexes) is letters, digits
+* and _ only, so a definition read from JSON cannot carry SQL in a name.
+* @return error
+**/
+func (s *Model) checkDDL() error {
+	names := []string{s.Name}
+	if s.Schema != "" {
+		names = append(names, s.Schema)
+	}
+	for _, col := range s.Columns {
+		if col.TypeColumn == COLUMN {
+			names = append(names, col.Name)
+		}
+	}
+	for _, list := range [][]*Index{s.PrimaryKeys, s.Unique, s.Indexes, s.Required} {
+		for _, index := range list {
+			names = append(names, index.Name)
+		}
+	}
+	for _, fk := range s.ForeignKeys {
+		for local, foreign := range fk.Keys {
+			names = append(names, local, foreign)
+		}
+	}
+	for _, name := range names {
+		if !identPattern.MatchString(name) {
+			return fmt.Errorf(MSG_DDL_NAME_INVALID, s.Name, name)
+		}
+	}
 	return nil
 }
 

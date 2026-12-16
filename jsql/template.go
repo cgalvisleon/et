@@ -260,8 +260,11 @@ func formatTime(value any, arg, layout string) any {
 	return value
 }
 
+// maxDecimals: the most decimals a number format writes (a float64 has about 17 significant digits)
+const maxDecimals = 100
+
 /**
-* formatNumber: A number with arg decimals (0 when arg is ""), "." between thousands and "," before the decimals, after
+* formatNumber: A number with arg decimals (0 when arg is "", at most maxDecimals), "." between thousands and "," before the decimals, after
 * prefix; a value that is not a number stays as it is
 * @param value any, arg, prefix string
 * @return any
@@ -272,7 +275,7 @@ func formatNumber(value any, arg, prefix string) any {
 		return value
 	}
 	decimals, _ := strconv.Atoi(arg)
-	decimals = max(decimals, 0)
+	decimals = min(max(decimals, 0), maxDecimals)
 
 	sign := ""
 	if number < 0 {

@@ -2,7 +2,11 @@ package jwf
 
 import (
 	"errors"
+	"fmt"
+	"sync/atomic"
+	"time"
 
+	"github.com/cgalvisleon/et/envar"
 	"github.com/cgalvisleon/et/et"
 	"github.com/cgalvisleon/et/strs"
 	"github.com/dop251/goja"
@@ -19,6 +23,24 @@ type Script struct {
 
 // Binder: a binding built with the runtime of the script (a goja dynamic object, like params)
 type Binder func(vm *goja.Runtime) goja.Value
+
+// scriptTimeout: the longest a script may run, in nanoseconds (0: no limit); SetScriptTimeout or JWF_SCRIPT_TIMEOUT (ms)
+var scriptTimeout atomic.Int64
+
+func init() {
+	scriptTimeout.Store(int64(time.Duration(envar.GetInt("JWF_SCRIPT_TIMEOUT", 0)) * time.Millisecond))
+}
+
+/**
+* SetScriptTimeout: Sets the longest a script may run before it is interrupted (0: no limit, the default).
+* @param d time.Duration
+**/
+func SetScriptTimeout(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	scriptTimeout.Store(int64(d))
+}
 
 /**
 * Run: Runs code in a new runtime with the bindings (a Binder is built with the runtime; the rest go with et.ToJS, so an
@@ -84,6 +106,14 @@ func (s *Runner) Run(code string, set map[string]any, reads ...string) (any, et.
 
 	for name, value := range set {
 		s.vm.Set(name, et.ToJS(s.vm, value))
+	}
+
+	if limit := time.Duration(scriptTimeout.Load()); limit > 0 {
+		timer := time.AfterFunc(limit, func() { s.vm.Interrupt(fmt.Errorf(MSG_SCRIPT_TIMEOUT, limit)) })
+		defer func() {
+			timer.Stop()
+			s.vm.ClearInterrupt()
+		}()
 	}
 
 	result, err := s.vm.RunProgram(program)

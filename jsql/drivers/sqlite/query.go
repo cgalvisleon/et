@@ -77,7 +77,8 @@ func sqliteFieldExpr(field *jsql.Field, useSource bool) string {
 		}
 		return fmt.Sprintf("%s.%s", alias, field.Name)
 	} else if field.TypeColumn == jsql.ATTRIB {
-		if useSource {
+		// A joined model keeps its attributes in its source field even when the first from has none
+		if useSource || (field.From.Model != nil && field.From.Model.SourceField != "") {
 			sourceField := jsql.SOURCE
 			if field.From.Model != nil && field.From.Model.SourceField != "" {
 				sourceField = field.From.Model.SourceField
@@ -92,10 +93,14 @@ func sqliteFieldExpr(field *jsql.Field, useSource bool) string {
 			}
 			return path
 		} else {
-			if alias == "" {
-				return field.Name
+			name := field.Name
+			if !jsql.IsAttribPath(name) {
+				name = sqliteIdent(name)
 			}
-			return fmt.Sprintf("%s.%s", alias, field.Name)
+			if alias == "" {
+				return name
+			}
+			return fmt.Sprintf("%s.%s", alias, name)
 		}
 	}
 	return ""

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/cgalvisleon/et/et"
+	"github.com/cgalvisleon/et/jsql"
 )
 
 /**
@@ -75,7 +76,10 @@ func myDefault(tp et.TypeData, val any) string {
 	}
 	switch tp {
 	case et.INT, et.FLOAT:
-		return fmt.Sprintf("%v", val)
+		if n, ok := jsql.NumberLiteral(val); ok {
+			return n
+		}
+		return myQuoteString(val)
 	case et.BOOL:
 		return myQuoteBool(val)
 	case et.DATETIME:

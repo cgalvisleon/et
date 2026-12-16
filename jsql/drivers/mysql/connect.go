@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cgalvisleon/et/envar"
 	"github.com/cgalvisleon/et/et"
 	"github.com/cgalvisleon/et/jsql"
 	driver "github.com/go-sql-driver/mysql"
@@ -13,7 +14,8 @@ import (
 
 /**
 * dsn: Builds the connection string from the params; database may be empty to connect to the server.
-* multiStatements lets a command run as one batch (DML + SELECT).
+* multiStatements lets a command run as one batch (DML + SELECT); params.multi_statements or DB_MULTI_STATEMENTS=false
+* turn it off (then commands that return their rows fail: only for read-only or Sql use).
 * @param params et.Json, database string
 * @return string
 **/
@@ -24,7 +26,7 @@ func dsn(params et.Json, database string) string {
 	cfg.Net = "tcp"
 	cfg.Addr = fmt.Sprintf("%s:%d", params.ValStr("localhost", "host"), params.ValInt(3306, "port"))
 	cfg.DBName = database
-	cfg.MultiStatements = true
+	cfg.MultiStatements = params.ValBool(envar.GetBool("DB_MULTI_STATEMENTS", true), "multi_statements")
 	cfg.ParseTime = true
 	cfg.Params = map[string]string{"charset": "utf8mb4"}
 	return cfg.FormatDSN()

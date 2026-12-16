@@ -1,9 +1,8 @@
 package mssql
 
 import (
-	"fmt"
-
 	"github.com/cgalvisleon/et/et"
+	"github.com/cgalvisleon/et/jsql"
 )
 
 /**
@@ -74,7 +73,10 @@ func msDefault(tp et.TypeData, val any) string {
 	}
 	switch tp {
 	case et.INT, et.FLOAT:
-		return fmt.Sprintf("%v", val)
+		if n, ok := jsql.NumberLiteral(val); ok {
+			return n
+		}
+		return msQuoteString(val)
 	case et.BOOL:
 		return msQuoteBool(val)
 	case et.DATETIME:

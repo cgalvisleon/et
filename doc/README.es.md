@@ -56,6 +56,7 @@ Los paquetes de infraestructura (`cache`, `event`, `jsql`) leen su configuració
 - `full_text`, la búsqueda de un modelo: `"full_text": ["code", "name", "description", "tags"]`, `"full_text_lang": "es"`, `"full_text_langs": ["en"]` (o `model.DefineFullText(fields...)`, `DefineFullTextLang(lang, langs...)`), y una consulta JSQL (la consulta descrita en JSON) pide `"search": "bomba agua"` o `"search": {"text": "pumps", "lang": "en"}` (`Query.Search(texto, lang...)`, `.search(texto, lang)` en scripts): se une con `AND` a todo el where y, sin `orders`, ordena por relevancia. Sin `full_text` la consulta falla con `MSG_FULLTEXT_UNDEFINED`. El idioma es un código ISO (`es` → `spanish`, `en` → `english`…; uno desconocido es `simple`), también en el operador: `{"fts": {"search": {"text": "…", "lang": "en"}}}`.
 - **Cambio de comportamiento:** el idioma por omisión de una búsqueda es `spanish` (era `simple`; `DB_SEARCH_LANG` lo cambia). Postgres construye un índice GIN por idioma declarado, los crea y borra con `CREATE/DROP INDEX CONCURRENTLY` fuera de transacción (sin bloquear escrituras), rehace uno inválido y borra los índices de búsqueda que hizo jsql y que ya no usa ninguna búsqueda; MySQL usa `ALGORITHM=INPLACE, LOCK=SHARED` (las escrituras esperan mientras se construye un `FULLTEXT`). `DB_SEARCH_INDEXES=off` lo apaga al iniciar y `db.ApplySearchIndexes(model)` los aplica a mano.
 - **Retirado:** el motor `store` (F-23), `cmd/store` y `cmd/storecheck`. El store por id denso es `jstore` (`Put`, `Set`, `Remove`, `Restore`, `Get`, `Read`, `Compact`, `Recover`). El código que importa `github.com/cgalvisleon/et/store` (en josefina: `internal/etstore`) necesita la v1.0.53 o anterior (josefina fija la v1.0.51) o pasarse a `jstore`.
+- Seguridad de `jsql` (F-67): `db.QueryUntrusted(json, jsql.QueryOptions{...})` corre JSQL que viene de un cliente o de un agente con límites (ver «JSQL no confiable» más abajo); `db.Query` no cambia. Arreglos que mantienen el SQL de una entrada válida: MySQL escapa la barra invertida en los argumentos de `db.Sql` y en `drop`/`create`/`alter` de usuarios y bases; los valores INT/FLOAT que no son números se citan en vez de escribirse crudos; un valor agregado solo toma un campo; los nombres del DDL deben ser letras, dígitos y `_` y los defaults se citan por tipo; `ReadOnlyQuery` rechaza `query_to_xml`, `set_config`, `pg_advisory_*`, `dblink*`, `lo_*`… y acepta `ReadOnly.Role`; postgres y josefina conectan con `standard_conforming_strings=on`; `DB.ToJson()` y el `getParams()` de los scripts muestran la contraseña como `***`.
 
 ## Paquetes
 
@@ -217,6 +218,20 @@ items, _ := db.Query(et.Json{"steps": et.Json{
 ```
 
 Drivers: `postgres`, `sqlite` (sin CGO), `oracle` 19c+, `mysql` 8.0+, `mssql` 2022+ y `josefina` (protocolo Postgres de Josefina; no crea bases, y guarda los atributos de un modelo en la raíz del documento en lugar de en `_source`). El comportamiento completo está en [`jsql/spec.md`](../jsql/spec.md); la API pública está reunida en [`jsql/catalog.go`](../jsql/catalog.go).
+
+### JSQL no confiable (`QueryUntrusted`)
+
+`db.Query` confía en quien lo llama: un descriptor puede correr scripts, administración (`drop`, `truncate`…), `define` y programas. El JSQL que viene de un cliente o de un agente pasa por `db.QueryUntrusted` (o `QueryUntrustedTx`):
+
+```go
+items, err := db.QueryUntrusted(body, jsql.QueryOptions{
+    Schemas:   []string{"sales"}, // tablas no definidas en este proceso: solo estos esquemas
+    MaxRows:   200,               // un limit <= 0 o mayor pasa a 200; update/delete tocan a lo sumo 200
+    Authorize: func(model *jsql.Model, op string) error { return puedeAcceder(usuario, model, op) },
+})
+```
+
+Por omisión rechaza los scripts `before_*`/`after_*` y los pasos `script` (`AllowScripts`), la administración (`AllowAdmin`), `define` (`AllowDefine`, nunca sobre un modelo existente) y los programas (`AllowPrograms`); nunca lee un esquema del sistema (`pg_*`, `information_schema`, `mysql`, `sys`…); rechaza un campo oculto del modelo en select, where, order y group; exige `where` en `update` y `delete`; limita las listas `in` (`MaxIn`), los textos de búsqueda (`MaxSearch`), los pasos y vueltas de `for` (`MaxSteps`) y el tiempo de un programa (`Timeout`); resuelve a lo sumo `MaxRelations` detalles, maestros y rollups por select (10), a `MaxDepth` niveles (2), con a lo sumo `MaxDetailRows` filas por padre (100) y llamando `Authorize` por sus modelos; responde un error de la base como «la base de datos no pudo atender la solicitud (ref …)» sin nombres de tablas ni columnas (el error completo va al log con esa referencia y `errors.Unwrap` se lo da al servicio); y trata como no definida una tabla que un `Query` anterior leyó del catálogo. Otros ajustes: `DB_REFLECT_TTL` (segundos, o `db.SetReflectTTL`) vuelve a leer del catálogo una tabla más vieja que eso y `db.ForgetReflected(schema)` olvida esos modelos; `create`/`alter user` en Postgres manda el verificador SCRAM-SHA-256 en vez de la contraseña, así que el log del servidor nunca la tiene; `DB_DEBUG_VALUES=false` oculta los valores de texto en el log de depuración, `JWF_SCRIPT_TIMEOUT` (ms, o `jwf.SetScriptTimeout`) interrumpe los scripts largos, `DB_MULTI_STATEMENTS=false` apaga las sentencias múltiples de MySQL (los comandos que devuelven filas las necesitan). TLS sigue apagado por omisión: se activa con `DB_SSLMODE=verify-full` (postgres, josefina) y `DB_SSL=true` con `DB_SSL_VERIFY=true` (oracle).
 
 ### API HTTP con `router`
 
@@ -449,7 +464,7 @@ hits, _ := index.Search(ctx, tenantId, projectId, "reset the router", 5, 0.3, em
 
 | Paquete | Variables |
 | --- | --- |
-| `jsql` | `DB_DRIVER` (`postgres`), `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_RECORD_LIMIT` (1000), `DB_IS_DEBUG`, `DB_APP_NAME`; postgres `DB_SSLMODE`; oracle `DB_SSL`, `DB_SSL_VERIFY`; toda conexión `DB_POOL_MAX_OPEN`, `DB_POOL_MAX_IDLE`, `DB_POOL_LIFETIME`, `DB_POOL_IDLE_TIME`; búsqueda `DB_SEARCH_LANG` (`spanish`), `DB_SEARCH_INDEXES` (`on`) |
+| `jsql` | `DB_DRIVER` (`postgres`), `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_RECORD_LIMIT` (1000), `DB_IS_DEBUG`, `DB_APP_NAME`; postgres `DB_SSLMODE`; oracle `DB_SSL`, `DB_SSL_VERIFY`; toda conexión `DB_POOL_MAX_OPEN`, `DB_POOL_MAX_IDLE`, `DB_POOL_LIFETIME`, `DB_POOL_IDLE_TIME`; búsqueda `DB_SEARCH_LANG` (`spanish`), `DB_SEARCH_INDEXES` (`on`); `DB_DEBUG_VALUES` (`true`); mysql `DB_MULTI_STATEMENTS` (`true`) |
 | `cache` | `REDIS_HOST`, `REDIS_PASSWORD`, `REDIS_DB` |
 | `event` | `NATS_HOST`, `NATS_USER`, `NATS_PASSWORD` |
 | `graph` | `NEO4J_HOST`, `NEO4J_USER`, `NEO4J_PASSWORD` |

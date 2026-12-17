@@ -1,87 +1,91 @@
-// Package jstore guarda datos binarios por id denso sin cargar nada que crezca con los ids en memoria (F-64).
+// Package jstore guarda datos binarios por id denso, un store por modelo, sin tener en memoria nada que crezca con los
+// ids: lo único en memoria es el struct State, de tamaño fijo (F-64, v4).
 //
 // # API
 //
-// Open(Options) abre el store como un nodo de escritura. Put(data) → id, Set(id, data), Remove(id) y Restore(id)
-// escriben; Get(id, n, status) y Read(offset, rows, stop) leen; Compact(backup) y Recover() son mantenimiento exclusivo
-// y a demanda. Put y Set reciben any: []byte (o json.RawMessage) tal cual, string como texto, nil vacío y cualquier
-// otro valor (et.Json, un struct) como JSON. Put, Set y Remove son ciegas (no leen antes de escribir); Restore lee la
-// entrada del id para no restaurar algo que Compact(false) ya descartó.
+// Open(Options{Dir, Model, Version}) abre el store de un modelo y Close lo cierra. Insert(data) → id, Update(id,
+// data) y Delete(id) escriben; Exists(id), Read(id) y ReadFrom(from, limit) leen sin candados; Compact(prune) y
+// Doctor(Options) son mantenimiento. Insert y Update reciben any: []byte (o json.RawMessage) tal cual, string como
+// texto, nil vacío y cualquier otro valor (et.Json, un struct) como JSON. Insert toma su id de un contador atómico y
+// los ids no se reusan nunca; Update es ciego (no mira si el id existe, solo que ya se entregó); Delete lee el
+// registro para copiarlo al .recycle.
 //
 // # Archivos del paquete
 //
-//	catalog.go      la API pública (envolturas delgadas)
-//	store.go        Options, el struct Store y sus candados, Open (relectura del segmento y bloques), checkpoint y Close
-//	write.go        Put, Set, Remove y Restore, ids por bloque, anexar, fsync de grupo y la cola de cambios sobre refs
-//	read.go         Get y Read
-//	maintenance.go  Compact y Recover
-//	refs.go         el formato de refs
-//	format.go       los demás formatos en disco: el registro y el encabezado de archivo, el NodeState y states
-//	files.go        nombres, recorrido y caché de segmentos y backups
-//	lock_*.go       flock (unix) y su versión vacía
-//	msg.go          los errores
+//	catalog.go   la API pública (envolturas delgadas)
+//	store.go     Options, State, Store, Open (candado, .state, archivos en curso), reserva de ids y Op, Close
+//	wal.go       el lote: líder, Op, el .wal con un fsync, aplicar .segment, .recycle y .ref, fsync diferido, y al
+//	             abrir rehacer los .wal que quedaron
+//	write.go     Insert, Update y Delete
+//	read.go      Exists, Read y ReadFrom
+//	compact.go   Compact
+//	doctor.go    Doctor
+//	record.go    el encabezado del registro y el del .wal; toBytes
+//	ref.go       ID, Ref, Record y el .ref
+//	state.go     el .state
+//	files.go     carpetas y nombres
+//	lock_*.go    flock (unix) y su versión vacía
+//	msg.go       los errores
 //
-// Pruebas: store_test.go (helpers y una prueba por tema; TestGroupCommitBench solo con JSTORE_BENCH=1) y refs_test.go.
+// Pruebas: store_test.go (TestInsertBench solo con JSTORE_BENCH=1).
 //
-// # Archivos y directorios
+// # Archivos y carpetas
 //
-// El store recibe tres directorios, que pueden ser el mismo: el de refs (refs, states, node-<nn>, store.lock), el de
-// los segmentos (segment-<nn>-<NNNNNN>) y el del backup (backup-<nn>-<NNNNNN>).
+//	<Dir>/<model>/data/<model>-<n>.segment   los Insert y Update, solo se anexa
+//	<Dir>/<model>/data/<model>-<n>.recycle   la copia de cada eliminado
+//	<Dir>/<model>/wal/<model>-<lote>.wal     un lote que aún no tiene fsync en los archivos de datos
+//	<Dir>/<model>/refs/<model>.ref           el índice: páginas de 16 KB (16 B de encabezado + 682 entradas de 24 B)
+//	<Dir>/<model>/refs/<model>.state         dos copias de 64 B; su flock es el candado del store
 //
-//	refs                   el índice: páginas de 16 KB (encabezado de 16 B + 682 entradas de 24 B); se puede rehacer
-//	states                 el catálogo de bloques: encabezado de 32 B («JSTA», id del store) + 16 B por bloque
-//	node-<nn>              el NodeState del nodo: dos copias de 64 B por turnos
-//	segment-<nn>-<NNNNNN>  las operaciones del nodo (registros y marcas): su WAL y la fuente de verdad
-//	backup-<nn>-<NNNNNN>   los eliminados que copió Compact(true)
-//	store.lock             flock compartido de cada nodo abierto; Compact y Recover lo piden exclusivo
+// # Registro (40 B + datos, big-endian)
 //
-// # Entrada de refs (24 B, big-endian)
+//	byte  0 «JREC», 4 HdrCRC (CRC-32C de 8..39 sin el byte 38), 8 Op, 16 ID, 24 Version, 28 Length, 32 DataCRC,
+//	36 Rsv (2), 38 Status (0 activo, -1 eliminado: Delete lo sobrescribe en el .segment), 39 Kind (0 Insert,
+//	1 Update, 2 Delete)
+//
+// # .wal (40 B + los registros del lote en orden de Op)
+//
+//	byte  0 «JWAL», 4 HdrCRC (de 8..39), 8 Batch, 16 FirstOp, 24 Count (4), 28 Segment (4), 32 Offset (8)
+//
+// Segment y Offset dicen dónde empiezan en el .segment los Insert y Update del lote: rehacerlo escribe en el mismo
+// lugar, así que rehacer dos veces deja lo mismo.
+//
+// # Entrada del .ref (24 B)
 //
 // El id i está en (i / 682) × 16384 + 16 + (i % 682) × 24:
 //
-//	byte  0  Version (4)  la del store con que se escribió el registro
-//	byte  4  Segment (4)  n del archivo
-//	byte  8  Offset  (4)  inicio del registro en el archivo
-//	byte 12  Length  (4)  largo de los datos
-//	byte 16  CRC     (4)  CRC-32C de los datos
-//	byte 20  Node    (2)  nodo que escribió el registro
-//	byte 22  Status  (1)  0 activo, -1 eliminado (Remove y Restore escriben solo este byte)
-//	byte 23  File    (1)  0 hueco (el id no existe), 1 segment-<Node>-<Segment>, 2 backup-<Node>-<Segment>
+//	byte 0 Version (4), 4 Segment (4), 8 Offset (4), 12 Length (4), 16 CRC (4), 20 Rsv (2),
+//	22 Status (1), 23 File (1): 0 hueco, 1 .segment, 2 .recycle
 //
-// # Bloques y nodos
+// # .state (64 B por copia, dos copias por turnos)
 //
-// Los ids se reparten en bloques de BlockSize (102.300 = 150 páginas de refs, ningún bloque comparte página); cada
-// bloque es de un solo nodo y se registra en states con un flock y un fsync. Al 90 % del bloque el nodo pide el
-// siguiente en segundo plano. Solo el dueño de un bloque escribe sus ids (otro nodo recibe ErrNotOwner). Los nodos
-// corren en una misma máquina y comparten los directorios; cada uno toma su node-<nn> con un flock exclusivo.
+//	byte 0 «JSTT», 4 CRC (de 8..63), 8 Seq, 16 StoreID, 24 LimitID, 32 LimitOp, 40 Version (4), 44 Rsv (2),
+//	46 Fmt (2), 48 libres (16)
 //
-// # Escritura: el segmento es el WAL
+// Reserva ids y Op por bloques de 10.000 con un fsync por bloque; al abrir, NextID sigue desde LimitID (tras una
+// caída queda un hueco de a lo más un bloque) y Close guarda los números exactos.
 //
-// Cada operación se anexa al segmento activo del nodo (registro de 40 B + datos, ver format.go) con el próximo LSN
-// del nodo: con mu solo se copia a un búfer en memoria, sin syscall. El primero que espera es el líder: sin mu ni
-// syncMu escribe el búfer con un pwrite y hace un fsync que cubre a todos los que anexaron antes (group commit);
-// mientras dura, los demás siguen anexando al búfer, y al terminar despierta a todos los que cubrió. Un búfer de más
-// de 1 MB (pendMax) se escribe sin esperar al fsync. Recién después del fsync su cambio entra a la cola en memoria y se
-// confirma. La cola se ejecuta en lote sobre refs, ordenada por id
-// (un pwrite por tramo de hasta WritePage, 1 B por cambio de Status), sin fsync: al llegar a QueueMax y en cada
-// checkpoint, que además hace fsync de refs y states y guarda en el NodeState Applied (hasta dónde del segmento refs
-// es durable). Open relee el segmento desde Applied y corta su cola rota. Un registro siempre está antes que su Ref:
-// un Ref nunca apunta a algo que no existe y la recuperación solo rehace.
+// # Escritura
+//
+// Los comandos esperan en un lote y el primero es el líder: en orden de llegada asigna los Op, escribe el .wal del
+// lote sin búfer (un pwrite por encabezado y otro por datos, desde los datos del comando) y le hace un fsync; después
+// escribe los registros en el .segment (o el .recycle), los Ref en el .ref y responde. El fsync del .segment, el
+// .recycle y el .ref, y el borrado de sus .wal, se hacen cada 32 lotes y en Close. Un lote que no cabe en el .segment
+// en curso se parte: cada tramo tiene su .wal. Open rehace los .wal que quedaron en orden de lote y descarta el roto
+// (un lote que nunca se confirmó).
 //
 // # Lectura
 //
-// Get lee con un pread las entradas de los n ids, les aplica la cola y lee cada registro donde dice su Ref,
-// verificando su encabezado, su id y su CRC. Read recorre los activos en orden de id desde el id 0: offset es una
-// posición (0 = el primer registro activo) y los saltados solo se cuentan en refs, sin leer sus datos; cuesta leer las
-// entradas de los ids anteriores, no sus registros. Durante una escritura se ve la versión anterior. Lo que escribe otro
-// nodo se ve cuando su cola llega a refs.
+// Read lee el Ref y el registro y verifica id, largo y CRC; si no coinciden (Compact lo movió) relee el Ref, y
+// tras 8 intentos responde ErrCorrupt. ReadFrom fija el final en NextID, lee los Ref en tramos de 1.000, descarta
+// huecos y eliminados sin leer sus datos y trae los registros cercanos de un archivo en un solo pread; next es el from
+// de la página siguiente (0 = no hay más).
 //
-// # Compact y Recover
+// # Compact y Doctor
 //
-// Compact(backup) sella el segmento activo y copia a segmentos nuevos solo lo vigente de cada id (con un LSN nuevo);
-// trae del backup los restaurados; con backup copia los eliminados al backup, sin backup deja su entrada como hueco
-// (los ids no se reasignan y el backup no se toca). Cada copia es durable antes que su Ref y el Ref antes de borrar el
-// segmento viejo. Recover vacía refs y lo rehace leyendo todos los segmentos y backups: por id gana el LSN mayor (un
-// temporal de 16 B por id guarda el del último registro de datos y el de la última marca de Status); también rehace
-// states y los NodeState.
+// Compact(prune) sella el .segment en curso y copia lo vigente de cada sellado al final, por grupos de 1.000 registros
+// con un turno de escritura cada uno: cada copia es durable antes que su Ref y el .ref antes de borrar el archivo
+// viejo. Con prune, los Ref que apuntan a un .recycle sellado quedan como hueco y el archivo se borra. Doctor, con el
+// store cerrado, rehace el .ref desde los .segment y .recycle (por id gana el Op mayor, llevado en un temporal en disco
+// de 8 B por id), aplica los .wal, corta las colas rotas y rehace el .state.
 package jstore

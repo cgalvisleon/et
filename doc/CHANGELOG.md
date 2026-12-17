@@ -867,3 +867,16 @@ Cada `Column` declara en `Validate` (JSON `validate`) qué datos acepta, con las
 ## Prototipo de jstore v4 (2026-12-17)
 
 - `test/jstorev4` (nuevo, F-64 tarea 12): mide `Insert` con un `.wal` por comando, por lote y lote diferido; es un prototipo desechable, sin recuperación, `Update` ni `Delete`. `go run ./test/jstorev4 -secs 2`. El paquete `jstore` no cambia. Resultados en la Mesa (F-64).
+- `test/jstorev4`: modo «sin búfer» y prueba de caída (`-crash N`, `recover.go`): corta la luz en el peor caso, reabre rehaciendo los `.wal` y comprueba cada Insert confirmado.
+
+## Cambios del 2026-12-17 (jstore v4, F-64 tarea 13)
+
+`jstore` se reescribe con el diseño v4; **la API anterior se retira sin compatibilidad** (su único consumidor es `cmd/jstore`).
+
+- **API:** `Open(Options{Dir, Model, Version, SegmentSize})`, `Close`, `Insert(data) → ID`, `Update(id, data)`, `Delete(id)`, `Exists(id)`, `Read(id) → Record`, `ReadFrom(from, limit) → (rows, next)`, `Compact(prune)` y `Doctor(opts)`. Se retiran `Put`, `Set`, `Remove`, `Restore`, `Get`, `Read(offset, rows, stop)`, `Recover`, `Entry`, `Options.RefsDir/SegmentDir/BackupDir/Node`, los bloques por nodo (`states`, `node-<nn>`), `ErrNotOwner` y la cola sobre `refs`.
+- **Archivos:** `<Dir>/<model>/data/<model>-<n>.segment` y `.recycle`, `wal/<model>-<lote>.wal`, `refs/<model>.ref` y `.state` (su flock es el candado del store).
+- **Escritura:** lote con líder; un `.wal` por lote, sin búfer, con un fsync; `.segment`, `.recycle` y `.ref` con fsync cada 32 lotes y en `Close`; `Open` rehace los `.wal` que quedaron y descarta el roto. Encabezado del `.wal` de 40 B con `Segment` y `Offset` (rehacer es idempotente). `.state` con dos copias de 64 B y reserva por bloques de 10.000.
+- **Lectura:** sin candados; verifica el registro contra su `Ref` y lo relee si no coincide.
+- **Mantenimiento:** `Compact(prune)` en línea por grupos de 1.000 registros; `Doctor` rehace `.ref` y `.state` desde los archivos de datos con un temporal de 8 B por id.
+- **Pruebas** (`jstore/store_test.go`, offline, también con `-race`): comandos, reapertura, concurrencia (32 escritores y un lector), caída con y sin pérdida de lo no asegurado y un `.wal` roto, `Compact(false/true)` sin y con escritores activos, `Doctor` sin `.ref` ni `.state` y con una cola rota. Medición (`JSTORE_BENCH=1`, macOS, Apple M5, 256 B): 227 Insert/s con 1 escritor, 1.720 con 16, 5.796 con 64 y 20.706 con 256 (el prototipo sin búfer daba 21.438).
+- `cmd/jstore` reescrito con la API v4.

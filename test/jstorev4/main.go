@@ -36,6 +36,7 @@ const (
 	perCommand = "por comando"   // un .wal por Insert, todo con fsync
 	perBatch   = "por lote"      // un .wal por lote; responde cuando .segment y .ref tienen fsync
 	deferred   = "lote diferido" // responde con el .wal durable y el Ref escrito; .segment y .ref, fsync cada syncEvery lotes
+	noBuffer   = "sin búfer"     // como el lote diferido, pero sin copiar los datos: un pwrite por registro desde el slice del llamador
 )
 
 var crcTable = crc32.MakeTable(crc32.Castagnoli)
@@ -67,6 +68,12 @@ type store struct {
 	st      State
 	wals    []string // .wal que esperan el fsync diferido: a lo más syncEvery
 	batches int
+
+	crashed   atomic.Bool // la prueba de caída: el líder deja de escribir
+	settledAt int64       // fin del .segment en el último fsync (lo que sobrevive a un corte)
+	settledID uint64      // ids con Ref durable en el último fsync
+	replayed  int         // registros rehechos desde los .wal al abrir
+	discarded int         // .wal rotos descartados al abrir
 }
 
 func open(dir, mode string, block uint64) (*store, error) {
@@ -78,7 +85,7 @@ func open(dir, mode string, block uint64) (*store, error) {
 	}
 	var err error
 	create := func(name string) *os.File {
-		f, e := os.Create(filepath.Join(dir, name))
+		f, e := os.OpenFile(filepath.Join(dir, name), os.O_RDWR|os.O_CREATE, 0o644)
 		if e != nil && err == nil {
 			err = e
 		}
@@ -88,8 +95,10 @@ func open(dir, mode string, block uint64) (*store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.walDir, err = os.Open(filepath.Join(dir, "wal"))
-	return s, err
+	if s.walDir, err = os.Open(filepath.Join(dir, "wal")); err != nil {
+		return nil, err
+	}
+	return s, s.recover()
 }
 
 func (s *store) close() error {
@@ -146,7 +155,10 @@ func (s *store) lead() {
 			return
 		}
 		s.mu.Unlock()
-		err := s.write(batch)
+		err := errCrash
+		if !s.crashed.Load() {
+			err = s.write(batch)
+		}
 		for _, in := range batch {
 			in.err = err
 			close(in.done)
@@ -158,6 +170,9 @@ func (s *store) write(batch []*insert) error {
 	first, err := s.take(uint64(len(batch)))
 	if err != nil {
 		return err
+	}
+	if s.mode == noBuffer {
+		return s.writeDirect(first, batch)
 	}
 	size := 0
 	for _, in := range batch {
@@ -190,6 +205,57 @@ func (s *store) write(batch []*insert) error {
 	return s.settle()
 }
 
+// writeDirect escribe el lote sin búfer: cada registro va con su encabezado de 40 B (en la pila) y los datos del
+// llamador, en su posición del .wal y del .segment; solo los Ref del lote se juntan (24 B por comando).
+func (s *store) writeDirect(first uint64, batch []*insert) error {
+	s.st.Batch++
+	name := filepath.Join(s.dir, "wal", fmt.Sprintf("m-0-%d.wal", s.st.Batch))
+	wal, err := os.Create(name)
+	if err != nil {
+		return err
+	}
+	defer wal.Close()
+	if _, err := wal.WriteAt(walHeader(s.st.Batch, s.st.NextOp+1, len(batch), s.st.Segment, s.st.Offset), 0); err != nil {
+		return err
+	}
+	refs := make([]byte, 0, len(batch)*refSize)
+	walOff := int64(walHead)
+	for i, in := range batch {
+		in.id = first + uint64(i)
+		s.st.NextOp++
+		var h [headSize]byte
+		head := appendRecord(h[:0], in.id, s.st.NextOp, nil)
+		binary.BigEndian.PutUint32(head[16:], uint32(len(in.data)))
+		binary.BigEndian.PutUint32(head[20:], crc32.Checksum(in.data, crcTable))
+		for _, w := range []struct {
+			f   *os.File
+			off int64
+		}{{wal, walOff}, {s.seg, s.st.Offset}} {
+			if _, err := w.f.WriteAt(head, w.off); err != nil {
+				return err
+			}
+			if _, err := w.f.WriteAt(in.data, w.off+headSize); err != nil {
+				return err
+			}
+		}
+		refs = appendRef(refs, s.st.Segment, uint32(s.st.Offset), in.data)
+		walOff += int64(headSize + len(in.data))
+		s.st.Offset += int64(headSize + len(in.data))
+	}
+	if err := syncAll(wal, s.walDir); err != nil {
+		return err
+	}
+	if err := s.writeRefs(first, refs); err != nil {
+		return err
+	}
+	s.wals = append(s.wals, name)
+	s.batches++
+	if s.batches%syncEvery != 0 {
+		return nil
+	}
+	return s.settle()
+}
+
 // settle asegura .segment y .ref y borra los .wal que ya no hacen falta.
 func (s *store) settle() error {
 	if err := syncAll(s.seg, s.ref); err != nil {
@@ -201,6 +267,7 @@ func (s *store) settle() error {
 		}
 	}
 	s.wals = s.wals[:0]
+	s.settledAt, s.settledID = s.st.Offset, s.st.NextID
 	return nil
 }
 
@@ -390,8 +457,19 @@ func main() {
 	block := flag.Uint64("block", 10000, "ids que reserva el .state")
 	dir := flag.String("dir", "", "directorio de trabajo (temporal por omisión)")
 	list := flag.String("writers", "1,8,64,256", "escritores")
-	modes := flag.String("modes", strings.Join([]string{perCommand, perBatch, deferred}, ","), "modos")
+	modes := flag.String("modes", strings.Join([]string{perCommand, perBatch, deferred, noBuffer}, ","), "modos")
+	crashes := flag.Int("crash", 0, "prueba de caída: cuántas caídas simuladas (en vez de medir)")
 	flag.Parse()
+	if *crashes > 0 {
+		w, err := strconv.Atoi(strings.Split(*list, ",")[len(strings.Split(*list, ","))-1])
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := crashTest(*dir, *crashes, w, *size, *block, time.Duration(*secs*float64(time.Second))); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	fmt.Printf("%s/%s, %d CPU, registros de %d B, bloque de %d ids, State de %d B\n", runtime.GOOS, runtime.GOARCH,
 		runtime.NumCPU(), *size, *block, unsafe.Sizeof(State{}))
 	fmt.Printf("%-14s %4s %9s %9s %9s %9s %9s\n", "modo", "esc", "Insert/s", "p50 ms", "p99 ms", "por lote", "KB mem")

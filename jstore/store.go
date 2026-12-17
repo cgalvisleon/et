@@ -2,444 +2,254 @@ package jstore
 
 import (
 	"errors"
-	"fmt"
-	"math"
 	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 )
 
-// MaxNode es el mayor número de nodo: los nombres de archivo lo escriben con 2 dígitos.
-const MaxNode = 99
+const (
+	// defaultSegmentSize es el tamaño a partir del cual se abre un .segment nuevo (el Offset del Ref es de 32 bits).
+	defaultSegmentSize = 1 << 30
+	// idBlock es cuántos ids y Op reserva cada escritura del .state.
+	idBlock = 10_000
+	// syncEvery es cada cuántos lotes se hace el fsync del .segment, el .recycle y el .ref y se borran sus .wal.
+	syncEvery = 32
+	// readRetries es cuántas veces se relee un Ref que no coincide con su registro antes de ErrCorrupt.
+	readRetries = 8
+)
 
-// Options configura un store. Solo RefsDir es obligatorio.
+// Options configura Open.
 type Options struct {
-	RefsDir         string // refs, states, node-<nn> y store.lock
-	SegmentDir      string // segment-<nn>-<NNNNNN>; vacío = RefsDir
-	BackupDir       string // backup-<nn>-<NNNNNN>; vacío = RefsDir
-	Node            uint16 // el nodo de escritura de este proceso (0..MaxNode)
-	Version         uint32 // la Version del store: va en cada registro y en su Ref
-	SegmentSize     int64  // tope de un segmento o backup (128 MB; hasta 4 GiB − 1)
-	ReadPage        int    // cuánto lee de refs de una vez Read (256 KB)
-	WritePage       int    // cuánto escribe la cola por tramo (256 KB)
-	QueueMax        int    // ids en la cola antes de ejecutarla (65.536)
-	CheckpointBytes int64  // bytes de segmento entre checkpoints (64 MB)
+	Dir         string // carpeta raíz: el store vive en <Dir>/<Model>
+	Model       string // nombre del modelo: un store por modelo
+	Version     uint32 // versión del store; se guarda en cada registro (0 = la del .state)
+	SegmentSize int64  // tamaño de un .segment (0 = 1 GiB, máximo 4 GiB)
 }
 
-// withDefaults completa las opciones y las valida.
-func (o Options) withDefaults() (Options, error) {
-	if o.RefsDir == "" {
-		return o, fmt.Errorf("%w: falta RefsDir", ErrOptions)
-	}
-	if o.SegmentDir == "" {
-		o.SegmentDir = o.RefsDir
-	}
-	if o.BackupDir == "" {
-		o.BackupDir = o.RefsDir
-	}
-	if o.Node > MaxNode {
-		return o, fmt.Errorf("%w: Node > %d", ErrOptions, MaxNode)
-	}
-	if o.SegmentSize == 0 {
-		o.SegmentSize = 128 << 20
-	}
-	if o.SegmentSize < 4<<10 || o.SegmentSize > math.MaxUint32 {
-		return o, fmt.Errorf("%w: SegmentSize entre 4 KB y 4 GiB", ErrOptions)
-	}
-	if o.ReadPage <= 0 {
-		o.ReadPage = 256 << 10
-	}
-	if o.WritePage <= 0 {
-		o.WritePage = 256 << 10
-	}
-	if o.QueueMax <= 0 {
-		o.QueueMax = 1 << 16
-	}
-	if o.CheckpointBytes <= 0 {
-		o.CheckpointBytes = 64 << 20
-	}
-	return o, nil
+// State es lo único que el store mantiene en memoria: tamaño fijo, no crece con los ids ni con los registros.
+type State struct {
+	NextID     atomic.Uint64 // qué ID va: Insert lo toma con Add(1); nunca se reusa
+	LimitID    uint64        // tope de ids reservado en el .state
+	NextOp     uint64        // el número de la operación siguiente
+	LimitOp    uint64        // tope de Op reservado en el .state
+	Batch      uint64        // el último lote
+	Segment    uint32        // el .segment en curso
+	SegmentEnd int64         // dónde termina
+	Recycle    uint32        // el .recycle en curso
+	RecycleEnd int64         // dónde termina
 }
 
-// Record es un registro leído: su id, la Version con que se escribió, su Status y sus datos.
-type Record struct {
-	ID      ID
-	Version uint32
-	Status  int8
-	Data    []byte
-}
-
-// failure guarda el error que dejó al store sin escrituras.
-type failure struct{ err error }
-
-// Store es un nodo de escritura sobre los directorios de un store.
-//
-// Candados, en este orden: mu (escrituras: NodeState, segmento activo, bloques) → viewMu (lecturas contra la cola y
-// refs; flush, Compact y Recover lo toman exclusivo) → syncMu (turno del líder del fsync de grupo; no se tiene durante
-// el pwrite ni el fsync) → qmu (la cola) y posMu
-// (segmento activo y búfer de lo anexado que falta escribir).
+// Store es un store abierto: un modelo, un proceso.
 type Store struct {
-	opts      Options
-	refs      *Refs
-	states    *states
-	nodeFile  *os.File
-	storeLock *os.File
-	cache     fileCache
-	nextState atomic.Uint32
-	failed    atomic.Pointer[failure]
-	shut      atomic.Bool // closed, para las lecturas sin tomar mu
-	bg        sync.WaitGroup
+	paths   paths
+	version uint32
+	segSize int64
+	state   *stateFile
+	refs    refFile
+	walDir  *os.File
 
-	mu        sync.Mutex
-	ns        nodeState
-	own       map[uint32]uint8 // bloques de este nodo: abierto o lleno
-	reserving bool
-	closed    bool
-	ckptAt    int64 // written en el último checkpoint
+	st      State
+	writeMu sync.Mutex // el líder del lote, Compact y Close: uno a la vez escribe
+	files   sync.Map   // archivo → *os.File abierto para leer y escribir
 
-	viewMu sync.RWMutex
+	mu      sync.Mutex // protege pending y leading
+	pending []*command
+	leading bool
 
-	posMu   sync.Mutex
-	seg     *os.File
-	segEnd  int64
-	written int64  // bytes anexados desde Open, en todos los segmentos
-	pend    []byte // lo anexado al segmento activo que todavía no se escribió en el archivo
-	pendOff int64  // dónde empieza pend en el segmento activo
-
-	syncMu   sync.Mutex
-	syncing  bool       // un líder está escribiendo el búfer o haciendo fsync
-	synced   int64      // written hasta donde el segmento es durable
-	syncDone *sync.Cond // avisa que el líder terminó
-
-	qmu      sync.Mutex
-	queue    map[ID]change
-	inflight int
-	idle     *sync.Cond
+	wals     []uint64 // lotes cuyos .wal esperan el fsync diferido: a lo más syncEvery
+	dirty    []string // .segment y .recycle escritos desde el último fsync
+	failed   error    // primer error de escritura: el store ya no escribe
+	closed   atomic.Bool
+	replayed int // registros rehechos desde los .wal al abrir
 }
 
-// refreshStates relee cuántos bloques hay registrados (otros nodos registran los suyos).
-func (s *Store) refreshStates() error {
-	n, err := s.states.count()
-	if err != nil {
-		return err
-	}
-	s.nextState.Store(n)
-	return nil
-}
-
-// usable dice si el store acepta operaciones.
-func (s *Store) usable() error {
-	if s.closed {
-		return ErrClosed
-	}
-	if f := s.failed.Load(); f != nil {
-		return fmt.Errorf("%w: %v", ErrFailed, f.err)
-	}
-	return nil
-}
-
-// fail deja al store sin escrituras: un pwrite o un fsync que falla no se reintenta.
-func (s *Store) fail(err error) {
-	s.failed.CompareAndSwap(nil, &failure{err: err})
-}
-
-// errNoop: la operación no tiene nada que escribir (Restore de un activo).
-var errNoop = errors.New("jstore: nada que hacer")
-
-// exclusive toma el store para Compact o Recover: ningún otro nodo abierto; devuelve cómo soltarlo.
-func (s *Store) exclusive() (func(), error) {
-	if err := lockTry(s.storeLock, true); err != nil {
-		lockWait(s.storeLock, false)
-		if errors.Is(err, errWouldBlock) {
-			return nil, ErrBusy
-		}
-		return nil, err
-	}
-	return func() { lockWait(s.storeLock, false) }, nil
-}
-
-// open abre el store como el nodo opts.Node: toma los candados, relee el segmento desde Applied y hace un checkpoint.
+// open toma el candado del .state, lee el estado, rehace los .wal que quedaron y deja el store listo.
 func open(opts Options) (*Store, error) {
-	opts, err := opts.withDefaults()
-	if err != nil {
-		return nil, err
+	if opts.Dir == "" || opts.Model == "" || opts.SegmentSize < 0 || opts.SegmentSize > 1<<32 {
+		return nil, ErrOptions
 	}
-	for _, dir := range []string{opts.RefsDir, opts.SegmentDir, opts.BackupDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+	s := &Store{paths: paths{opts.Dir, opts.Model}, segSize: opts.SegmentSize}
+	if s.segSize == 0 {
+		s.segSize = defaultSegmentSize
+	}
+	for _, d := range []string{dataDir, walDir, refsDir} {
+		if err := os.MkdirAll(s.paths.dir(d), 0o755); err != nil {
 			return nil, err
 		}
 	}
-	s := &Store{opts: opts, own: map[uint32]uint8{}, queue: map[ID]change{}}
-	s.cache.files = map[fileKey]*os.File{}
-	s.idle = sync.NewCond(&s.qmu)
-	s.syncDone = sync.NewCond(&s.syncMu)
-	if err := s.openFiles(); err != nil {
-		s.release()
+	f, err := openFile(s.paths.state())
+	if err != nil {
 		return nil, err
 	}
-	if err := s.load(); err != nil {
+	if err := lockTry(f, true); err != nil {
+		f.Close()
+		if errors.Is(err, errWouldBlock) {
+			return nil, ErrLocked
+		}
+		return nil, err
+	}
+	s.state = &stateFile{f: f}
+	if err := s.load(opts.Version); err != nil {
 		s.release()
 		return nil, err
 	}
 	return s, nil
 }
 
-// openFiles abre store.lock (compartido), states, node-<nn> (exclusivo) y refs.
-func (s *Store) openFiles() error {
-	lock, err := os.OpenFile(filepath.Join(s.opts.RefsDir, "store.lock"), os.O_RDWR|os.O_CREATE, 0o644)
+// load lee el .state y los archivos en curso, rehace los .wal y reserva el bloque siguiente.
+func (s *Store) load(version uint32) error {
+	d, ok, empty, err := s.state.read()
 	if err != nil {
 		return err
 	}
-	s.storeLock = lock
-	if err := lockTry(lock, false); err != nil {
-		if errors.Is(err, errWouldBlock) {
-			return ErrBusy
-		}
+	segs, err := s.paths.numbers(dataDir, extSegment)
+	if err != nil {
 		return err
 	}
-	if s.states, err = openStates(s.opts.RefsDir); err != nil {
+	if empty && len(segs) > 0 {
+		return ErrCorrupt
+	}
+	if !empty && !ok {
+		return ErrCorrupt
+	}
+	if empty {
+		d = diskState{StoreID: newStoreID(), Version: version}
+	}
+	if version != 0 {
+		d.Version = version
+	}
+	s.version = d.Version
+	s.st.NextID.Store(d.LimitID)
+	s.st.LimitID, s.st.NextOp, s.st.LimitOp = d.LimitID, d.LimitOp, d.LimitOp
+	f, err := openFile(s.paths.ref())
+	if err != nil {
 		return err
 	}
-	if s.nodeFile, err = os.OpenFile(filepath.Join(s.opts.RefsDir, nodeName(s.opts.Node)), os.O_RDWR|os.O_CREATE, 0o644); err != nil {
+	s.refs = refFile{f}
+	if s.walDir, err = os.Open(s.paths.dir(walDir)); err != nil {
 		return err
 	}
-	if err := lockTry(s.nodeFile, true); err != nil {
-		if errors.Is(err, errWouldBlock) {
-			return fmt.Errorf("%w: %s", ErrLocked, nodeName(s.opts.Node))
-		}
+	if err := s.current(segs); err != nil {
 		return err
 	}
-	s.refs, err = OpenRefs(filepath.Join(s.opts.RefsDir, "refs"))
+	if err := s.recover(); err != nil {
+		return err
+	}
+	return s.reserve(s.st.NextID.Load(), s.st.NextOp)
+}
+
+// current fija el .segment y el .recycle en curso: el de número mayor, y dónde terminan.
+func (s *Store) current(segs []uint64) error {
+	s.st.Segment = 1
+	if len(segs) > 0 {
+		s.st.Segment = uint32(segs[len(segs)-1])
+	}
+	recs, err := s.paths.numbers(dataDir, extRecycle)
+	if err != nil {
+		return err
+	}
+	s.st.Recycle = 1
+	if len(recs) > 0 {
+		s.st.Recycle = uint32(recs[len(recs)-1])
+	}
+	if s.st.SegmentEnd, err = s.end(s.paths.segment(s.st.Segment)); err != nil {
+		return err
+	}
+	s.st.RecycleEnd, err = s.end(s.paths.recycle(s.st.Recycle))
 	return err
 }
 
-// load lee el NodeState y los bloques del nodo, relee el segmento desde Applied y cierra con un checkpoint.
-func (s *Store) load() error {
-	ns, found, err := loadNodeState(s.nodeFile)
+// end abre (o crea) un archivo de datos y da su tamaño.
+func (s *Store) end(path string) (int64, error) {
+	f, err := s.file(path, true)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if !found {
-		ns = newNodeState(s.opts)
-	}
-	ns.ReadPage, ns.WritePage = uint32(s.opts.ReadPage), uint32(s.opts.WritePage)
-	s.ns = ns
-	counts := map[uint32]uint32{}
-	err = s.states.each(func(k uint32, b block) {
-		if b.Node == s.opts.Node {
-			s.own[k] = b.Status
-			counts[k] = b.Count
-		}
-	})
-	if err != nil {
-		return err
-	}
-	if err := s.refreshStates(); err != nil {
-		return err
-	}
-	seen, err := s.replay()
-	if err != nil {
-		return err
-	}
-	if err := s.settleBlocks(seen, counts); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.checkpointLocked()
+	return sizeOf(f)
 }
 
-// replay relee los segmentos del nodo desde Applied: cada registro vuelve a la cola, y suben NextLSN, NextID y el
-// bloque actual. Corta la cola rota del último segmento; un segmento anterior roto es ErrCorrupt.
-func (s *Store) replay() (map[uint32]bool, error) {
-	seen := map[uint32]bool{}
-	all, err := listFiles(s.opts.SegmentDir, false)
+// file da el archivo abierto de path, abriéndolo la primera vez; create lo crea si no existe (las lecturas no:
+// un archivo que Compact borró no debe reaparecer vacío).
+func (s *Store) file(path string, create bool) (*os.File, error) {
+	if f, ok := s.files.Load(path); ok {
+		return f.(*os.File), nil
+	}
+	flag := os.O_RDWR
+	if create {
+		flag |= os.O_CREATE
+	}
+	f, err := os.OpenFile(path, flag, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	keys := filesOf(all, s.opts.Node)
-	if len(keys) == 0 {
-		return seen, s.newSegment(0)
+	if prev, loaded := s.files.LoadOrStore(path, f); loaded {
+		f.Close()
+		return prev.(*os.File), nil
 	}
-	last := keys[len(keys)-1]
-	end := int64(fileHeader)
-	for _, k := range keys {
-		if k.num < s.ns.AppliedSeg {
-			continue
-		}
-		f, err := s.file(k)
-		if err != nil {
-			return nil, err
-		}
-		from := int64(fileHeader)
-		if k.num == s.ns.AppliedSeg {
-			from = max(from, int64(s.ns.AppliedOff))
-		}
-		end, err = scanFile(f, from, func(off int64, rec record, _ []byte) error {
-			s.replayRecord(k, off, rec, seen)
-			if s.queued() >= s.opts.QueueMax {
-				return s.flush()
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		info, err := f.Stat()
-		if err != nil {
-			return nil, err
-		}
-		if end < info.Size() {
-			if k != last {
-				return nil, fmt.Errorf("%w: %s roto en %d", ErrCorrupt, k.name(), end)
-			}
-			if err := f.Truncate(end); err != nil {
-				return nil, err
-			}
-			if err := f.Sync(); err != nil {
-				return nil, err
-			}
-		}
-	}
-	f, err := s.file(last)
-	if err != nil {
-		return nil, err
-	}
-	if last.num < s.ns.AppliedSeg {
-		return nil, fmt.Errorf("%w: falta el segmento %d", ErrCorrupt, s.ns.AppliedSeg)
-	}
-	s.ns.Segment = last.num
-	s.seg, s.segEnd = f, end
-	return seen, nil
+	return f, nil
 }
 
-// replayRecord devuelve un registro a la cola y ajusta los contadores del nodo.
-func (s *Store) replayRecord(k fileKey, off int64, rec record, seen map[uint32]bool) {
-	if rec.LSN >= s.ns.NextLSN {
-		s.ns.NextLSN = rec.LSN + 1
-	}
-	s.enqueue(rec.ID, changeOf(rec, k, off))
-	if rec.Kind != KindData {
-		return
-	}
-	b := blockOf(rec.ID)
-	if _, mine := s.own[b]; !mine {
-		return
-	}
-	seen[b] = true
-	if b == s.ns.Spare || s.ns.State == noBlock || (b > s.ns.State && s.own[b] == stateOpen) {
-		s.markFull(s.ns.State)
-		s.ns.State, s.ns.NextID = b, blockStart(b)
-		if b == s.ns.Spare {
-			s.ns.Spare = noBlock
-		}
-		s.own[b] = stateOpen
-	}
-	if b == s.ns.State && rec.ID >= s.ns.NextID {
-		s.ns.NextID = rec.ID + 1
+// forget cierra y olvida el archivo de path (Compact, antes de borrarlo).
+func (s *Store) forget(path string) {
+	if f, ok := s.files.LoadAndDelete(path); ok {
+		f.(*os.File).Close()
 	}
 }
 
-// settleBlocks deja coherentes los bloques del nodo: uno abierto en states que no es el actual ni la reserva es un
-// bloque lleno (si tuvo ids) o una reserva perdida (si no).
-func (s *Store) settleBlocks(seen map[uint32]bool, counts map[uint32]uint32) error {
-	for k, st := range s.own {
-		if k == s.ns.State || k == s.ns.Spare || st == stateFull {
-			continue
-		}
-		if seen[k] || counts[k] > 0 || k < s.ns.State {
-			s.markFull(k)
-			continue
-		}
-		delete(s.own, k)
+// reserve guarda en el .state un tope nuevo si id u op lo alcanzan: un fsync por bloque.
+func (s *Store) reserve(id, op uint64) error {
+	if id < s.st.LimitID && op < s.st.LimitOp {
+		return nil
 	}
+	limitID, limitOp := max(s.st.LimitID, id+idBlock), max(s.st.LimitOp, op+idBlock)
+	if err := s.writeState(limitID, limitOp); err != nil {
+		return err
+	}
+	s.st.LimitID, s.st.LimitOp = limitID, limitOp
 	return nil
 }
 
-// markFull marca lleno el bloque k en memoria y en states (sin fsync: lo cubre el checkpoint).
-func (s *Store) markFull(k uint32) {
-	if k == noBlock {
-		return
+// writeState guarda los topes en el .state con la versión del store.
+func (s *Store) writeState(limitID, limitOp uint64) error {
+	d := s.state.last
+	if d.StoreID == 0 {
+		d.StoreID = newStoreID()
 	}
-	s.own[k] = stateFull
-	if err := s.states.write(k, block{Status: stateFull, Node: s.opts.Node, Count: uint32(blockSize)}); err != nil {
-		s.fail(err)
-	}
+	d.LimitID, d.LimitOp, d.Version = limitID, limitOp, s.version
+	return s.state.write(d)
 }
 
-// checkpointLocked ejecuta la cola, hace fsync de refs y de states y guarda el NodeState con Applied = el final del
-// segmento activo: Open relee desde ahí.
-func (s *Store) checkpointLocked() error {
-	s.waitIdle()
-	if err := s.flush(); err != nil {
-		return err
-	}
-	return s.saveLocked()
-}
-
-// saveLocked hace fsync de refs, states y el segmento y guarda el NodeState; la cola tiene que estar vacía.
-func (s *Store) saveLocked() error {
-	if s.ns.State != noBlock {
-		used := uint32(s.ns.NextID - blockStart(s.ns.State))
-		if err := s.states.write(s.ns.State, block{Status: stateOpen, Node: s.opts.Node, Count: used}); err != nil {
-			s.fail(err)
-			return err
-		}
-	}
-	for _, f := range []*os.File{s.refs.f, s.states.f} {
-		if err := f.Sync(); err != nil {
-			s.fail(err)
-			return err
-		}
-	}
-	if err := s.syncSegment(); err != nil {
-		return err
-	}
-	s.ns.AppliedSeg, s.ns.AppliedOff = s.ns.Segment, uint32(s.segEnd)
-	if err := saveNodeState(s.nodeFile, &s.ns); err != nil {
-		s.fail(err)
-		return err
-	}
-	s.ckptAt = s.written
-	return nil
-}
-
-// close hace el último checkpoint, cierra los archivos y suelta los candados.
+// close asegura lo pendiente, guarda NextID y NextOp exactos y suelta el candado.
 func (s *Store) close() error {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
+	if s.closed.Swap(true) {
 		return ErrClosed
 	}
-	s.closed = true
-	s.shut.Store(true)
-	s.mu.Unlock()
-	s.bg.Wait()
-
-	s.mu.Lock()
-	var err error
-	if s.failed.Load() == nil {
-		err = s.checkpointLocked()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	err := s.failed
+	if err == nil {
+		err = s.settle()
 	}
-	s.mu.Unlock()
+	if err == nil {
+		err = s.writeState(s.st.NextID.Load(), s.st.NextOp)
+	}
 	s.release()
 	return err
 }
 
-// release cierra todo lo abierto, sin checkpoint.
+// release cierra los archivos y suelta el candado.
 func (s *Store) release() {
-	s.closeFiles()
-	if s.refs != nil {
-		s.refs.Close()
+	s.files.Range(func(k, f any) bool {
+		f.(*os.File).Close()
+		s.files.Delete(k)
+		return true
+	})
+	if s.refs.f != nil {
+		s.refs.f.Close()
 	}
-	if s.states != nil {
-		s.states.f.Close()
+	if s.walDir != nil {
+		s.walDir.Close()
 	}
-	if s.nodeFile != nil {
-		s.nodeFile.Close()
-	}
-	if s.storeLock != nil {
-		s.storeLock.Close()
-	}
+	unlockFile(s.state.f)
+	s.state.f.Close()
 }

@@ -55,7 +55,7 @@ Infrastructure packages (`cache`, `event`, `jsql`) read their configuration from
 - Text search: a model declares `searches` (`{"name": "fts", "fields": ["name", "tags"], "lang": "simple"}`, or `model.DefineSearch`) and a where asks `{"fts": {"search": "pump water -diesel"}}` (words, `"phrase"`, `-excluded`, `or`); `"orders": [{"fts": false}]` sorts by relevance. Postgres uses a GIN `tsvector` index and `ts_rank`, MySQL a `FULLTEXT` index and `MATCH`; the other engines search with `LIKE`. The index is also created on a table that already exists. `"indexes": [{"name": "name", "method": "trgm"}]` adds a `pg_trgm` index for `like '%x%'` in Postgres. Details in `jsql/spec.md` §6.1.
 - `full_text`, the search of a model: `"full_text": ["code", "name", "description", "tags"]`, `"full_text_lang": "es"`, `"full_text_langs": ["en"]` (or `model.DefineFullText(fields...)`, `DefineFullTextLang(lang, langs...)`), and a JSQL query (the query described in JSON) asks `"search": "pump water"` or `"search": {"text": "pumps", "lang": "en"}` (`Query.Search(text, lang...)`, `.search(text, lang)` in scripts): joined with `AND` to the whole where and, without `orders`, sorted by relevance. Without `full_text` the query fails with `MSG_FULLTEXT_UNDEFINED`. The lang is an ISO code (`es` → `spanish`, `en` → `english`…; an unknown one is `simple`), also in the operator: `{"fts": {"search": {"text": "…", "lang": "en"}}}`.
 - **Behavior change:** the default lang of a search is `spanish` (it was `simple`; `DB_SEARCH_LANG` changes it). Postgres builds one GIN index per declared lang, creates and drops them with `CREATE/DROP INDEX CONCURRENTLY` outside a transaction (without blocking writes), rebuilds an invalid one and drops the search indexes jsql made that no search uses any more; MySQL uses `ALGORITHM=INPLACE, LOCK=SHARED` (writes wait while a `FULLTEXT` is built). `DB_SEARCH_INDEXES=off` turns that off at start and `db.ApplySearchIndexes(model)` applies them by hand.
-- **Removed:** the `store` engine (F-23), `cmd/store` and `cmd/storecheck`. The store by dense id is `jstore` (`Put`, `Set`, `Remove`, `Restore`, `Get`, `Read`, `Compact`, `Recover`). Code that imports `github.com/cgalvisleon/et/store` (in josefina: `internal/etstore`) needs v1.0.53 or earlier (josefina pins v1.0.51) or a port to `jstore`.
+- **Removed:** the `store` engine (F-23), `cmd/store` and `cmd/storecheck`. The store by dense id is `jstore` (v4: `Insert`, `Update`, `Delete`, `Exists`, `Read`, `ReadFrom`, `Compact`, `Doctor`). Code that imports `github.com/cgalvisleon/et/store` (in josefina: `internal/etstore`) needs v1.0.53 or earlier (josefina pins v1.0.51) or a port to `jstore`.
 - `jsql` security (F-67): `db.QueryUntrusted(json, jsql.QueryOptions{...})` runs JSQL that comes from a client or an agent under limits (see "Untrusted JSQL" below); `db.Query` is unchanged. Fixes that keep the SQL of valid input: MySQL escapes the backslash in `db.Sql` arguments and in `drop`/`create`/`alter` of users and databases; INT/FLOAT values that are not numbers are quoted instead of written raw; an aggregate value only takes a field; DDL names must be letters, digits and `_` and defaults are quoted by type; `ReadOnlyQuery` refuses `query_to_xml`, `set_config`, `pg_advisory_*`, `dblink*`, `lo_*`… and takes `ReadOnly.Role`; postgres and josefina connect with `standard_conforming_strings=on`; `DB.ToJson()` and the scripts' `getParams()` show the password as `***`.
 
 ## Packages
@@ -99,7 +99,7 @@ Each table lists the main public API of every package. `go doc github.com/cgalvi
 | `queue`      | `New[T](size, maxEvents, period, handler)`, `Push`, `Len`, `Close`                                                                                                                                                                                                                                                             | `q.Push(item)`                                                             |
 | `crontab`    | `New(tag, store, opts...)` (instance; `WithHandler`) or `Load` (global), `CronJob`, `ScheduleJob`, `StopJob`, `StartJob`, `RemoveJob`, `GetJob`, `Http*`; states `pending`→`scheduled`⇄`running`→`finished`/`failed`, `paused`, `missed`, `canceled`; `LastRun`, `WithRetries`, `WithTimeout`; replicas with the same tag elect a leader and fail over | `crontab.CronJob(tag, owner, "0 * * * *", 0, nil, fn)`                     |
 | `resilience` | `New()`, `LoadInstance(Params)`, `Instance.Run`, `IsDone`, `IsFailed`, `Stop`                                                                                                                                                                                                                                                  | `inst, _ := r.LoadInstance(resilience.Params{Fn: send, TotalAttempts: 3})` |
-| `jstore`     | `Open(Options)` → `Store` (`Put`, `Set`, `Remove`, `Restore`, `Get(id, n, status)`, `Read(offset, rows, stop)` with `offset` = position among active records, `Compact(backup)`, `Recover`, `Close`); binary data by dense id with the index on disk (paged `refs`), append-only segments that are also the WAL, concurrent writes sharing each fsync (group commit), `Put`/`Set` take `any` (F-64) | `id, _ := s.Put(et.Json{...})` |
+| `jstore`     | `Open(Options{Dir, Model, Version})` → `Store` (`Insert`, `Update`, `Delete`, `Exists`, `Read(id)`, `ReadFrom(from, limit)`, `Compact(prune)`, `Close`) and `Doctor(opts)`; binary data by dense id, one store per model, index on disk (paged `.ref`), one `.wal` per batch with one fsync, only a fixed-size state in memory, `Insert`/`Update` take `any` (F-64 v4) | `id, _ := s.Insert(et.Json{...})` |
 
 ### Security
 
@@ -426,41 +426,38 @@ defer q.Close()
 
 ### Binary store by dense id (`jstore`)
 
-`jstore` stores data by a dense `uint64` id without keeping anything that grows with the ids in memory (F-64). The index, `refs`, is a file of 16 KB pages where the position of an id is a computation, so a read is one `pread` of `refs` and one of the record. Segments `segment-<nn>-<NNNNNN>` are append-only and are also the WAL: every operation is written and fsynced there before its `Ref`.
+`jstore` stores data by a dense `uint64` id, one store per model, without keeping anything that grows with the ids in memory: the only thing in memory is a fixed-size state struct (F-64, v4). The index, `<model>.ref`, is a file of 16 KB pages where the position of an id is a computation, so a read is one `pread` of the index and one of the record. Files live in `<Dir>/<model>/`: `data/` (`.segment` for inserts and updates, `.recycle` for deleted records), `wal/` (one `.wal` per batch until its data is fsynced) and `refs/` (`.ref` and `.state`).
 
-**Writes.** `Put(data)` assigns the next id and returns it; `Set(id, data)` writes a new version; `Remove(id)` marks the id deleted; `Restore(id)` makes it active again. `Put`, `Set` and `Remove` are blind (they read nothing before writing). `data` is `any`: `[]byte` and `json.RawMessage` are stored as is, a `string` as text, `nil` as empty, anything else (`et.Json`, a struct) as JSON.
+**Writes.** `Insert(data)` gets its id from the store (an atomic counter; ids are never reused) and returns it; `Update(id, data)` writes a new version and is blind (it does not check that the id exists); `Delete(id)` copies the record to the `.recycle` and marks it deleted. `data` is `any`: `[]byte` and `json.RawMessage` are stored as is, a `string` as text, `nil` as empty, anything else (`et.Json`, a struct) as JSON.
 
-**Concurrent writes.** Many goroutines can write to one `Store`: an append only copies the record to a buffer in memory, and the first writer that waits writes the buffer and runs one fsync for everyone who appended before it (group commit). With 256 writers on macOS that is about 28,000 `Put`/s; with one writer, one fsync per `Put`.
+**Concurrent writes.** Commands wait in a batch and the first one leads: it writes the batch's `.wal` (one `pwrite` per header and per data slice, no buffer copy), runs one fsync for the whole batch, then writes the records and their `Ref`s and answers. The data files and the index are fsynced every 32 batches and on `Close`; `Open` replays the `.wal` files left by a crash. With 256 writers on macOS that is about 20,000 `Insert`/s; with one writer, about 230.
 
-**Reads.** `Get(id, n, status)` returns the records with that status (`jstore.Active` or `jstore.Deleted`) among the `n` ids from `id`. `Read(offset, rows, stop)` walks the active records in id order: `offset` is a position (0 = the first record), `rows` how many (0 = no cap) and `stop` an id where it ends (0 = up to the last block).
+**Reads.** `Exists(id)` says whether the id has an active record. `Read(id)` returns its `Record` (`ErrNotFound` for a hole or a deleted id). `ReadFrom(from, limit)` returns a page of active records in id order and `next`, the `from` of the next page (0 when there are no more). Reads take no locks: each record is checked against its `Ref` and the `Ref` is read again on a mismatch.
 
-**Maintenance.** `Compact(backup)` keeps only the last version of each id; with `backup = true` deleted records go to `backup-<nn>-<NNNNNN>`, with `false` they are discarded. `Recover()` rebuilds `refs` from the segments and backups. Both are exclusive: they return `ErrBusy` while another node has the store open.
+**Maintenance.** `Compact(prune)` keeps only the last version of each id while the store is in use; with `prune = true` deleted records are also dropped from the `.recycle` and their ids become holes. `Doctor(opts)` rebuilds `.ref` and `.state` from the data files with the store closed (`Open` returns `ErrCorrupt` when they are unusable).
 
 ```go
-s, err := jstore.Open(jstore.Options{RefsDir: "./data", Version: 1})
+opts := jstore.Options{Dir: "./data", Model: "people", Version: 1}
+s, err := jstore.Open(opts)
 if err != nil {
 	log.Fatal(err)
 }
 defer s.Close()
 
-id, _ := s.Put(et.Json{"name": "Ana", "age": 31})
-_ = s.Set(id, et.Json{"name": "Ana Pérez", "age": 32})
+id, _ := s.Insert(et.Json{"name": "Ana", "age": 31})
+_ = s.Update(id, et.Json{"name": "Ana Pérez", "age": 32})
 
-recs, _ := s.Get(id, 1, jstore.Active)
-person, _ := et.ToJson(string(recs[0].Data))
+r, _ := s.Read(id)
+person, _ := et.ToJson(string(r.Data))
 fmt.Println(person.Str("name")) // Ana Pérez
 
-_ = s.Remove(id)
-_ = s.Restore(id)
-
-page, _ := s.Read(0, 20, 0) // the first 20 active records
-_ = page
-_ = s.Compact(true)
+rows, next, _ := s.ReadFrom(0, 20) // the first 20 active records; next = 0 when there are no more
+_, _ = rows, next
+_ = s.Delete(id)
+_ = s.Compact(false)
 ```
 
 `go run ./cmd/jstore` runs the whole API in a temporary directory (`-dir ./data` keeps it). The file formats and rules are in `jstore/doc.go`.
-
-The PostgreSQL-style engine `store` (F-23) was removed from the repository; v1.0.53 is the last tag that has it.
 
 ### Workflows with `jwf`
 
@@ -547,7 +544,7 @@ go run ./cmd/create      # scaffolding: project, microservice, model, rpc
 go run ./cmd/apigateway  # API gateway (ettp)
 go run ./cmd/server      # TCP node (port 1377); ./cmd/client connects to it
 go run ./cmd/ia          # RAG HTTP API (PORT, default 3300)
-go run ./cmd/jstore      # jstore example with et.Json: Put, Set, Remove, Restore, Get, Read, Compact, Recover
+go run ./cmd/jstore      # jstore example with et.Json: Insert, Update, Delete, Exists, Read, ReadFrom, Compact, Doctor
 ```
 
 Also `cmd/et`, `cmd/daemon`, `cmd/jsql`, `cmd/install`, `cmd/watcher`, `cmd/resilience`, `cmd/wsp` and `cmd/jwf`.
@@ -559,7 +556,7 @@ gofmt -w .
 go build ./... && go vet ./...
 go test -race ./et/ ./jsql/ ./jwf/   # core, jsql helpers and scripts (no services)
 cd jsql/drivers/test && go test -v   # jsql against every available driver
-go test -p 1 -race ./jstore         # the jstore store, offline (JSTORE_BENCH=1 also measures Put/s)
+go test -p 1 -race ./jstore         # the jstore store, offline (JSTORE_BENCH=1 also measures Insert/s)
 ./version.sh --minor                 # bump the git tag, update the READMEs and push
 ```
 

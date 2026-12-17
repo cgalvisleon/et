@@ -1,6 +1,6 @@
-// Ejemplo de jstore con et.Json: Open, Put, Set, Remove, Restore, Get, Read, Compact, Recover y Close.
+// Ejemplo de jstore (v4) con et.Json: Open, Insert, Update, Delete, Exists, Read, ReadFrom, Compact, Doctor y Close.
 //
-// Put y Set reciben el et.Json y lo guardan como JSON; Get y Read devuelven esos bytes, que et.ToJson lee.
+// Insert y Update reciben el et.Json y lo guardan como JSON; Read y ReadFrom devuelven esos bytes, que et.ToJson lee.
 //
 //	go run ./cmd/jstore              # en un directorio temporal que se borra al final
 //	go run ./cmd/jstore -dir ./data  # en ./data, que queda para mirarlo
@@ -27,12 +27,12 @@ func main() {
 		*dir = tmp
 	}
 	fmt.Println("directorio:", *dir)
+	opts := jstore.Options{Dir: *dir, Model: "people", Version: 1}
 
-	// Refs, segmentos y backup en el mismo directorio; este proceso es el nodo de escritura 0.
-	s, err := jstore.Open(jstore.Options{RefsDir: *dir, Node: 0, Version: 1})
+	s, err := jstore.Open(opts)
 	check(err)
 
-	// Put es ciego: guarda el et.Json como JSON y responde el id asignado.
+	// Insert guarda el et.Json como JSON y responde el id que le dio el store.
 	people := []et.Json{
 		{"name": "Ana", "age": 31, "city": "Bogotá"},
 		{"name": "Beto", "age": 45, "city": "Cali"},
@@ -42,59 +42,55 @@ func main() {
 	}
 	ids := []jstore.ID{}
 	for _, person := range people {
-		id, err := s.Put(person)
+		id, err := s.Insert(person)
 		check(err)
 		ids = append(ids, id)
 	}
-	fmt.Println("guardados con Put:", ids)
+	fmt.Println("guardados con Insert:", ids)
 
-	// Set crea una versión nueva en el segmento; Remove marca el id como eliminado.
+	// Update escribe una versión nueva; Delete copia el registro al .recycle y lo marca eliminado.
 	beto := people[1].Clone()
 	beto.Set("name", "Beto Pérez")
 	beto.Set("age", 46)
-	check(s.Set(ids[1], beto))
-	check(s.Remove(ids[2]))
+	check(s.Update(ids[1], beto))
+	check(s.Delete(ids[2]))
 
-	show(s, "activos", ids[0], len(ids), jstore.Active)
-	show(s, "eliminados", ids[0], len(ids), jstore.Deleted)
-
-	// Restore vuelve a activo un eliminado.
-	check(s.Restore(ids[2]))
-	show(s, "después de Restore", ids[0], len(ids), jstore.Active)
-
-	// Read recorre los activos en orden: offset es la posición del primero (0 = el primer registro), rows cuántos.
-	recs, err := s.Read(1, 2, 0)
+	ok, err := s.Exists(ids[2])
 	check(err)
-	print("Read(offset 1, rows 2)", recs)
-	recs, err = s.Read(0, 0, 0)
+	fmt.Println("¿existe Carla tras Delete?", ok)
+	r, err := s.Read(ids[1])
 	check(err)
-	print("Read(offset 0): todos", recs)
+	print("Read(1)", []jstore.Record{r})
 
-	// Compact(true) deja solo la última versión de cada id y manda los eliminados al backup.
-	check(s.Remove(ids[4]))
+	// ReadFrom lee páginas de activos desde un id; next es el from de la siguiente (0 = no hay más).
+	from := jstore.ID(0)
+	for page := 1; ; page++ {
+		rows, next, err := s.ReadFrom(from, 2)
+		check(err)
+		print(fmt.Sprintf("ReadFrom página %d", page), rows)
+		if next == 0 {
+			break
+		}
+		from = next
+	}
+
+	// Compact(true) deja solo la última versión de cada id y descarta los eliminados.
 	check(s.Compact(true))
-	show(s, "eliminados tras Compact(true)", ids[0], len(ids), jstore.Deleted)
-
-	// Recover rehace refs leyendo todos los segmentos y backups.
-	check(s.Recover())
-	show(s, "activos tras Recover", ids[0], len(ids), jstore.Active)
-
+	rows, _, err := s.ReadFrom(0, 100)
+	check(err)
+	print("activos tras Compact(true)", rows)
 	check(s.Close())
 
-	// Al reabrir, el nodo sigue con el próximo id.
-	s, err = jstore.Open(jstore.Options{RefsDir: *dir, Node: 0, Version: 1})
+	// Doctor rehace el .ref y el .state desde los .segment, con el store cerrado.
+	check(jstore.Doctor(opts))
+
+	// Al reabrir, el store sigue con el próximo id.
+	s, err = jstore.Open(opts)
 	check(err)
-	id, err := s.Put(et.Json{"name": "Fabio", "age": 24, "city": "Manizales"})
+	id, err := s.Insert(et.Json{"name": "Fabio", "age": 24, "city": "Manizales"})
 	check(err)
 	fmt.Println("al reabrir, el próximo id es", id)
 	check(s.Close())
-}
-
-// show lee n ids desde id con ese status y los imprime.
-func show(s *jstore.Store, label string, id jstore.ID, n int, status int8) {
-	recs, err := s.Get(id, n, status)
-	check(err)
-	print(label, recs)
 }
 
 // print lee cada registro como et.Json y lo imprime.

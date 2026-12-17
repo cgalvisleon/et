@@ -1,7 +1,7 @@
 package jstore
 
 import (
-	"encoding/json"
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -12,419 +12,371 @@ import (
 	"time"
 )
 
-// openStore abre un store en dir como el nodo node.
-func openStore(t *testing.T, opts Options) *Store {
+func openTest(t *testing.T, dir string, segSize int64) *Store {
 	t.Helper()
-	s, err := Open(opts)
+	s, err := Open(Options{Dir: dir, Model: "m", Version: 1, SegmentSize: segSize})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s
 }
 
-// payload da datos distintos por id y versión.
 func payload(id ID, v int) []byte {
-	return []byte(fmt.Sprintf("id %d versión %d", id, v))
+	return []byte(fmt.Sprintf("id %d versión %d %s", id, v, bytes.Repeat([]byte("x"), int(id%50))))
 }
 
-// crash cierra los archivos sin checkpoint, como si el proceso muriera.
-func crash(s *Store) {
-	s.mu.Lock()
-	s.closed = true
-	s.shut.Store(true)
-	s.mu.Unlock()
-	s.bg.Wait()
-	s.release()
-}
+// want es lo que el store debe tener: id → datos; ausente = eliminado o hueco.
+type want map[ID][]byte
 
-// idsOf da los ids de los registros.
-func idsOf(recs []Record) []ID {
-	out := make([]ID, len(recs))
-	for i, r := range recs {
-		out[i] = r.ID
-	}
-	return out
-}
-
-// mustGet lee un id con ese status y verifica sus datos (nil = que no esté).
-func mustGet(t *testing.T, s *Store, id ID, status int8, want []byte) {
+func (w want) check(t *testing.T, s *Store, next ID) {
 	t.Helper()
-	recs, err := s.Get(id, 1, status)
+	for id := ID(0); id < next; id++ {
+		data, ok := w[id]
+		r, err := s.Read(id)
+		exists, eerr := s.Exists(id)
+		if eerr != nil {
+			t.Fatal(eerr)
+		}
+		if !ok {
+			if !errors.Is(err, ErrNotFound) || exists {
+				t.Fatalf("id %d: debía no estar, Read %v, Exists %v", id, err, exists)
+			}
+			continue
+		}
+		if err != nil || !bytes.Equal(r.Data, data) || !exists || r.ID != id {
+			t.Fatalf("id %d: Read %q %v, Exists %v; quería %q", id, r.Data, err, exists, data)
+		}
+	}
+	rows, from := []Record{}, ID(0)
+	for {
+		page, next, err := s.ReadFrom(from, 37)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, page...)
+		if next == 0 {
+			break
+		}
+		from = next
+	}
+	if len(rows) != len(w) {
+		t.Fatalf("ReadFrom dio %d, quería %d", len(rows), len(w))
+	}
+	for i, r := range rows {
+		if i > 0 && r.ID <= rows[i-1].ID || !bytes.Equal(r.Data, w[r.ID]) {
+			t.Fatalf("ReadFrom: fila %d id %d fuera de orden o con otros datos", i, r.ID)
+		}
+	}
+}
+
+// fill inserta n, actualiza un id de cada 3 y elimina uno de cada 5.
+func fill(t *testing.T, s *Store, n int) want {
+	t.Helper()
+	w := want{}
+	for i := range n {
+		id, err := s.Insert(payload(ID(i), 0))
+		if err != nil || id != ID(i) {
+			t.Fatalf("Insert %d: %d %v", i, id, err)
+		}
+		w[id] = payload(id, 0)
+	}
+	for id := ID(0); id < ID(n); id += 3 {
+		if err := s.Update(id, payload(id, 1)); err != nil {
+			t.Fatal(err)
+		}
+		w[id] = payload(id, 1)
+	}
+	for id := ID(0); id < ID(n); id += 5 {
+		if err := s.Delete(id); err != nil {
+			t.Fatal(err)
+		}
+		delete(w, id)
+	}
+	return w
+}
+
+func TestCommands(t *testing.T) {
+	s := openTest(t, t.TempDir(), 0)
+	defer s.Close()
+	w := fill(t, s, 200)
+	w.check(t, s, 200)
+	if err := s.Delete(0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Delete de un eliminado: %v", err)
+	}
+	if err := s.Update(500, []byte("x")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Update de un id no entregado: %v", err)
+	}
+	if err := s.Update(0, "vuelve"); err != nil { // Update es ciego: revive un eliminado
+		t.Fatal(err)
+	}
+	w[0] = []byte("vuelve")
+	id, err := s.Insert(map[string]any{"a": 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want == nil {
-		if len(recs) != 0 {
-			t.Fatalf("Get(%d, %d) = %q, no debía estar", id, status, recs[0].Data)
-		}
-		return
-	}
-	if len(recs) != 1 || string(recs[0].Data) != string(want) {
-		t.Fatalf("Get(%d, %d) = %v, se esperaba %q", id, status, recs, want)
+	w[id] = []byte(`{"a":1}`)
+	w.check(t, s, id+1)
+	if _, _, err := s.ReadFrom(0, 0); !errors.Is(err, ErrCount) {
+		t.Fatalf("ReadFrom con limit 0: %v", err)
 	}
 }
 
-func TestStoreCRUD(t *testing.T) {
-	s := openStore(t, Options{RefsDir: t.TempDir(), Version: 7})
-	defer s.Close()
-
-	for i := 0; i < 5; i++ {
-		id, err := s.Put(payload(ID(i), 1))
-		if err != nil || id != ID(i) {
-			t.Fatalf("Put = %d, %v", id, err)
-		}
-	}
-	if err := s.Set(1, payload(1, 2)); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Remove(2); err != nil {
-		t.Fatal(err)
-	}
-
-	recs, err := s.Get(0, 5, Active)
-	if err != nil || fmt.Sprint(idsOf(recs)) != "[0 1 3 4]" {
-		t.Fatalf("Get activos = %v, %v", idsOf(recs), err)
-	}
-	if recs[0].Version != 7 {
-		t.Fatalf("Version = %d", recs[0].Version)
-	}
-	mustGet(t, s, 1, Active, payload(1, 2))
-	mustGet(t, s, 2, Deleted, payload(2, 1))
-
-	if err := s.Restore(2); err != nil {
-		t.Fatal(err)
-	}
-	mustGet(t, s, 2, Active, payload(2, 1))
-	if err := s.Restore(2); err != nil {
-		t.Fatalf("Restore de un activo: %v", err)
-	}
-
-	// Fuera de lo usado del bloque: ErrNotFound sin leer.
-	for _, err := range []error{s.Set(5, nil), s.Remove(99), s.Restore(5)} {
-		if !errors.Is(err, ErrNotFound) {
-			t.Fatalf("id sin usar: %v", err)
-		}
-	}
-	if _, err := s.Get(0, 0, Active); !errors.Is(err, ErrCount) {
-		t.Fatalf("Get n = 0: %v", err)
-	}
-}
-
-func TestStoreData(t *testing.T) {
-	s := openStore(t, Options{RefsDir: t.TempDir()})
-	defer s.Close()
-
-	cases := []struct {
-		data any
-		want string
-	}{
-		{[]byte("bytes"), "bytes"},
-		{"texto", "texto"},
-		{json.RawMessage(`{"a":1}`), `{"a":1}`},
-		{map[string]any{"a": 1}, `{"a":1}`},
-		{struct{ A int }{1}, `{"A":1}`},
-		{nil, ""},
-	}
-	for _, c := range cases {
-		id, err := s.Put(c.data)
-		if err != nil {
-			t.Fatalf("Put(%T): %v", c.data, err)
-		}
-		mustGet(t, s, id, Active, []byte(c.want))
-	}
-	if err := s.Set(0, 3.5); err != nil {
-		t.Fatal(err)
-	}
-	mustGet(t, s, 0, Active, []byte("3.5"))
-
-	// Un valor que no se codifica no llega al segmento ni gasta un id.
-	if _, err := s.Put(make(chan int)); err == nil {
-		t.Fatal("Put de un canal sin error")
-	}
-	if err := s.Set(0, func() {}); err == nil {
-		t.Fatal("Set de una función sin error")
-	}
-	if id, _ := s.Put("x"); id != ID(len(cases)) {
-		t.Fatalf("el id siguió en %d", id)
-	}
-}
-
-func TestStoreRead(t *testing.T) {
-	s := openStore(t, Options{RefsDir: t.TempDir(), ReadPage: PageSize})
-	defer s.Close()
-	for i := 0; i < 1000; i++ {
-		if _, err := s.Put(payload(ID(i), 1)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s.Remove(10)
-
-	all, err := s.Read(0, 0, 0)
-	if err != nil || len(all) != 999 || all[0].ID != 0 {
-		t.Fatalf("Read de todo = %d, %v", len(all), err)
-	}
-	// offset es una posición entre los activos: el id 10 eliminado no cuenta.
-	some, _ := s.Read(5, 10, 0)
-	if len(some) != 10 || some[0].ID != 5 || some[9].ID != 15 {
-		t.Fatalf("Read 10 desde la posición 5 = %v", idsOf(some))
-	}
-	if one, _ := s.Read(10, 1, 0); len(one) != 1 || one[0].ID != 11 {
-		t.Fatalf("Read de la posición 10 = %v", idsOf(one))
-	}
-	if tail, _ := s.Read(998, 0, 0); len(tail) != 1 || tail[0].ID != 999 {
-		t.Fatalf("Read del último = %v", idsOf(tail))
-	}
-	if past, _ := s.Read(999, 0, 0); len(past) != 0 {
-		t.Fatalf("Read más allá del último = %v", idsOf(past))
-	}
-	if _, err := s.Read(-1, 0, 0); !errors.Is(err, ErrCount) {
-		t.Fatalf("Read con offset negativo: %v", err)
-	}
-	upto, _ := s.Read(0, 0, 20)
-	if len(upto) != 19 || upto[18].ID != 19 {
-		t.Fatalf("Read hasta 20 = %v", idsOf(upto))
-	}
-}
-
-func TestStoreCrashReplay(t *testing.T) {
+func TestReopen(t *testing.T) {
 	dir := t.TempDir()
-	s := openStore(t, Options{RefsDir: dir})
-	for i := 0; i < 5; i++ {
-		s.Put(payload(ID(i), 1))
+	s := openTest(t, dir, 0)
+	w := fill(t, s, 100)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
-	s.Set(3, payload(3, 2))
-	s.Remove(4)
-	crash(s)
-
-	// Una cola rota al final del segmento se corta al abrir.
-	f, _ := os.OpenFile(filepath.Join(dir, "segment-00-000000"), os.O_WRONLY|os.O_APPEND, 0)
-	f.Write([]byte("JRECbasura"))
-	f.Close()
-
-	s = openStore(t, Options{RefsDir: dir})
+	if err := s.Close(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Close dos veces: %v", err)
+	}
+	if _, err := s.Insert("x"); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Insert cerrado: %v", err)
+	}
+	s = openTest(t, dir, 0)
 	defer s.Close()
-	mustGet(t, s, 3, Active, payload(3, 2))
-	mustGet(t, s, 4, Deleted, payload(4, 1))
-	if id, _ := s.Put(payload(5, 1)); id != 5 {
-		t.Fatalf("el id sigue en %d", id)
+	if _, err := Open(Options{Dir: dir, Model: "m"}); !errors.Is(err, ErrLocked) {
+		t.Fatalf("Open dos veces: %v", err)
+	}
+	if err := Doctor(Options{Dir: dir, Model: "m"}); !errors.Is(err, ErrBusy) {
+		t.Fatalf("Doctor abierto: %v", err)
+	}
+	w.check(t, s, 100)
+	id, err := s.Insert("siguiente")
+	if err != nil || id != 100 {
+		t.Fatalf("tras cerrar bien el id sigue sin hueco: %d %v", id, err)
 	}
 }
 
-func TestStoreGroupCommit(t *testing.T) {
-	dir := t.TempDir()
-	s := openStore(t, Options{RefsDir: dir})
-
-	// 32 escritores a la vez; algunos registros de 300 KB llenan el búfer de anexados (pendMax) antes del fsync.
+func TestConcurrent(t *testing.T) {
+	s := openTest(t, t.TempDir(), 64<<10)
+	defer s.Close()
+	const writers, each = 32, 150
 	var mu sync.Mutex
-	want := map[ID][]byte{}
+	w := want{}
 	var wg sync.WaitGroup
-	for g := 0; g < 32; g++ {
+	for g := range writers {
 		wg.Add(1)
-		go func(g int) {
+		go func() {
 			defer wg.Done()
-			for i := 0; i < 40; i++ {
-				data := []byte(fmt.Sprintf("escritor %d registro %d", g, i))
-				if i%10 == 0 {
-					data = append(data, make([]byte, 300<<10)...)
-				}
-				id, err := s.Put(data)
+			for i := range each {
+				id, err := s.Insert(payload(ID(g), i))
 				if err != nil {
 					t.Error(err)
 					return
 				}
+				data := payload(ID(g), i)
+				if i%4 == 0 {
+					data = payload(id, 9)
+					if err := s.Update(id, data); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				if _, err := s.Read(id); err != nil {
+					t.Error(err)
+					return
+				}
 				mu.Lock()
-				want[id] = data
+				w[id] = data
 				mu.Unlock()
 			}
-		}(g)
+		}()
 	}
+	wg.Add(1)
+	go func() { // un lector recorre mientras se escribe
+		defer wg.Done()
+		for range 20 {
+			if _, _, err := s.ReadFrom(0, 500); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
 	wg.Wait()
+	w.check(t, s, writers*each)
+}
 
-	// Lo confirmado es durable aunque el proceso muera sin checkpoint.
-	crash(s)
-	s = openStore(t, Options{RefsDir: dir})
-	defer s.Close()
-	if len(want) != 32*40 {
-		t.Fatalf("ids distintos = %d", len(want))
+// crash simula un corte de luz: suelta el store sin asegurar nada, deja un .wal roto de un lote en vuelo y, como
+// peor caso, pierde todo lo que no tuvo fsync (los datos y el .ref escritos desde que se abrió).
+func crash(t *testing.T, s *Store, lose bool) {
+	t.Helper()
+	s.closed.Store(true)
+	batch := s.st.Batch
+	s.release()
+	torn := walHead{Batch: batch + 1, FirstOp: 1, Count: 2}.encode()
+	torn = append(torn, []byte("JREC a medias")...)
+	if err := os.WriteFile(s.paths.wal(batch+1), torn, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	for id, data := range want {
-		recs, err := s.Get(id, 1, Active)
-		if err != nil || len(recs) != 1 || string(recs[0].Data) != string(data) {
-			t.Fatalf("id %d después de la caída: %v", id, err)
+	if !lose {
+		return
+	}
+	files, _ := filepath.Glob(filepath.Join(s.paths.dir(dataDir), "*"))
+	for _, f := range append(files, s.paths.ref()) {
+		if err := os.Truncate(f, 0); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
 
-func TestStoreBlocks(t *testing.T) {
-	old := blockSize
-	blockSize = PerPage
-	defer func() { blockSize = old }()
+func TestCrash(t *testing.T) {
+	for _, lose := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pierde=%v", lose), func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTest(t, dir, 0)
+			w := fill(t, s, 10) // 10 + 4 + 2 lotes: menos de syncEvery, nada asegurado aún
+			crash(t, s, lose)
+			s = openTest(t, dir, 0)
+			defer s.Close()
+			if s.replayed != 16 {
+				t.Fatalf("rehízo %d registros, quería 16", s.replayed)
+			}
+			w.check(t, s, 10)
+			if id, err := s.Insert("después"); err != nil || id < 10 {
+				t.Fatalf("Insert tras la caída: %d %v", id, err)
+			}
+		})
+	}
+}
 
+func TestCompact(t *testing.T) {
+	for _, prune := range []bool{false, true} {
+		t.Run(fmt.Sprintf("prune=%v", prune), func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTest(t, dir, 4<<10)
+			defer s.Close()
+			w := fill(t, s, 300)
+			before := dataSize(t, s, extSegment)
+			if err := s.Compact(prune); err != nil {
+				t.Fatal(err)
+			}
+			w.check(t, s, 300)
+			if after := dataSize(t, s, extSegment); after >= before {
+				t.Fatalf("los .segment no bajaron: %d → %d", before, after)
+			}
+			ref, err := s.refs.one(5) // eliminado
+			if err != nil {
+				t.Fatal(err)
+			}
+			if prune != (ref.File == FileNone) || !prune && ref.File != FileRecycle {
+				t.Fatalf("Ref de un eliminado tras Compact(%v): %+v", prune, ref)
+			}
+			if err := s.Update(1, "tras compactar"); err != nil {
+				t.Fatal(err)
+			}
+			w[1] = []byte("tras compactar")
+			w.check(t, s, 300)
+		})
+	}
+}
+
+func dataSize(t *testing.T, s *Store, ext string) int64 {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(s.paths.dir(dataDir), "*"+ext))
+	var n int64
+	for _, f := range files {
+		info, err := os.Stat(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += info.Size()
+	}
+	return n
+}
+
+func TestDoctor(t *testing.T) {
 	dir := t.TempDir()
-	s := openStore(t, Options{RefsDir: dir})
+	s := openTest(t, dir, 4<<10)
+	w := fill(t, s, 120)
+	crash(t, s, false) // quedan .wal sin aplicar
+	p := paths{dir, "m"}
+	os.Remove(p.ref())
+	os.Remove(p.state())
+	if _, err := Open(Options{Dir: dir, Model: "m"}); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("Open sin .state: %v", err)
+	}
+	seg := p.segment(1) // una cola rota
+	f, _ := os.OpenFile(seg, os.O_WRONLY|os.O_APPEND, 0)
+	f.Write([]byte("JREC basura de un registro a medias"))
+	f.Close()
+	if err := Doctor(Options{Dir: dir, Model: "m", SegmentSize: 4 << 10}); err != nil {
+		t.Fatal(err)
+	}
+	s = openTest(t, dir, 4<<10)
+	defer s.Close()
+	w.check(t, s, 120)
+	if id, err := s.Insert("nuevo"); err != nil || id != 120 {
+		t.Fatalf("Insert tras Doctor: %d %v", id, err)
+	}
+}
+
+func TestCompactOnline(t *testing.T) {
+	s := openTest(t, t.TempDir(), 8<<10)
+	defer s.Close()
+	w := fill(t, s, 400)
+	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for g := 0; g < 30; g++ {
+	stop := make(chan struct{})
+	for g := range 8 {
 		wg.Add(1)
-		go func() {
+		go func() { // escriben y leen mientras se compacta
 			defer wg.Done()
-			for i := 0; i < 50; i++ {
-				if _, err := s.Put([]byte("x")); err != nil {
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				id := ID(1 + (g*53+i*7)%399)
+				if id%5 == 0 {
+					continue
+				}
+				data := payload(id, 100+i)
+				mu.Lock()
+				err := s.Update(id, data)
+				if err == nil {
+					w[id] = data
+				}
+				mu.Unlock()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if _, err := s.Read(id); err != nil {
 					t.Error(err)
 					return
 				}
 			}
 		}()
 	}
+	for _, prune := range []bool{false, true, false} {
+		if err := s.Compact(prune); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
 	wg.Wait()
-	recs, err := s.Get(0, 1500, Active)
-	if err != nil || len(recs) != 1500 || recs[1499].ID != 1499 {
-		t.Fatalf("1500 ids en 3 bloques: %d, %v", len(recs), err)
-	}
-	if n, _ := s.states.count(); n < 3 {
-		t.Fatalf("bloques registrados = %d", n)
-	}
-	s.Close()
-
-	s = openStore(t, Options{RefsDir: dir})
-	defer s.Close()
-	if id, _ := s.Put(nil); id != 1500 {
-		t.Fatalf("al reabrir sigue en %d", id)
-	}
-	if err := s.Set(1499, []byte("y")); err != nil {
-		t.Fatalf("Set en un bloque lleno: %v", err)
-	}
+	w.check(t, s, 400)
 }
 
-func TestStoreNodes(t *testing.T) {
-	dir := t.TempDir()
-	s0 := openStore(t, Options{RefsDir: dir, Node: 0})
-	s1 := openStore(t, Options{RefsDir: dir, Node: 1})
-
-	a, _ := s0.Put([]byte("del nodo 0"))
-	b, _ := s1.Put([]byte("del nodo 1"))
-	if blockOf(a) == blockOf(b) {
-		t.Fatalf("dos nodos en el mismo bloque: %d %d", a, b)
-	}
-	if err := s1.Set(a, nil); !errors.Is(err, ErrNotOwner) {
-		t.Fatalf("Set de un id ajeno: %v", err)
-	}
-	if err := s0.Compact(true); !errors.Is(err, ErrBusy) {
-		t.Fatalf("Compact con otro nodo abierto: %v", err)
-	}
-	if _, err := Open(Options{RefsDir: dir, Node: 0}); !errors.Is(err, ErrLocked) {
-		t.Fatalf("el mismo nodo dos veces: %v", err)
-	}
-
-	// Lo que escribe un nodo lo leen los demás cuando su cola llega a refs.
-	s0.Close()
-	mustGet(t, s1, a, Active, []byte("del nodo 0"))
-	if err := s1.Compact(true); err != nil {
-		t.Fatalf("Compact solo: %v", err)
-	}
-	s1.Close()
-}
-
-func TestStoreCompact(t *testing.T) {
-	dir := t.TempDir()
-	s := openStore(t, Options{RefsDir: dir, SegmentSize: 4 << 10})
-	defer s.Close()
-	for i := 0; i < 100; i++ {
-		s.Put(payload(ID(i), 1))
-	}
-	for i := 0; i < 50; i++ {
-		s.Set(ID(i), payload(ID(i), 2))
-	}
-	s.Remove(60)
-	s.Remove(61)
-
-	if err := s.Compact(true); err != nil {
-		t.Fatal(err)
-	}
-	mustGet(t, s, 10, Active, payload(10, 2))
-	mustGet(t, s, 70, Active, payload(70, 1))
-	mustGet(t, s, 60, Deleted, payload(60, 1))
-	if ref, _, _ := s.refs.entry(60); ref.File != FileBackup {
-		t.Fatalf("el eliminado no pasó al backup: %+v", ref)
-	}
-
-	// Un restaurado se lee del backup hasta el próximo Compact, que lo trae al segmento.
-	if err := s.Restore(60); err != nil {
-		t.Fatal(err)
-	}
-	mustGet(t, s, 60, Active, payload(60, 1))
-	if err := s.Compact(true); err != nil {
-		t.Fatal(err)
-	}
-	if ref, _, _ := s.refs.entry(60); ref.File != FileSegment || ref.Status != Active {
-		t.Fatalf("el restaurado no volvió al segmento: %+v", ref)
-	}
-
-	// Sin backup, el eliminado se descarta: su entrada queda como hueco y no se puede restaurar.
-	s.Remove(70)
-	if err := s.Compact(false); err != nil {
-		t.Fatal(err)
-	}
-	mustGet(t, s, 70, Deleted, nil)
-	if err := s.Restore(70); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("Restore de un descartado: %v", err)
-	}
-	mustGet(t, s, 61, Deleted, payload(61, 1)) // lo que ya estaba en el backup no se toca
-	recs, _ := s.Read(0, 0, 0)
-	if len(recs) != 98 {
-		t.Fatalf("activos después de compactar = %d", len(recs))
-	}
-}
-
-func TestStoreRecover(t *testing.T) {
-	dir := t.TempDir()
-	s := openStore(t, Options{RefsDir: dir})
-	for i := 0; i < 20; i++ {
-		s.Put(payload(ID(i), 1))
-	}
-	s.Set(5, payload(5, 2))
-	s.Remove(6)
-	s.Remove(7)
-	s.Restore(7)
-	s.Compact(true)
-	s.Remove(8)
-	s.Close()
-
-	// refs se pierde: Open solo relee desde el último checkpoint, Recover lo rehace todo.
-	if err := os.Truncate(filepath.Join(dir, "refs"), 0); err != nil {
-		t.Fatal(err)
-	}
-	s = openStore(t, Options{RefsDir: dir})
-	defer s.Close()
-	mustGet(t, s, 5, Active, nil)
-	if err := s.Recover(); err != nil {
-		t.Fatal(err)
-	}
-	mustGet(t, s, 5, Active, payload(5, 2))
-	mustGet(t, s, 6, Deleted, payload(6, 1))
-	mustGet(t, s, 7, Active, payload(7, 1))
-	mustGet(t, s, 8, Deleted, payload(8, 1))
-	if id, _ := s.Put(nil); id != 20 {
-		t.Fatalf("después de Recover el id sigue en %d", id)
-	}
-}
-
-// TestGroupCommitBench mide Put/s con 1 a 256 escritores; solo con JSTORE_BENCH=1.
-func TestGroupCommitBench(t *testing.T) {
+// JSTORE_BENCH=1 go test -run TestInsertBench -v ./jstore
+func TestInsertBench(t *testing.T) {
 	if os.Getenv("JSTORE_BENCH") == "" {
 		t.Skip("JSTORE_BENCH=1 para medir")
 	}
-	for _, writers := range []int{1, 8, 64, 256} {
-		s := openStore(t, Options{RefsDir: t.TempDir()})
-		var n atomic.Int64
-		stop := time.Now().Add(2 * time.Second)
+	for _, writers := range []int{1, 16, 64, 256} {
+		s := openTest(t, t.TempDir(), 0)
+		data := bytes.Repeat([]byte("j"), 256)
 		var wg sync.WaitGroup
-		data := make([]byte, 256)
-		for w := 0; w < writers; w++ {
+		start := time.Now()
+		var n atomic.Int64
+		for range writers {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				for time.Now().Before(stop) {
-					if _, err := s.Put(data); err != nil {
+				for time.Since(start) < 2*time.Second {
+					if _, err := s.Insert(data); err != nil {
 						t.Error(err)
 						return
 					}
@@ -433,7 +385,10 @@ func TestGroupCommitBench(t *testing.T) {
 			}()
 		}
 		wg.Wait()
-		s.Close()
-		t.Logf("escritores %3d: %7.0f Put/s", writers, float64(n.Load())/2)
+		secs := time.Since(start).Seconds()
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%3d escritores: %8.0f Insert/s", writers, float64(n.Load())/secs)
 	}
 }

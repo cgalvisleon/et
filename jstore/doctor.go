@@ -1,0 +1,189 @@
+package jstore
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
+	"os"
+)
+
+// doctor reconstruye el .ref y el .state de un store cerrado a partir de sus .segment y .recycle: aplica los .wal
+// que quedaron, corta las colas rotas y, por id, se queda con el registro de Op mayor.
+func doctor(opts Options) error {
+	if opts.Dir == "" || opts.Model == "" {
+		return ErrOptions
+	}
+	s := &Store{paths: paths{opts.Dir, opts.Model}, segSize: opts.SegmentSize}
+	if s.segSize == 0 {
+		s.segSize = defaultSegmentSize
+	}
+	for _, d := range []string{dataDir, walDir, refsDir} {
+		if err := os.MkdirAll(s.paths.dir(d), 0o755); err != nil {
+			return err
+		}
+	}
+	f, err := openFile(s.paths.state())
+	if err != nil {
+		return err
+	}
+	if err := lockTry(f, true); err != nil {
+		f.Close()
+		if errors.Is(err, errWouldBlock) {
+			return ErrBusy
+		}
+		return err
+	}
+	s.state = &stateFile{f: f}
+	defer s.release()
+	d, _, _, err := s.state.read()
+	if err != nil {
+		return err
+	}
+	s.version = d.Version
+	if opts.Version != 0 {
+		s.version = opts.Version
+	}
+	return s.rebuild()
+}
+
+// rebuild rehace el .ref desde los archivos de datos, aplica los .wal y lo rehace otra vez con lo aplicado.
+func (s *Store) rebuild() error {
+	ref, err := os.OpenFile(s.paths.ref(), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	s.refs = refFile{ref}
+	if s.walDir, err = os.Open(s.paths.dir(walDir)); err != nil {
+		return err
+	}
+	if _, _, err := s.scanAll(); err != nil {
+		return err
+	}
+	segs, err := s.paths.numbers(dataDir, extSegment)
+	if err != nil {
+		return err
+	}
+	if err := s.current(segs); err != nil {
+		return err
+	}
+	if err := s.recover(); err != nil {
+		return err
+	}
+	if err := ref.Truncate(0); err != nil {
+		return err
+	}
+	maxID, maxOp, err := s.scanAll()
+	if err != nil {
+		return err
+	}
+	if err := ref.Sync(); err != nil {
+		return err
+	}
+	return s.writeState(uint64(maxID), maxOp+1)
+}
+
+// scanAll recorre los .segment y los .recycle y escribe, por id, el Ref del registro de Op mayor; da el id
+// siguiente al mayor visto y el Op mayor. El Op de cada id se lleva en un temporal en disco de 8 B por id.
+func (s *Store) scanAll() (ID, uint64, error) {
+	tmp, err := os.CreateTemp(s.paths.dir(refsDir), s.paths.model+"-doctor-*")
+	if err != nil {
+		return 0, 0, err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	var next ID
+	var maxOp uint64
+	for _, kind := range []uint8{FileSegment, FileRecycle} {
+		ext := map[uint8]string{FileSegment: extSegment, FileRecycle: extRecycle}[kind]
+		nums, err := s.paths.numbers(dataDir, ext)
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, n := range nums {
+			err := s.scanFile(kind, uint32(n), func(rec record, ref Ref) error {
+				var b [8]byte
+				if _, err := tmp.ReadAt(b[:], int64(rec.ID)*8); err != nil && !errors.Is(err, io.EOF) {
+					return err
+				}
+				if rec.Op+1 <= binary.BigEndian.Uint64(b[:]) {
+					return nil
+				}
+				binary.BigEndian.PutUint64(b[:], rec.Op+1)
+				if _, err := tmp.WriteAt(b[:], int64(rec.ID)*8); err != nil {
+					return err
+				}
+				next, maxOp = max(next, rec.ID+1), max(maxOp, rec.Op)
+				return s.refs.put(rec.ID, ref)
+			})
+			if err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	return next, maxOp, nil
+}
+
+// scanFile entrega cada registro válido de un archivo de datos con el Ref que lo apunta; una zona rota se salta
+// buscando el siguiente «JREC» y una cola rota se corta.
+func (s *Store) scanFile(kind uint8, n uint32, fn func(record, Ref) error) error {
+	path := s.paths.segment(n)
+	if kind == FileRecycle {
+		path = s.paths.recycle(n)
+	}
+	f, err := s.file(path, false)
+	if err != nil {
+		return err
+	}
+	end, err := sizeOf(f)
+	if err != nil {
+		return err
+	}
+	var off, good int64
+	for off < end {
+		rec, buf, err := scanAt(f, off)
+		if err != nil {
+			if off = resync(f, off+1, end); off < 0 {
+				break
+			}
+			continue
+		}
+		status := rec.Status
+		if kind == FileSegment {
+			status = int8(buf[statusByte]) // Delete pudo marcarlo después
+		}
+		ref := Ref{Version: rec.Version, Segment: n, Offset: uint32(off), Length: rec.Length, CRC: rec.DataCRC, Status: status, File: kind}
+		if err := fn(rec, ref); err != nil {
+			return err
+		}
+		off += int64(len(buf))
+		good = off
+	}
+	if good < end {
+		return f.Truncate(good)
+	}
+	return nil
+}
+
+// resync busca desde off el siguiente «JREC» con un registro válido; -1 si no hay.
+func resync(f *os.File, off, end int64) int64 {
+	buf := make([]byte, 64<<10)
+	for off < end {
+		n, _ := f.ReadAt(buf, off)
+		if n == 0 {
+			return -1
+		}
+		for i := 0; ; {
+			j := bytes.Index(buf[i:n], []byte("JREC"))
+			if j < 0 {
+				break
+			}
+			if _, _, err := scanAt(f, off+int64(i+j)); err == nil {
+				return off + int64(i+j)
+			}
+			i += j + 1
+		}
+		off += int64(max(n-3, 1))
+	}
+	return -1
+}

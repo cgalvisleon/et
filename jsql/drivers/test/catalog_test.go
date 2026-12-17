@@ -244,7 +244,7 @@ func catalogTargets() []target {
 			tg.cleanup = []string{mssqlDropSchema("jsql_catalog")}
 		case "oracle":
 			tg.cleanup = oracleDrops(tg.schema, "f_users_f_roles", "f_orders_items", "f_orders", "f_users", "f_roles", "f_doc_types",
-				"f_products", "f_json_model", "f_many", "f_omit", "f_events", "f_tenant", "f_project", "f_required", "f_strict", "f_child", "f_parent", "series")
+				"f_products", "f_json_model", "f_many", "f_omit", "f_validate", "f_events", "f_tenant", "f_project", "f_required", "f_strict", "f_child", "f_parent", "series")
 		}
 		result = append(result, tg)
 	}
@@ -751,6 +751,46 @@ func (s *suite) relations() {
 			"code": "A1", "name": "después", "created_by": "ana", "meta": et.Json{"a": 1}, "note": "nueva",
 			"omit": []string{"code", "created_by", "meta"},
 		}, got)
+	})
+	s.run(2, "Validate (Column.Validate y DefineValidate)", func() (any, error) {
+		model, err := s.db.Define(jsql.Define{
+			Schema: s.schema, Name: "f_validate", Version: 1, SourceField: jsql.SOURCE,
+			Columns: []jsql.Column{
+				{Name: "id", TypeColumn: jsql.COLUMN, TypeData: et.KEY, Default: ""},
+				{Name: "email", TypeColumn: jsql.COLUMN, TypeData: et.KEY, Default: "", Validate: et.Json{"is_email": true}},
+				{Name: "note", TypeColumn: jsql.ATTRIB, TypeData: et.TEXT, Default: ""},
+			},
+			PrimaryKeys: []jsql.DefIndex{{Name: "id", Sorted: true}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := model.DefineValidate("note", et.Json{"max_length": 5}); err != nil {
+			return nil, err
+		}
+		if err := model.DefineValidate("note", et.Json{"is_mail": true}); err == nil {
+			return nil, errors.New("DefineValidate accepted an unknown rule")
+		}
+		if err := model.Init(); err != nil {
+			return nil, err
+		}
+		_, errInsert := model.Insert(et.Json{"id": "v1", "email": "ana"}).Exec()
+		if !errors.Is(errInsert, jsql.ErrInvalidData) {
+			return nil, fmt.Errorf("insert with an invalid email: want ErrInvalidData, got %v", errInsert)
+		}
+		if _, err := model.Insert(et.Json{"id": "v1", "email": "ana@example.com"}).Exec(); err != nil {
+			return nil, err
+		}
+		_, errUpdate := model.Update(et.Json{"note": "demasiado"}).Where(jsql.Eq("id", "v1")).Exec()
+		if !errors.Is(errUpdate, jsql.ErrInvalidData) {
+			return nil, fmt.Errorf("update with a long note: want ErrInvalidData, got %v", errUpdate)
+		}
+		row, err := model.Update(et.Json{"note": "corta"}).Where(jsql.Eq("id", "v1")).One()
+		if err != nil {
+			return nil, err
+		}
+		got := et.Json{"email": row.Result["email"], "note": row.Result["note"], "errors": []string{errInsert.Error(), errUpdate.Error()}}
+		return got, expect("note", "corta", got["note"])
 	})
 	s.run(3, "Detail en el select (DefineDetail)", func() (any, error) {
 		row, err := orders.Select("id", "items").Where(jsql.Eq("id", "o1")).One()

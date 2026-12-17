@@ -830,3 +830,40 @@ Misma regla: retrocompatibilidad; lo más estricto va solo en `QueryUntrusted`.
 - **Modelos reflejados (B19).** `Model.reflectedAt`; `DB_REFLECT_TTL` (segundos, 0 = nunca, como antes) / `DB.SetReflectTTL` vuelve a leer del catálogo un reflejado más viejo; `DB.ForgetReflected(schema)` los olvida. `Model.Replace` copia la marca. Arreglo en `QueryUntrusted`: un modelo reflejado por un `DB.Query` anterior contaba como definido y se leía sin estar su esquema en `Schemas`; ahora no.
 - **Contraseña de `create`/`alter user` en Postgres (B19).** Se manda el verificador SCRAM-SHA-256 (`scramVerifier`: salt aleatoria de 16 bytes, 4096 vueltas, `crypto/pbkdf2`) en vez de la contraseña: no queda en el log del servidor ni en `pg_stat_activity`. Un hash (SCRAM o `md5…`) o una contraseña no ASCII van como antes; josefina sigue con el texto.
 - **Pruebas.** `TestAdminPostgresScram` (sin base; vector conocido de RFC 7677), `TestUntrustedRelations`, `TestUntrustedSQLError`, `TestReflectedModels` (sqlite) y `TestAdminScramPostgres` (postgres 16 desechable con `log_statement=all`: `pg_authid` guarda el verificador, el usuario entra con la contraseña, el log no la contiene). `go test -p 1 ./jsql/...` pasa (sqlite y postgres; josefina, oracle, mysql y mssql saltados). `TestCatalog -update` da el mismo SQL que la línea base en sqlite y postgres; `result/*` restaurado.
+
+## Cambios del 2026-12-17 (validator: formatos de datos y texto seguro, F-74)
+
+Reúne los formatos de F-74 y los hallazgos V1–V6 que venían de F-67.
+
+**Cambia lo que ya existía:**
+
+- `IsEmail` rechaza correos mal formados que antes pasaban: `a..b@x.com`, `.a@x.com`, `a.@x.com`, `a@x..com`, `a@-x.com`, `a@x-.com`. Un vacío sigue fallando y un valor que no es texto sigue pasando. `utility.ValidEmail` no cambia.
+- `Pattern`, `IsLetters`, `IsNumbers`, `IsSpecialCharacters`, `IsEmail` e `IsPhone` revisan cada texto de una lista (V3); antes solo se miraba su largo. `not_empty`, `min_length` y `max_length` siguen mirando la lista, no sus elementos.
+- `min_length`/`max_length` de un texto cuentan caracteres y no bytes (V6): `ñandú` mide 5. En `[]byte` siguen contando bytes.
+- `Validate` revisa los campos en orden alfabético: con varios errores devuelve siempre el mismo. Igual `ByJson` con una definición inválida.
+- `utility.ValidName` revisa el texto completo, en cualquier idioma: acepta `Ñandú` y `Ana-María`; rechaza `Ana1; DROP TABLE x` y un texto de solo espacios.
+
+**Nuevo** (en Go, `ByJson`/`ToJson` y scripts jwf; mensajes en inglés y español):
+
+- Formatos (`validator/formats.go`): `IsMobile`, `IsName`, `IsText`, `IsUrl`, `IsUuid`, `IsDate` (`2006-01-02` o RFC 3339), `IsSlug`, `IsIdentifier` e `IsTableName` (la opción `esquema.tabla`, V2). Rechazan un valor que no es texto, revisan cada elemento de una lista y aceptan vacío o nulo si el campo no es `required` ni `not_empty`.
+- `IsText` acepta la puntuación de celulares y Word (`‘ ’ “ ” – — …`) y `$` seguido de un número, con un espacio opcional (`$50.000`, `US$20`); `$(…)`, `${…}`, `$HOME` y un `$` suelto se rechazan. `IsName` y `utility.ValidName` aceptan `’` y `‘`. Para que esas comillas no esquiven la detección en los motores que las convierten, `IsSQL` las lee como rectas, igual que sus parecidas (`ʼ` U+02BC, que Unicode cuenta como letra, `′`, `＇`…).
+- Detectores (`validator/detect.go`): `validator.IsSQL(text)` e `validator.IsCode(text)`, con las condiciones opcionales `NoSqlInjection` y `NoCode` (V1). Recorren listas y objetos, llaves incluidas, hasta 20 niveles; lo más profundo, o de un tipo que no se puede revisar, se rechaza (V4). Números, booleanos, fechas y nulos pasan.
+- `Strict()` / `strict`: rechaza las llaves sin campo (V5).
+
+**Se escapa** a `IsSQL`: un alias sin `as` o varias tablas en un `select` suelto (`select a from t1, t2`), `call p()`, `create user x`, `1 -- texto`, `'-0-'`, y lo codificado (`%27`, `0x27`). A `IsCode`: un comando sin opciones ni ruta (`rm archivo`, `x; rm a`), `a & calc`, `x=>x` y lo codificado (`%3Cscript%3E`). **Rechaza por error**: `Select country from list`, `delete from favorites`, `Drop index cards`, `src/**/*.go`, `Inicio | Mi sitio`, `Tom && Jerry`.
+
+**Pruebas.** El paquete no tenía: `validator/validator_test.go` (lo de antes, escrito y corrido antes del cambio), `formats_test.go`, `detect_test.go` y `jwf.TestValidatorInScript` (el error llega al `catch` del script). Sin servicios externos.
+
+## Cambios del 2026-12-17 (jsql: validación de datos en las columnas, F-75)
+
+Cada `Column` declara en `Validate` (JSON `validate`) qué datos acepta, con las reglas de `validator.ByJson`; los comandos las revisan antes de escribir. Detalle en `jsql/spec.md` §4.1 y §7.
+
+- **API.** `Column.Validate`, `Model.DefineValidate(name, rules) error`, `jsql.ErrInvalidData`; en scripts, `model.defineValidate(name, rules)`. En `validator`, `Validator.ValidateFields(value, names...)` revisa solo esos campos (no mira `not_empty` ni `strict` del validador).
+- **Cómo funciona** (`jsql/validate.go`). Las reglas de todas las columnas se compilan juntas en `Model.rules`, al definir, en `DefineValidate` y en `up`; `Replace` lo copia. `insert` y `update` llaman `checkRules` después de los triggers y de `restoreOmitUpdates`. `ruledValues` arma una copia de los campos con reglas con sus rutas `a->b` aplicadas; en un `update` se toma también de la fila leída, antes de los triggers, para saber qué cambió aunque un trigger modifique un objeto en el sitio (`OLD` y `NEW` comparten los objetos anidados).
+- **Columnas de texto.** Una columna `TEXT`, `KEY` o `MEMO` con reglas rechaza un objeto o una lista (`ErrInvalidData`, `MSG_VALIDATE_NOT_TEXT`), porque `is_email`, `pattern` y `values` no los revisan. Los demás tipos y las columnas sin reglas no cambian.
+- **Error al definir**: regla desconocida, patrón inválido, `required`, columna que no existe o de un tipo que no guarda datos.
+- **Sin reglas no cambia nada**: ni el comportamiento, ni el SQL, ni el JSON del modelo. Los drivers no se tocaron.
+
+## Prototipo de jstore v4 (2026-12-17)
+
+- `test/jstorev4` (nuevo, F-64 tarea 12): mide `Insert` con un `.wal` por comando, por lote y lote diferido; es un prototipo desechable, sin recuperación, `Update` ni `Delete`. `go run ./test/jstorev4 -secs 2`. El paquete `jstore` no cambia. Resultados en la Mesa (F-64).

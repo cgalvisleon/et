@@ -67,7 +67,7 @@ Each table lists the main public API of every package. `go doc github.com/cgalvi
 | Package     | Public API                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Example                                            |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | `et`        | `Json` (`Str`, `Int`, `Bool`, `Num`, `Time`, `Json`, `ArrayStr`, `ArrayJson`, `ValStr`, `ValInt`, `Set`, `Put`, `Clear`, `Get`, `Update`, `Clone`, `DeepClone`, `ToString`, `ToObject`), `ToJS`/`FromJS`/`JsonOf`/`GoArg` (a `Json` in goja scripts: an object over the same map, keys as properties and its methods by their Go names), `Item`, `Items`, `List`, conditions (`Eq`, `More`, `In`, `Between`, `ToCondition`, `AddCondition`, `EvaluateObject`, `EvaluateValue`, `Fld` (a field reference, `{field: "name"}` in JSON)), `From(items).Where(...).All()`            | `data.ValStr("Cali", "user", "city")`              |
-| `jsql`      | `Load`, `LoadTo`, `ConnectTo`, `CreateDB`, `DropDB`, `TestConnection`; `DB.Define`, `DefineModel`, `Query` (JSQL, queries and commands in JSON: queries, commands, `define`, and `drop`/`truncate`/`create`/`alter` of models, schemas, databases and users), `Sql`; `Model.Insert`, `Update`, `Upsert`, `Delete`, `Bulk`, `Select`, `Where`, `WhereByJson`; `Query.All`, `One`, `Limit`, `Count`; `NewTx`, `DefineSeries` (`GenSerie`, `GenSerieTx`, `GenValue`, `GenValueTx`); `Bind(source, vars)` (`{{name}}` variables); `Wrapper`, `BindWrapper`, `ToJsMapWrapper` (goja) | `users.Where(jsql.Eq("id", id)).One()`             |
+| `jsql`      | `Load`, `LoadTo`, `ConnectTo`, `CreateDB`, `DropDB`, `TestConnection`; `DB.Define`, `DefineModel`, `Query` (JSQL, queries and commands in JSON: queries, commands, `define`, and `drop`/`truncate`/`create`/`alter` of models, schemas, databases and users), `Sql`; `Model.Insert`, `Update`, `Upsert`, `Delete`, `Bulk`, `Select`, `Where`, `WhereByJson`, `DefineValidate`; `Query.All`, `One`, `Limit`, `Count`; `NewTx`, `DefineSeries` (`GenSerie`, `GenSerieTx`, `GenValue`, `GenValueTx`); `Bind(source, vars)` (`{{name}}` variables); `Wrapper`, `BindWrapper`, `ToJsMapWrapper` (goja) | `users.Where(jsql.Eq("id", id)).One()`             |
 | `stores`    | `DefineInstance` (`Set`, `Get`, `Delete`, `Query`), `DefineAuthorization` (`SetAuthor`, `Author`, `RemoveAuthor`), `DefineConfig` (`SetConfig`, `Get`), `DefineFormState`                                                                                                                                                                                                                                                                                                                                                                                                       | `ok, _ := auth.Author(profileId, "GET", "/users")` |
 | `mem`       | `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `Delete`, `Exists`, `Keys`, `Clear`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `mem.Set("k", "v", time.Minute)`                   |
 | `ephemeral` | `NewInstance(expiration)`, `Set`, `Get`, `Del`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `e := ephemeral.NewInstance(time.Minute)`          |
@@ -136,7 +136,7 @@ Each table lists the main public API of every package. `go doc github.com/cgalvi
 | `envar`            | `GetStr`, `GetInt`, `GetInt64`, `GetBool`, `GetFloat`, `GetDuration`, `Set*`, `Arg*`, `Validate`                                                                                                                       | `port := envar.GetInt("PORT", 3000)`                                 |
 | `logs`             | `Info`, `Infof`, `Debug`, `Warn`, `Alert`, `Alertf`, `Error`, `Errorf`, `Fatal`, `Panic`                                                                                                                               | `logs.Errorf("failed: %v", err)`                                     |
 | `stdrout`, `color` | `Printl`, `Traces`, `SetStdout`; `Red`, `Green`, `Yellow`, `Blue`…                                                                                                                                                     | `fmt.Println(color.Green("ok"))`                                     |
-| `validator`        | `New()`, `Field`, `Required`, `NotEmpty`, `Min`, `Max`, `Between`, `MinLength`, `MaxLength`, `Pattern`, `Values`, `IsEmail`, `IsPhone`, `Validate`, `ByJson`, `ToJson`, `Wrapper` (goja)                               | `validator.New().Field("email").Required().IsEmail().Validate(body)` |
+| `validator`        | `New()`, `Field`, `Required`, `NotEmpty`, `Min`, `Max`, `Between`, `MinLength`, `MaxLength`, `Pattern`, `Values`, `IsEmail`, `IsPhone`, `IsMobile`, `IsName`, `IsText`, `IsUrl`, `IsUuid`, `IsDate`, `IsSlug`, `IsIdentifier`, `IsTableName`, `NoSqlInjection`, `NoCode`, `Strict`, `IsSQL`, `IsCode`, `Validate`, `ValidateFields`, `ByJson`, `ToJson`, `Wrapper` (goja)                               | `validator.New().Field("email").Required().IsEmail().Validate(body)` |
 | `reg`              | `UUID` (v7, ordered), `ULID`, `XID`, `SID` (11 chars, sortable; node from `SID_NODE`), `SIDInt`, `EncodeSID`/`DecodeSID`/`SIDParts`, `NewSIDGenerator(node)`, `GenSnowflake` (the SID as 19 digits), `GetUUID(id)`, `GenULID(tag)`, `TagULID` | `id := reg.SID() // "0S2ZTw7OCm0"`                                   |
 | `strs`             | `Format`, `Parse`, `Titlecase`, `Lowcase`, `RemoveAccents`, `Split`, `IsEmpty`, `HtmlToText`                                                                                                                           | `strs.Parse("Hi {{name}}", vars)`                                    |
 | `timezone`         | `Now`, `NowStr`, `Add`, `Format`, `Parse`, `Location`                                                                                                                                                                  | `t := timezone.Now()`                                                |
@@ -186,6 +186,20 @@ users.Insert(et.Json{"id": "u1", "name": "Ana", "email": "ana@x.com", "city": "C
 users.Update(et.Json{"addr->zip": "76001"}).Where(jsql.Eq("id", "u1")).One()
 items, _ := users.Select("id", "name", "city").Where(jsql.Eq("city", "Cali")).OrderBy("name", true).Limit(1, 20)
 ```
+
+A column or attribute can declare the data it accepts with the rules of [`validator`](#validation) (the keys of `ByJson`), in `Column.Validate` or with `DefineValidate`:
+
+```go
+users.DefineValidate("email", et.Json{"not_empty": true, "is_email": true, "max_length": 120})
+
+// or in a JSON definition, also in the columns of a detail
+{"name": "email", "type_column": "column", "type_data": "text", "validate": {"is_email": true}}
+
+_, err := users.Insert(et.Json{"id": "u2", "email": "ana"}).One()
+errors.Is(err, jsql.ErrInvalidData) // true: invalid data: the field email must be a valid email
+```
+
+`insert`, `bulk`, `update` and `upsert` check them after the `before` triggers and write nothing when a value fails. A field that does not come is not checked (for that, `DefineRequired`), and an update checks only the fields that change, so an old row with invalid data can still be edited. An unknown rule, an invalid pattern or `required` fails when the model is defined. `db.Sql` and the rows already stored are not checked.
 
 Queries and commands can also be described in JSON (the **JSQL** format: a JSQL query, a JSQL command):
 
@@ -369,6 +383,34 @@ v, err := validator.New().ByJson(et.Json{
 })
 ok, err := v.Validate(body)
 ```
+
+Beyond the basic rules there are formats for common data and two detectors:
+
+| Go | JSON | Accepts |
+|---|---|---|
+| `IsEmail()` | `is_email` | An email; rejects `a..b@x.com`, `.a@x.com`, `a@x..com`, `a@-x.com` |
+| `IsMobile()` | `is_mobile` | A Colombian mobile (`3001234567`, `+573001234567`) or `+` and 8 to 15 digits of another country |
+| `IsName()` | `is_name` | Letters of any language, spaces, `'` (also `’`), `-` and `.` |
+| `IsText()` | `is_text` | Letters, numbers, spaces, common punctuation (also `“ ” ’ – — …`) and `$` before a number (`$50`), without SQL, code or commands |
+| `IsUrl()` | `is_url` | An `http` or `https` address |
+| `IsUuid()` | `is_uuid` | A UUID with hyphens |
+| `IsDate()` | `is_date` | `2006-01-02` or RFC 3339 (`2006-01-02T15:04:05Z`) |
+| `IsSlug()` | `is_slug` | `my-code_1` |
+| `IsIdentifier()`, `IsTableName()` | `is_identifier`, `is_table_name` | A SQL name; `IsTableName` also `schema.table` |
+| `NoSqlInjection()` | `no_sql_injection` | Anything in which `validator.IsSQL(text)` finds no SQL |
+| `NoCode()` | `no_code` | Anything in which `validator.IsCode(text)` finds no HTML, scripts, templates or commands |
+
+```go
+ok, err := validator.New().Strict(). // rejects keys without a field
+    Field("name").Required().IsName().MaxLength(80).
+    Field("mobile").IsMobile().
+    Field("filters").NoSqlInjection().NoCode(). // also inside lists and objects
+    Validate(body)
+```
+
+From `IsMobile` on, the formats reject a value that is not a text and accept an empty one unless the field is `Required` or `NotEmpty`; on a list they check each item. Lengths count characters of a text and items of a list. In jwf scripts the same rules are camelCase: `validator().strict().field("name").isName().noCode().validate(params)`.
+
+`IsSQL` and `IsCode` look for usual attacks, so they can miss one or reject an unusual text (`NoCode` rejects any `|` or `&&`). They add to, and never replace, query parameters, HTML escaping and separate program arguments.
 
 ### Batching queue
 

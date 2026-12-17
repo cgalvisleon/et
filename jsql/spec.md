@@ -21,14 +21,14 @@ El SQL concreto lo genera un `Driver` por motor (ver §9); el núcleo de `jsql` 
 | Base de datos | `*jsql.DB` (`db.go`)                                        | Conexión (`*sql.DB`), driver, esquemas y límite de registros (`RecordLimit`).                                                                                                 |
 | Esquema       | `*jsql.Schema` (`db.go`)                                    | Agrupa modelos por nombre.                                                                                                                                                    |
 | Modelo        | `*jsql.Model` (`model.go`)                                  | Definición de una tabla: columnas, índices, llaves, `SourceField`, relaciones y triggers.                                                                                     |
-| Columna       | `*jsql.Column` (`define.go`)                                | `Name`, `TypeColumn`, `TypeData` (`et.TypeData`), `Default`.                                                                                                                  |
+| Columna       | `*jsql.Column` (`define.go`)                                | `Name`, `TypeColumn`, `TypeData` (`et.TypeData`), `Default`, `Template` (solo `TEMPLATE`) y `Validate` (reglas de sus datos, §4.1).                                       |
 | Origen        | `*jsql.From` (`query.go`)                                   | Ubicación de un modelo (`Database`, `Schema`, `Name`, `Table`) y su **alias** `As`.                                                                                           |
 | Campo         | `et.Field` (`et/condition.go`) / `*jsql.Field` (`query.go`) | `et.Field` es la referencia sintáctica (`Source`, `Name`, `As`, `Agg`, `Page`), sin modelo. `jsql.Field` la embebe y le agrega el `From` resuelto, `TypeColumn` y `TypeData`. |
 | Consulta      | `*jsql.Query` (`query.go`)                                  | SQL de tipo consulta (`SELECT`).                                                                                                                                              |
 | Comando       | `*jsql.Command` (`command.go`)                              | SQL de tipo comando: `INSERT`, `UPDATE`, `DELETE`, `UPSERT`, `BULK`.                                                                                                          |
 | Transacción   | `*jsql.Tx` (`db.go`)                                        | Envoltura de `*sql.Tx`; `nil` = transacción propia con auto-commit.                                                                                                           |
 
-Archivos del paquete (17) y qué contiene cada uno:
+Archivos del paquete (18) y qué contiene cada uno:
 
 | Archivo | Contenido |
 |---|---|
@@ -45,6 +45,7 @@ Archivos del paquete (17) y qué contiene cada uno:
 | `program.go` | Programas `steps` (§8.4): pasos, variables, `if`, `for`, subconsultas como valor y `script`. |
 | `describe.go` | Modelos leídos del catálogo de la base (`reflectModel`, `typeDataOf`, `DescribeRows`) para un `from` de una tabla que el proceso no definió. |
 | `template.go` | Columnas `TEMPLATE`: plantillas `{{campo|formato}}` armadas al consultar. |
+| `validate.go` | Reglas de los datos de las columnas (`Column.Validate`): `defineValidate`, `compileRules`, `checkRules`. |
 | `helpers.go` | Constructores de condiciones (`Eq`, `More`, …), `Quoted`, `Bind`, `ArgWithAs`/`ArgWithSchema`, `addAuditLog`. |
 | `series.go` | `Series`: generador de series y códigos. |
 | `wrapper.go` | `Wrapper(db)`, `BindWrapper`, `ToJsMapWrapper`: jsql para los scripts de goja (`jsql.d.ts` lo declara). |
@@ -73,6 +74,8 @@ type Column struct {
     TypeColumn TypeColumn  `json:"type_column"`
     TypeData   et.TypeData `json:"type_data"`
     Default    any         `json:"default"`
+    Template   string      `json:"template,omitempty"` // TEMPLATE: el texto con {{campo|formato}}
+    Validate   et.Json     `json:"validate,omitempty"` // COLUMN, ATTRIB: reglas de validator.ByJson (§4.1)
     model      *Model      `json:"-"`
 }
 ```
@@ -172,9 +175,19 @@ model, err := db.Define(jsql.Define{
 
 `Define` admite además `ForeignKeys`, `Indexes` (con `method: "trgm"` opcional, §6.1), `Required`, `Hiddens`, `OmitUpdates`, `Details` (`DefDetail`), `Masters` (`DefMaster`), `Rollups` (`DefRollup`), `Searches` (`DefSearch`, búsquedas de texto, §6.1), `FullText`, `FullTextLang` y `FullTextLangs` (la búsqueda del modelo, `full_text`, §6.1) y `UserId` (auditoría).
 
-2. **Programática**: `db.NewModel(schema, name, version, userId)` + `DefineColumn`, `DefineAttrib`, `DefineIndex`, `DefinePrimaryKey`, `DefineUnique`, `DefineRequired`, `DefineHidden`, `DefineOmitUpdate`, `DefineForeignKeys`, `DefineDetail`, `DefineMaster`, `DefineRollup`, `DefineCalcFunc`, `DefineCalc`, `DefineSearch`, `DefineSearchLangs`, `DefineFullText`, `DefineFullTextLang`, `DefineSource`, `DefineIdxField`.
+2. **Programática**: `db.NewModel(schema, name, version, userId)` + `DefineColumn`, `DefineAttrib`, `DefineIndex`, `DefinePrimaryKey`, `DefineUnique`, `DefineRequired`, `DefineHidden`, `DefineOmitUpdate`, `DefineValidate`, `DefineForeignKeys`, `DefineDetail`, `DefineMaster`, `DefineRollup`, `DefineCalcFunc`, `DefineCalc`, `DefineSearch`, `DefineSearchLangs`, `DefineFullText`, `DefineFullTextLang`, `DefineSource`, `DefineIdxField`.
 
 3. **Plantillas**: `db.DefineModel(...)` (añade `created_at`, `updated_at`, `status`, `id` PK, `_source`, `_idx`), `db.DefineTenantModel(...)` (+ `tenant_id`), `db.DefineProjectModel(...)` (+ `project_id`).
+
+**Reglas de los datos (`validate`, F-75, 2026-12-17).** Una columna `COLUMN` o `ATTRIB` declara en `Column.Validate` qué datos acepta, con las claves de un campo de `validator.ByJson` (`not_empty`, `is_email`, `is_mobile`, `is_text`, `min`, `max_length`, `pattern`, `values`, `no_sql_injection`…); `jsql` no agrega claves propias:
+
+```json
+{ "name": "email", "type_column": "column", "type_data": "text", "validate": { "not_empty": true, "is_email": true, "max_length": 120 } }
+```
+
+- En código, `model.DefineValidate(name, rules) error` sobre una columna ya definida; unas reglas vacías quitan las que tenía. Sirve también en las columnas de un `DefDetail`.
+- Se compilan una vez, en `Model.rules`: al definir, en `DefineValidate` y al cargar un modelo desde su JSON (`LoadModel`, `LoadDb`); `Replace` las copia. Ahí falla, y no en el primer comando, una regla desconocida, un patrón inválido, una columna que no existe, un tipo de columna que no guarda datos o un `required` (para eso está el `Required` del modelo; para exigir texto, `not_empty`). Como con cualquier error de `Define`, el modelo a medio definir queda registrado en el esquema: el servicio no debe seguir con él.
+- `ToJson` escribe `validate` solo si hay reglas. No crean restricciones en la base: el DDL no cambia. Cuándo se revisan: §7.
 
 ### 4.2 Creación
 
@@ -352,6 +365,12 @@ Reglas:
 - **Filtros**: `Where`/`And`/`Or` reciben `*et.Condition` y admiten el mismo `[]Json` de §6.
 - **Ejecución**: `Exec()`, `ExecTx(tx)` → `et.Items`; `One()`, `OneTx(tx)` → `et.Item`. Con `tx == nil`, el comando abre su propia transacción y hace commit.
 - **Campos únicos**: antes de cada insert y update, `jsql` verifica los campos definidos con `DefineUnique` (sin contar los vacíos) dentro de la transacción del comando, así que también detecta duplicados dentro de un mismo `bulk`. En un update solo revisa el campo si cambia, y excluye la fila que se actualiza por su llave primaria. Un duplicado devuelve `ErrRecordAlreadyExists` con el campo y el valor (`record already exists: email = ana@example.com`), que se puede comprobar con `errors.Is`. El índice único de la base de datos se mantiene como garantía final.
+- **Reglas de los datos** (`Column.Validate`, §4.1): `insert`, `bulk`, `update` y `upsert` las revisan en cada fila después de los triggers _before_ (de Go y scripts) y de restaurar `OmitUpdates`, y antes de generar el SQL; un trigger puede limpiar el dato y lo que él escriba también se revisa. Igual en JSQL, scripts y `QueryUntrusted`.
+  - Un `insert` revisa los campos que vienen; uno ausente no se revisa. Un `update` revisa solo los campos cuyo valor cambia respecto a la fila leída (antes de los triggers), así que una fila antigua con un dato inválido se puede editar en los demás.
+  - Una ruta anidada (`contacto->correo`) revisa el valor de `contacto` como quedaría, con sus otras claves. Una regla en un atributo anidado (`{"name": "contacto->correo", "type_column": "atrib", …}`) revisa ese valor, llegue por la ruta o dentro del objeto entero.
+  - Una columna `TEXT`, `KEY` o `MEMO` con reglas no recibe un objeto ni una lista (`MSG_VALIDATE_NOT_TEXT`), tampoco por una ruta (`email->a`). Números, booleanos, fechas, nulos y `[]byte` pasan a las reglas como llegan. Los demás tipos y las columnas sin reglas no cambian.
+  - El error envuelve `ErrInvalidData` con el mensaje de `validator` (`invalid data: the field email must be a valid email`); se comprueba con `errors.Is`. No se escribe nada y, si el comando abrió su transacción, se revierte con las filas que ya había escrito.
+  - No se revisan `db.Sql`, las filas ya guardadas ni los valores por omisión de la base. Un campo oculto (`Hiddens`) no viene en la fila leída: se revisa siempre que el dato lo traiga, y con una ruta anidada solo se ve esa parte del objeto.
 - **Triggers**: `TriggerFunction func(tx *Tx, old, new et.Json) error` para `Before/After × Insert/Update/Delete` (en `Model` o por `Command`), y scripts JS (`jwf`) registrados con `DefineBeforeInsert(name, code, version)`, `DefineBeforeUpdate(name, code, version)`, etc. (se guardan como `[]*jwf.Script`; uno con el mismo `name` se reemplaza) En el script los registros son `OLD` y `NEW` (`new` es palabra reservada de JavaScript), por ejemplo `NEW.estado = "revisado";`. Un error en un trigger aborta el comando y, si el comando abrió su propia transacción, la revierte.
 - **Campos calculados**: `DefineCalcFunc(name, fn)` en Go y `DefineCalc(name, script)` en JS, que recibe la fila como `item` (por ejemplo `item.inicial = item.name.substring(0, 1);`).
 - **Campos de agrupación** (`template.go`, 2026-11-03): `DefineTemplate(name, plantilla)` o, en un `Define` en JSON, una columna `{"name", "type_column": "template", "type_data": "text", "template": "Código: {{code|upper}}, {{name}}; Clase: {{clase.name|default:\"Sin clase\"}}"}` (se definen al final, después de las relaciones). El texto se arma en Go al leer cada fila, igual en todos los drivers. Un campo de la plantilla es una columna, un atributo, un `rollup` o un `master`/`detail` (con su ruta; en una lista, el primer elemento); vacío o nulo da `""`. Formatos encadenables: `date[:layout]`, `datetime[:layout]` (layouts de Go), `number[:decimales]` y `currency[:decimales]` (`.` de miles, `,` decimal, redondeo desde la mitad), `upper`, `lower` y `default:"texto"`. Sale sin select (todas las columnas) o cuando se pide; si se pide solo, la consulta trae los campos que usa (también una relación) y los quita de la respuesta. No se guarda (en un insert o update se ignora), no se filtra ni se ordena por él (`MSG_TEMPLATE_NOT_FILTERABLE`) y solo aplica a una consulta de un modelo (sin joins). Al definirla se validan sus campos (en un modelo con `SourceField` no estricto un nombre desconocido es un atributo) y formatos (`MSG_TEMPLATE_FIELD_NOT_FOUND`, `MSG_TEMPLATE_FORMAT_UNKNOWN`); una plantilla no usa otra.

@@ -123,11 +123,17 @@ interface JsqlSearchValue {
   lang?: string;
 }
 
+/** Rules the data of a column must meet: the conditions of a field of et/validator ({not_empty: true, is_email: true,
+ * max_length: 120}). `required` does not go here: use the `required` of the model. */
+type JsqlValidate = { [condition: string]: boolean | number | string | any[] };
+
 interface JsqlColumn {
   name: string;
   type_column: JsqlTypeColumn;
   type_data: JsqlTypeData;
   default: any;
+  /** Only when the column has rules (defineValidate). */
+  validate?: JsqlValidate;
 }
 
 /** Reference of a model in a relation or a query. */
@@ -299,6 +305,8 @@ interface JsqlDefine {
     type_column?: JsqlTypeColumn;
     type_data: JsqlTypeData;
     default?: any;
+    /** Only in a column or attrib. */
+    validate?: JsqlValidate;
   }[];
   hiddens?: string[];
   omit_updates?: string[];
@@ -312,6 +320,8 @@ interface JsqlDefine {
       type_column?: JsqlTypeColumn;
       type_data: JsqlTypeData;
       default?: any;
+      /** Only in a column or attrib. */
+      validate?: JsqlValidate;
     }[];
     primary_keys?: { name: string; sorted?: boolean }[];
     indexes?: { name: string; sorted?: boolean }[];
@@ -444,6 +454,8 @@ interface JsqlModel {
     onUpdateCascade: boolean,
   ): JsqlDetail | null;
   defineOmitUpdate(...names: string[]): JsqlModel;
+  /** Rules every command checks on the column before writing it ({} removes them); throws when a rule is not valid. */
+  defineValidate(name: string, rules: JsqlValidate): JsqlModel;
   defineHidden(...names: string[]): JsqlModel;
   defineModel(): JsqlModel;
   /** where filters `to`, joined to the keys with AND (an `or` keeps them); `{field: "x"}` (field("x")) reads x from the row. */

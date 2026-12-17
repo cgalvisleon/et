@@ -37,6 +37,10 @@ tx.rollback();
 out.rolledBack = clients.where(jsql.eq("id", "c3")).exists();
 try { db.getModel(S, "nope"); out.thrown = false; } catch (e) { out.thrown = true; }
 out.modelName = clients.toJson().name;
+out.validate = clients.defineValidate("name", {max_length: 5}).toJson().columns.find(c => c.name === "name").validate.max_length;
+try { clients.defineValidate("name", {nope: true}); out.validateUnknown = "accepted"; } catch (e) { out.validateUnknown = "thrown"; }
+try { clients.insert({id: "c4", name: "Maximiliano"}).exec(); out.validateInsert = "accepted"; } catch (e) { out.validateInsert = e.message.startsWith("invalid data: "); }
+clients.defineValidate("name", {});
 out.query = db.query({from: S + ".w_clients", where: [{"id": {"eq": "c2"}}]}).result[0].name;
 // Relations of the model
 const details = clients.getDetails();
@@ -178,6 +182,9 @@ func TestWrapper(t *testing.T) {
 				"rolledBack":         false,
 				"thrown":             true,
 				"modelName":          "w_clients",
+				"validate":           float64(5),
+				"validateUnknown":    "thrown",
+				"validateInsert":     true,
 				"query":              "Luis",
 				"other":              float64(7),
 				"connFile":           "first.db",

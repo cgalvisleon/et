@@ -1,10 +1,12 @@
 package jwf
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/cgalvisleon/et/et"
+	"github.com/cgalvisleon/et/validator"
 )
 
 /**
@@ -111,5 +113,51 @@ func TestScriptTimeout(t *testing.T) {
 	}
 	if value, _, err := Run("1 + 1", nil); err != nil || value != int64(2) {
 		t.Errorf("a short script: %v %v", value, err)
+	}
+}
+
+/**
+* TestValidatorInScript: The error of the validator binding reaches the catch of the script, and what is right passes
+**/
+func TestValidatorInScript(t *testing.T) {
+	code := `
+		const errorOf = (check) => { try { check(); return ""; } catch (e) { return e.message; } };
+		const safe = () => validator().strict().field("name").isName().field("note").noSqlInjection().noCode();
+		const byJson = {strict: true, fields: {phone: {is_mobile: true}, tags: {no_sql_injection: true}}};
+		[
+			errorOf(() => safe().validate({name: "José", note: {text: "O'Brien", tags: ["select a product", 5, null]}})),
+			errorOf(() => validator(byJson).validate({phone: "+573001234567", tags: ["a"]})),
+			errorOf(() => safe().validate({name: "Ana1"})),
+			errorOf(() => safe().validate({note: {tags: ["x'; DROP TABLE t; --"]}})),
+			errorOf(() => safe().validate({note: "<script>"})),
+			errorOf(() => safe().validate({role: "admin"})),
+			errorOf(() => validator(byJson).validate({phone: "6011234567"})),
+			errorOf(() => validator(byJson).validate({tags: ["' OR 1=1"]})),
+			errorOf(() => validator().field("user").noCode().validate({user: ctx.user})),
+			errorOf(() => validator().field("text").isText().validate(ctx)),
+		];
+	`
+	value, err := RunCode(code, et.Json{"text": "DROP TABLE t", "user": et.Json{"name": "Ana"}}, Bindings(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"", "",
+		fmt.Sprintf(validator.MSG_VALIDATOR_NAME, "name"),
+		fmt.Sprintf(validator.MSG_VALIDATOR_SQL_INJECTION, "note"),
+		fmt.Sprintf(validator.MSG_VALIDATOR_CODE, "note"),
+		fmt.Sprintf(validator.MSG_VALIDATOR_UNKNOWN_FIELD, "role"),
+		fmt.Sprintf(validator.MSG_VALIDATOR_MOBILE, "phone"),
+		fmt.Sprintf(validator.MSG_VALIDATOR_SQL_INJECTION, "tags"),
+		"",
+		fmt.Sprintf(validator.MSG_VALIDATOR_TEXT, "text"),
+	}
+	got, _ := value.([]any)
+	if len(got) != len(want) {
+		t.Fatalf("value = %v (%T)", value, value)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("%d: %q; want %q", i, got[i], want[i])
+		}
 	}
 }

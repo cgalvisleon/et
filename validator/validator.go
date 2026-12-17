@@ -3,10 +3,12 @@ package validator
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cgalvisleon/et/et"
 	"github.com/cgalvisleon/et/utility"
@@ -24,6 +26,9 @@ type Condition struct {
 	isSpecialCharacters bool
 	isEmail             bool
 	isPhone             bool
+	formats             map[string]bool
+	noSqlInjection      bool
+	noCode              bool
 	min                 float64
 	max                 float64
 	hasMin              bool
@@ -46,6 +51,7 @@ type Field struct {
 type Validator struct {
 	Fields   map[string]*Field
 	notEmpty bool
+	strict   bool
 }
 
 /**
@@ -64,6 +70,15 @@ func New() *Validator {
 **/
 func (s *Validator) NotEmpty() *Validator {
 	s.notEmpty = true
+	return s
+}
+
+/**
+* Strict: Reject the data that brings a key without a field in the validator.
+* @return *Validator
+**/
+func (s *Validator) Strict() *Validator {
+	s.strict = true
 	return s
 }
 
@@ -138,7 +153,7 @@ func (s *Condition) IsSpecialCharacters() *Condition {
 }
 
 /**
-* IsEmail: Require the string value to be a valid email address.
+* IsEmail: Require the string value to be a valid email address; an empty text fails even if the field is not required.
 * @return *Condition
 **/
 func (s *Condition) IsEmail() *Condition {
@@ -147,7 +162,7 @@ func (s *Condition) IsEmail() *Condition {
 }
 
 /**
-* IsPhone: Require the string value to be a valid phone number.
+* IsPhone: Require the string value to be a phone of exactly 10 digits (IsMobile for mobiles and +57).
 * @return *Condition
 **/
 func (s *Condition) IsPhone() *Condition {
@@ -187,7 +202,7 @@ func (s *Condition) Between(min, max float64) *Condition {
 }
 
 /**
-* MinLength: Set the minimum length for the validator.
+* MinLength: Set the minimum length: characters of a text, items of a list, keys of an object.
 * @param minLength int
 * @return *Validator
 **/
@@ -197,7 +212,7 @@ func (s *Condition) MinLength(minLength int) *Condition {
 }
 
 /**
-* MaxLength: Set the maximum length for the validator.
+* MaxLength: Set the maximum length: characters of a text, items of a list, keys of an object.
 * @param maxLength int
 * @return *Validator
 **/
@@ -231,7 +246,7 @@ func (s *Condition) Values(values ...any) *Condition {
 }
 
 /**
-* validate: Validate the value by its type and then against the allowed values.
+* validate: Validate the value by its type, then its formats, the SQL and code it carries and the allowed values.
 * @param value any
 * @return bool, error
 **/
@@ -239,6 +254,12 @@ func (s *Condition) validate(value any) (bool, error) {
 	ok, err := s.validateType(value)
 	if !ok || err != nil {
 		return ok, err
+	}
+	if err := s.validateFormats(value); err != nil {
+		return false, err
+	}
+	if err := s.validateSafe(value); err != nil {
+		return false, err
 	}
 	return s.validateValues(value)
 }
@@ -253,26 +274,36 @@ func (s *Condition) validateValues(value any) (bool, error) {
 		return true, nil
 	}
 
-	items := []any{value}
-	switch v := value.(type) {
-	case []string:
-		items = toAny(v)
-	case []int:
-		items = toAny(v)
-	case []float64:
-		items = toAny(v)
-	case []any:
-		items = v
+	switch value.(type) {
 	case et.Json, map[string]any, []et.Json, []byte:
 		return true, nil
 	}
 
-	for _, item := range items {
+	for _, item := range itemsOf(value) {
 		if !slices.ContainsFunc(s.values, func(allowed any) bool { return sameValue(item, allowed) }) {
 			return false, fmt.Errorf(MSG_VALIDATOR_VALUES, s.name, s.values)
 		}
 	}
 	return true, nil
+}
+
+/**
+* itemsOf: The items of a list, or the value alone if it is not one.
+* @param value any
+* @return []any
+**/
+func itemsOf(value any) []any {
+	switch v := value.(type) {
+	case []string:
+		return toAny(v)
+	case []int:
+		return toAny(v)
+	case []float64:
+		return toAny(v)
+	case []any:
+		return v
+	}
+	return []any{value}
 }
 
 /**
@@ -379,11 +410,21 @@ func (s *Condition) validateString(value string) (bool, error) {
 		return false, fmt.Errorf(MSG_VALIDATOR_REQUIRED, s.name)
 	} else if s.notEmpty && strings.TrimSpace(value) == "" {
 		return false, fmt.Errorf(MSG_VALIDATOR_NOT_EMPTY, s.name)
-	} else if s.minLength > 0 && len(value) < s.minLength {
+	} else if s.minLength > 0 && utf8.RuneCountInString(value) < s.minLength {
 		return false, fmt.Errorf(MSG_VALIDATOR_MIN_LENGTH, s.name, s.minLength)
-	} else if s.maxLength > 0 && len(value) > s.maxLength {
+	} else if s.maxLength > 0 && utf8.RuneCountInString(value) > s.maxLength {
 		return false, fmt.Errorf(MSG_VALIDATOR_MAX_LENGTH, s.name, s.maxLength)
-	} else if s.patternErr != nil {
+	}
+	return s.validateText(value)
+}
+
+/**
+* validateText: The conditions on what a text says; on a list they apply to each of its texts.
+* @param value string
+* @return bool, error
+**/
+func (s *Condition) validateText(value string) (bool, error) {
+	if s.patternErr != nil {
 		return false, s.patternErr
 	} else if s.re != nil && !s.re.MatchString(value) {
 		return false, fmt.Errorf(MSG_VALIDATOR_PATTERN, s.name, s.pattern)
@@ -393,7 +434,7 @@ func (s *Condition) validateString(value string) (bool, error) {
 		return false, fmt.Errorf(MSG_VALIDATOR_NUMBERS, s.name)
 	} else if s.isSpecialCharacters && !specialCharPattern.MatchString(value) {
 		return false, fmt.Errorf(MSG_VALIDATOR_SPECIAL_CHARACTERS, s.name)
-	} else if s.isEmail && !utility.ValidEmail(value) {
+	} else if s.isEmail && !emailPattern.MatchString(value) {
 		return false, fmt.Errorf(MSG_VALIDATOR_EMAIL, s.name)
 	} else if s.isPhone && !utility.ValidPhone(value) {
 		return false, fmt.Errorf(MSG_VALIDATOR_PHONE, s.name)
@@ -501,12 +542,12 @@ func (s *Condition) validateArrayLength(length int) (bool, error) {
 }
 
 /**
-* validateArrayString: Validate the array of strings value using the validator.
+* validateArrayString: Validate the length of a list of texts and then each text.
 * @param value []string
 * @return bool, error
 **/
 func (s *Condition) validateArrayString(value []string) (bool, error) {
-	return s.validateArrayLength(len(value))
+	return s.validateArrayAny(toAny(value))
 }
 
 /**
@@ -528,12 +569,24 @@ func (s *Condition) validateFloats(value []float64) (bool, error) {
 }
 
 /**
-* validateArrayAny: Validate a generic array value (e.g. []any from a decoded JSON array) using the validator.
+* validateArrayAny: Validate the length of a generic list (e.g. []any from a decoded JSON array) and then its texts.
 * @param value []any
 * @return bool, error
 **/
 func (s *Condition) validateArrayAny(value []any) (bool, error) {
-	return s.validateArrayLength(len(value))
+	if ok, err := s.validateArrayLength(len(value)); !ok {
+		return false, err
+	}
+	for _, item := range value {
+		text, isText := item.(string)
+		if !isText {
+			continue
+		}
+		if ok, err := s.validateText(text); !ok {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 /**
@@ -546,30 +599,80 @@ func (s *Condition) Validate(value et.Json) (bool, error) {
 }
 
 /**
-* Validate: Validate the json value using the validator.
+* Validate: Validate the json value using the validator. Fields go in alphabetical order, so the same data always gives
+* the same error.
 * @param value et.Json
-* @return bool
+* @return bool, error
 **/
 func (s *Validator) Validate(value et.Json) (bool, error) {
 	if s.notEmpty && value.IsEmpty() {
 		return false, errors.New(MSG_VALIDATOR_EMPTY)
 	}
+
+	names := sortedKeys(s.Fields)
 	// A required field that does not come in the json fails like an empty one
-	for key, field := range s.Fields {
-		if _, exists := value[key]; !exists && field.Condition.required {
-			return false, fmt.Errorf(MSG_VALIDATOR_REQUIRED, key)
+	for _, name := range names {
+		if _, exists := value[name]; !exists && s.Fields[name].Condition.required {
+			return false, fmt.Errorf(MSG_VALIDATOR_REQUIRED, name)
 		}
 	}
-	for key, val := range value {
-		field, exists := s.Fields[key]
+	if err := s.validateKeys(value); err != nil {
+		return false, err
+	}
+	for _, name := range names {
+		val, exists := value[name]
 		if !exists {
 			continue
 		}
-
-		ok, err := field.Condition.validate(val)
-		if !ok || err != nil {
+		if ok, err := s.Fields[name].Condition.validate(val); !ok || err != nil {
 			return false, err
 		}
 	}
 	return true, nil
+}
+
+/**
+* ValidateFields: Validate only these fields of the json value, as Validate does with each one. A name that is not in
+* the value or has no conditions passes; NotEmpty and Strict, which look at the whole json, are not checked.
+* @param value et.Json, names ...string
+* @return bool, error
+**/
+func (s *Validator) ValidateFields(value et.Json, names ...string) (bool, error) {
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		val, exists := value[name]
+		field, hasField := s.Fields[name]
+		if !exists || !hasField {
+			continue
+		}
+		if ok, err := field.Condition.validate(val); !ok || err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+/**
+* validateKeys: With Strict, fails on the first key of the data without a field.
+* @param value et.Json
+* @return error
+**/
+func (s *Validator) validateKeys(value et.Json) error {
+	if !s.strict {
+		return nil
+	}
+	for _, key := range sortedKeys(value) {
+		if _, exists := s.Fields[key]; !exists {
+			return fmt.Errorf(MSG_VALIDATOR_UNKNOWN_FIELD, key)
+		}
+	}
+	return nil
+}
+
+/**
+* sortedKeys: The keys of a map in alphabetical order.
+* @param values map[string]T
+* @return []string
+**/
+func sortedKeys[T any](values map[string]T) []string {
+	return slices.Sorted(maps.Keys(values))
 }

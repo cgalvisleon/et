@@ -149,7 +149,7 @@ func targets() []target {
 				RecordLimit: 1000,
 			},
 			schema:  oraUser,
-			cleanup: oracleDrops(oraUser, "transfers", "subscriptions", "clients", "plans", "budgets", "evaluates", "products", "legacy", "articles", "notext"),
+			cleanup: oracleDrops(oraUser, "transfers", "subscriptions", "clients", "plans", "budgets", "evaluates", "products", "legacy", "articles", "notext", "validated_phones", "validated"),
 		},
 		{
 			name: "mysql",

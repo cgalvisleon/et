@@ -591,6 +591,12 @@ func wrapModel(m *Model) map[string]any {
 			return wrapDetail(m.DefineForeignKeys(toModel(to), keys, onDeleteCascade, onUpdateCascade))
 		},
 		"defineOmitUpdate": func(names ...string) map[string]any { return chain(m.DefineOmitUpdate(names...)) },
+		"defineValidate": func(name string, rules et.Json) (map[string]any, error) {
+			if err := m.DefineValidate(name, rules); err != nil {
+				return nil, err
+			}
+			return self, nil
+		},
 		"defineHidden": func(names ...string) map[string]any {
 			m.DefineHidden(names...)
 			return self

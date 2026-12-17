@@ -7,6 +7,11 @@ import (
 	"github.com/cgalvisleon/et/strs"
 )
 
+var (
+	namePattern = regexp.MustCompile(`^[\p{L}\p{M} '‘’.-]*\p{L}[\p{L}\p{M} '‘’.-]*$`)
+	uuidPattern = regexp.MustCompile(`^(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+)
+
 /**
 * validate
 * @param expr, value string
@@ -74,12 +79,12 @@ func ValidNum(val float64, notIn []float64) bool {
 }
 
 /**
-* ValidName
+* ValidName: Whether the whole text is a name: letters of any language, spaces, ' ‘ ’ - and ., with at least one letter.
 * @param val string
 * @return bool
 **/
 func ValidName(val string) bool {
-	return validate(`^[a-zA-Z\s\']+`, val)
+	return namePattern.MatchString(val)
 }
 
 /**
@@ -106,7 +111,7 @@ func ValidPhone(val string) bool {
 * @return bool
 **/
 func ValidUUID(val string) bool {
-	return validate(`^(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, val)
+	return uuidPattern.MatchString(val)
 }
 
 /**

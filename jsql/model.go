@@ -32,8 +32,9 @@ type CalcFunction func(tx *Tx, data et.Json)
 *
 * Concurrency (the one place for these rules):
 *   - DB.muSchemas guards DB.Schemas and DB.muAudit the DB audit log; getModel never creates a schema.
-*   - Model.muDef serializes definitions. Columns, Details, Masters, Rollups, Searches and the calcs are copy on
-*     write (defineColumn, defineDetail, defineMaster, defineRollup, defineSearch, defineCalc, defineCalcFunc, withEntry):
+*   - Model.muDef serializes definitions. Columns, Details, Masters, Rollups, Searches, the calcs and the rules are
+*     copy on write (defineColumn, defineDetail, defineMaster, defineRollup, defineSearch, defineCalc, defineCalcFunc,
+*     defineValidate, withEntry):
 *     a query that already read them keeps a consistent value, because the drivers read without locks.
 *   - Not copy on write yet (append in place, without muDef): Indexes, PrimaryKeys, Unique, Required,
 *     ForeignKeys, Hiddens, OmitUpdates, IdxField and the before/after trigger scripts. Define them before the
@@ -77,6 +78,7 @@ type Model struct {
 	isChanged     bool                    `json:"-"`
 	calcs         map[string]CalcFunction `json:"-"`
 	calcScripts   map[string]string       `json:"-"`
+	rules         *columnRules            `json:"-"` // the Validate of the columns, compiled; nil: none
 	beforeInserts []TriggerFunction       `json:"-"`
 	beforeUpdates []TriggerFunction       `json:"-"`
 	beforeDeletes []TriggerFunction       `json:"-"`
@@ -130,6 +132,11 @@ func (s *Model) UnmarshalJSON(data []byte) error {
 * @return void
 **/
 func (s *Model) up(schema *Schema) error {
+	rules, err := compileRules(s.Columns)
+	if err != nil {
+		return err
+	}
+	s.rules = rules
 	s.schema = schema
 	s.database = schema.database
 	s.IsDebug = schema.isDebug
@@ -237,6 +244,7 @@ func (s *Model) Replace(other *Model) {
 	s.isChanged = other.isChanged
 	s.calcs = other.calcs
 	s.calcScripts = other.calcScripts
+	s.rules = other.rules
 	s.beforeInserts = other.beforeInserts
 	s.beforeUpdates = other.beforeUpdates
 	s.beforeDeletes = other.beforeDeletes

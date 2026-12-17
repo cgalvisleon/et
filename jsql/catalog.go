@@ -15,7 +15,7 @@ import (
 //
 //	#   Sección                         Cantidad
 //	1   Conexión y base de datos        18
-//	2   Definición de modelos (DDL)     29
+//	2   Definición de modelos (DDL)     30
 //	3   Relaciones y campos calculados  21
 //	4   Consultas                       50
 //	5   Condiciones                     19
@@ -25,7 +25,7 @@ import (
 //	9   Series                          10
 //	10  Auditoría                       3
 //	11  Utilidades                      30
-//	    Total                           224
+//	    Total                           225
 //
 // Exportan directo, fuera de este archivo, lo que es de su propio archivo: connection.go (los tipos de
 // conexión, ConnectionFromJson, TimeoutContext, Tester, TestConnection, Probe, RootAttribs, AttribsAtRoot), wrapper.go (Wrapper,
@@ -213,7 +213,7 @@ func DropDB(db *DB, timeout ...time.Duration) error {
 }
 
 // =============================================================================
-// 2. Definición de modelos (DDL) (29)
+// 2. Definición de modelos (DDL) (30)
 // =============================================================================
 
 /**
@@ -391,6 +391,17 @@ func (s *Model) DefineRequired(name string, tp et.TypeData, defaultValue any) *I
 **/
 func (s *Model) DefineOmitUpdate(names ...string) *Model {
 	return s.defineOmitUpdate(names...)
+}
+
+/**
+* DefineValidate: Sets the rules of et/validator (the keys of a field of validator.ByJson: is_email, max_length…) that
+* the data written in a column or attribute must meet. Every command checks them after its before triggers; an update,
+* only on the fields that change. Empty rules remove them.
+* @param name string, rules et.Json
+* @return error: an unknown rule, an invalid pattern, required, or a column that does not store data
+**/
+func (s *Model) DefineValidate(name string, rules et.Json) error {
+	return s.defineValidate(name, rules)
 }
 
 /**

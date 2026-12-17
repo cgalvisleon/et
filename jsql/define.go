@@ -789,6 +789,7 @@ type Column struct {
 	TypeData   et.TypeData `json:"type_data"`
 	Default    any         `json:"default"`
 	Template   string      `json:"template,omitempty"` // TEMPLATE: the text with {{field|format}} it builds
+	Validate   et.Json     `json:"validate,omitempty"` // COLUMN, ATTRIB: the rules of validator.ByJson its data must meet (DefineValidate)
 	model      *Model      `json:"-"`
 }
 
@@ -814,6 +815,9 @@ func (s *Column) toJson() et.Json {
 	}
 	if s.Template != "" {
 		result["template"] = s.Template
+	}
+	if len(s.Validate) > 0 {
+		result["validate"] = s.Validate
 	}
 	return result
 }

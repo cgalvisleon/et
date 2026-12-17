@@ -784,6 +784,7 @@ func Probe(ctx context.Context, db *sql.DB, query string) error {
 var (
 	ErrRecordAlreadyExists = errors.New("record already exists")
 	ErrUpsertWhereRequired = errors.New("upsert requires a where")
+	ErrInvalidData         = errors.New("invalid data") // a value that does not meet the rules of its column (Column.Validate)
 )
 
 type ConnectParams struct {

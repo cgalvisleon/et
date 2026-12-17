@@ -432,6 +432,7 @@ func (s *Command) insert(tx *Tx) (et.Items, error) {
 	result := et.NewItems([]et.Json{})
 	items := s.Data
 	model := s.model
+	rules := model.rules
 	for _, new := range items {
 		s.New = new
 
@@ -453,6 +454,10 @@ func (s *Command) insert(tx *Tx) (et.Items, error) {
 				return et.Items{}, err
 			}
 			s.Old, s.New = old, new
+		}
+
+		if err := checkRules(rules, nil, s.New); err != nil {
+			return et.Items{}, err
 		}
 
 		sql, err := s.db.command(s)
@@ -513,7 +518,9 @@ func (s *Command) update(tx *Tx) (et.Items, error) {
 	}
 
 	data := model.withoutOmitUpdates(s.Data[0])
+	rules := model.rules
 	for _, old := range current.Result {
+		stored := ruledValues(rules, old)
 		s.Old = old
 		s.New = s.Old.Clone()
 		maps.Copy(s.New, data)
@@ -531,6 +538,10 @@ func (s *Command) update(tx *Tx) (et.Items, error) {
 			s.Old, s.New = old, new
 		}
 		model.restoreOmitUpdates(s.Old, s.New)
+
+		if err := checkRules(rules, stored, s.New); err != nil {
+			return et.Items{}, err
+		}
 
 		sql, err := s.db.command(s)
 		if err != nil {

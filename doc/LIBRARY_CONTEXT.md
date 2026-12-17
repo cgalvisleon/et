@@ -91,7 +91,7 @@ q := queue.New[T](size, maxEvents, period, handler)
 - **Handlers delgados**: `api.Item(status, fn)` / `api.List(fn)` envuelven funciones `func(r, body) (et.Item, error)`.
 - **Modelos con `_source`**: los campos opcionales viven como atributos JSON; no hace falta migrar columnas.
 - **Comandos con límite**: `Update`/`Delete` afectan hasta `DB_RECORD_LIMIT` (1000); `Limit(0)` = todas.
-- **Errores comparables**: `errors.Is(err, jsql.ErrRecordAlreadyExists)`.
+- **Errores comparables**: `errors.Is(err, jsql.ErrRecordAlreadyExists)`, `errors.Is(err, jsql.ErrInvalidData)` (un dato que no cumple el `Validate` de su columna).
 
 # Anti Patterns
 

@@ -516,6 +516,13 @@ func (s *DB) define(define Define) (*Model, error) {
 		define.Version = 1
 	}
 
+	defRules := func(model *Model, def Column) error {
+		if len(def.Validate) == 0 {
+			return nil
+		}
+		return model.defineValidate(def.Name, def.Validate)
+	}
+
 	defColumns := func(model *Model, def Column) (*Column, error) {
 		if def.Name == "" {
 			return nil, fmt.Errorf(MSG_COLUMN_NAME_REQUIRED, "name")
@@ -527,7 +534,7 @@ func (s *DB) define(define Define) (*Model, error) {
 			return nil, fmt.Errorf(MSG_TYPE_DATA_REQUIRED, "type_data")
 		}
 		result := model.defineColumn(def.Name, def.TypeColumn, def.TypeData, def.Default)
-		return result, nil
+		return result, defRules(model, def)
 	}
 
 	result := s.NewModel(define.Schema, define.Name, define.Version, define.UserId)
@@ -686,6 +693,9 @@ func (s *DB) define(define Define) (*Model, error) {
 
 	for _, column := range templates {
 		if _, err := result.DefineTemplate(column.Name, column.Template); err != nil {
+			return nil, err
+		}
+		if err := defRules(result, column); err != nil {
 			return nil, err
 		}
 	}

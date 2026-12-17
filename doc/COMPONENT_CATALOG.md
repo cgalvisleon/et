@@ -1179,6 +1179,7 @@ func (s *Model) DefineRequired(name string, tp et.TypeData, defaultValue any) *I
 func (s *Model) DefineRollup(name string, to *Model, keys map[string]string, selects []string, operation RollupOperation, where ...*et.Condition) (*Rollups, error)
 func (s *Model) DefineSource() *Column
 func (s *Model) DefineUnique(name string, tp et.TypeData, defaultValue any) *Index
+func (s *Model) DefineValidate(name string, rules et.Json) error
 func (s *Model) Delete() *Command
 func (s *Model) Detail(name string) (*Model, bool)
 func (s *Model) First(n int) (et.Items, error)
@@ -2319,18 +2320,31 @@ Validación fluida de `et.Json` (mensajes según `LANG`).
 Funciones y métodos:
 
 ```go
+func IsCode(text string) bool
+func IsSQL(text string) bool
 func Wrapper() func(def ...et.Json) (map[string]any, error)
 func (s *Condition) Between(min, max float64) *Condition
 func (s *Condition) Field(name string) *Condition
+func (s *Condition) IsDate() *Condition
 func (s *Condition) IsEmail() *Condition
+func (s *Condition) IsIdentifier() *Condition
 func (s *Condition) IsLetters() *Condition
+func (s *Condition) IsMobile() *Condition
+func (s *Condition) IsName() *Condition
 func (s *Condition) IsNumbers() *Condition
 func (s *Condition) IsPhone() *Condition
+func (s *Condition) IsSlug() *Condition
 func (s *Condition) IsSpecialCharacters() *Condition
+func (s *Condition) IsTableName() *Condition
+func (s *Condition) IsText() *Condition
+func (s *Condition) IsUrl() *Condition
+func (s *Condition) IsUuid() *Condition
 func (s *Condition) Max(max float64) *Condition
 func (s *Condition) MaxLength(maxLength int) *Condition
 func (s *Condition) Min(min float64) *Condition
 func (s *Condition) MinLength(minLength int) *Condition
+func (s *Condition) NoCode() *Condition
+func (s *Condition) NoSqlInjection() *Condition
 func (s *Condition) NotEmpty() *Condition
 func (s *Condition) Pattern(pattern string) *Condition
 func (s *Condition) Required() *Condition
@@ -2341,8 +2355,10 @@ func New() *Validator
 func (s *Validator) ByJson(params et.Json) (*Validator, error)
 func (s *Validator) Field(name string) *Condition
 func (s *Validator) NotEmpty() *Validator
+func (s *Validator) Strict() *Validator
 func (s *Validator) ToJson() et.Json
 func (s *Validator) Validate(value et.Json) (bool, error)
+func (s *Validator) ValidateFields(value et.Json, names ...string) (bool, error)
 ```
 
 ## `xls`

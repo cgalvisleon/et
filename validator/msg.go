@@ -21,6 +21,19 @@ var (
 	MSG_VALIDATOR_UNKNOWN_CONDITION  = "the field %s has an unknown condition %s"
 	MSG_VALIDATOR_INVALID_PATTERN    = "the field %s has an invalid pattern %s"
 	MSG_VALIDATOR_VALUES             = "the field %s must be one of %v"
+	MSG_VALIDATOR_MOBILE             = "the field %s must be a valid mobile number"
+	MSG_VALIDATOR_NAME               = "the field %s can only have letters, spaces, ' - and ."
+	MSG_VALIDATOR_TEXT               = "the field %s has characters that are not allowed, or SQL, code or commands"
+	MSG_VALIDATOR_URL                = "the field %s must be a valid http or https address"
+	MSG_VALIDATOR_UUID               = "the field %s must be a valid UUID"
+	MSG_VALIDATOR_DATE               = "the field %s must be a valid date (2006-01-02 or 2006-01-02T15:04:05Z)"
+	MSG_VALIDATOR_SLUG               = "the field %s can only have lowercase letters and digits joined by - or _"
+	MSG_VALIDATOR_IDENTIFIER         = "the field %s can only have letters, digits and _, without starting with a digit"
+	MSG_VALIDATOR_TABLE_NAME         = "the field %s must be a table name (table or schema.table)"
+	MSG_VALIDATOR_SQL_INJECTION      = "the field %s cannot contain SQL"
+	MSG_VALIDATOR_CODE               = "the field %s cannot contain code or commands"
+	MSG_VALIDATOR_TOO_DEEP           = "the field %s is nested too deeply to be checked"
+	MSG_VALIDATOR_UNKNOWN_FIELD      = "the field %s is not allowed"
 )
 
 func init() {
@@ -45,5 +58,18 @@ func init() {
 		MSG_VALIDATOR_UNKNOWN_CONDITION = "el campo %s tiene una condición desconocida %s"
 		MSG_VALIDATOR_INVALID_PATTERN = "el campo %s tiene un patrón inválido %s"
 		MSG_VALIDATOR_VALUES = "el campo %s debe ser uno de %v"
+		MSG_VALIDATOR_MOBILE = "el campo %s debe ser un celular válido"
+		MSG_VALIDATOR_NAME = "el campo %s solo puede tener letras, espacios, ' - y ."
+		MSG_VALIDATOR_TEXT = "el campo %s tiene caracteres no permitidos, o SQL, código o comandos"
+		MSG_VALIDATOR_URL = "el campo %s debe ser una dirección http o https válida"
+		MSG_VALIDATOR_UUID = "el campo %s debe ser un UUID válido"
+		MSG_VALIDATOR_DATE = "el campo %s debe ser una fecha válida (2006-01-02 o 2006-01-02T15:04:05Z)"
+		MSG_VALIDATOR_SLUG = "el campo %s solo puede tener minúsculas sin tilde y números unidos por - o _"
+		MSG_VALIDATOR_IDENTIFIER = "el campo %s solo puede tener letras sin tilde, números y _, sin empezar por un número"
+		MSG_VALIDATOR_TABLE_NAME = "el campo %s debe ser un nombre de tabla (tabla o esquema.tabla)"
+		MSG_VALIDATOR_SQL_INJECTION = "el campo %s no puede contener SQL"
+		MSG_VALIDATOR_CODE = "el campo %s no puede contener código ni comandos"
+		MSG_VALIDATOR_TOO_DEEP = "el campo %s tiene demasiados niveles para revisarlo"
+		MSG_VALIDATOR_UNKNOWN_FIELD = "el campo %s no está permitido"
 	}
 }

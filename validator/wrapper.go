@@ -33,7 +33,7 @@ func Wrapper() func(def ...et.Json) (map[string]any, error) {
 }
 
 /**
-* wrapValidator: A *Validator for a script: notEmpty, field, byJson, validate (true, or throws why not), isValid (true
+* wrapValidator: A *Validator for a script: notEmpty, strict, field, byJson, validate (true, or throws why not), isValid (true
 * or false, never throws), errorOf (why not, or ""), toJson
 * @param s *Validator
 * @return map[string]any
@@ -43,6 +43,10 @@ func wrapValidator(s *Validator) map[string]any {
 	result = map[string]any{
 		"notEmpty": func() map[string]any {
 			s.NotEmpty()
+			return result
+		},
+		"strict": func() map[string]any {
+			s.Strict()
 			return result
 		},
 		"field": func(name string) map[string]any {
@@ -104,6 +108,17 @@ func wrapCondition(s *Condition) map[string]any {
 		"isSpecialCharacters": rule(func() { s.IsSpecialCharacters() }),
 		"isEmail":             rule(func() { s.IsEmail() }),
 		"isPhone":             rule(func() { s.IsPhone() }),
+		"isMobile":            rule(func() { s.IsMobile() }),
+		"isName":              rule(func() { s.IsName() }),
+		"isText":              rule(func() { s.IsText() }),
+		"isUrl":               rule(func() { s.IsUrl() }),
+		"isUuid":              rule(func() { s.IsUuid() }),
+		"isDate":              rule(func() { s.IsDate() }),
+		"isSlug":              rule(func() { s.IsSlug() }),
+		"isIdentifier":        rule(func() { s.IsIdentifier() }),
+		"isTableName":         rule(func() { s.IsTableName() }),
+		"noSqlInjection":      rule(func() { s.NoSqlInjection() }),
+		"noCode":              rule(func() { s.NoCode() }),
 		"min":                 number(func(value float64) { s.Min(value) }),
 		"max":                 number(func(value float64) { s.Max(value) }),
 		"minLength":           length(func(value int) { s.MinLength(value) }),

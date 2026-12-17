@@ -4,6 +4,7 @@
 //
 //	go run ./cmd/jstore              # en un directorio temporal que se borra al final
 //	go run ./cmd/jstore -dir ./data  # en ./data, que queda para mirarlo
+//	go run ./cmd/jstore -assets      # carga ja_assets.assets de josephine en el store js_asset (assets.go)
 package main
 
 import (
@@ -18,7 +19,19 @@ import (
 
 func main() {
 	dir := flag.String("dir", "", "directorio del store (vacío = uno temporal)")
+	assets := flag.Bool("assets", false, "carga una tabla de PostgreSQL en un store y mide la escritura")
+	dbName := flag.String("db", "josephine", "base de PostgreSQL de -assets")
+	schema := flag.String("schema", "ja_assets", "esquema de la tabla de -assets")
+	table := flag.String("table", "assets", "tabla de -assets")
+	model := flag.String("model", "js_asset", "nombre del store de -assets")
+	workers := flag.Int("workers", 256, "escritores concurrentes de -assets")
+	page := flag.Int("page", 10000, "filas por página leída de -assets")
 	flag.Parse()
+
+	if *assets {
+		runAssets(assetsConfig{Dir: *dir, DB: *dbName, Schema: *schema, Table: *table, Model: *model, Workers: *workers, Page: *page})
+		return
+	}
 
 	if *dir == "" {
 		tmp, err := os.MkdirTemp("", "jstore-")

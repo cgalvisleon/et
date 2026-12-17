@@ -457,7 +457,7 @@ _ = s.Delete(id)
 _ = s.Compact(false)
 ```
 
-`go run ./cmd/jstore` runs the whole API in a temporary directory (`-dir ./data` keeps it). The file formats and rules are in `jstore/doc.go`.
+`go run ./cmd/jstore` runs the whole API in a temporary directory (`-dir ./data` keeps it). `go run ./cmd/jstore -assets` copies the table `ja_assets.assets` of the local `josephine` database (connection from `DB_*` in `.env`) into the store `js_asset` with 256 concurrent writers and prints the write time, Insert/s, MB/s and the Insert latency (p50, p99, max); `-db`, `-schema`, `-table`, `-model`, `-workers`, `-page` change it. The file formats and rules are in `jstore/doc.go`.
 
 ### Workflows with `jwf`
 

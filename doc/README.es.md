@@ -434,7 +434,7 @@ _ = s.Delete(id)
 _ = s.Compact(false)
 ```
 
-`go run ./cmd/jstore` recorre toda la API en un directorio temporal (`-dir ./data` lo conserva). Los formatos de archivo y las reglas están en `jstore/doc.go`.
+`go run ./cmd/jstore` recorre toda la API en un directorio temporal (`-dir ./data` lo conserva). `go run ./cmd/jstore -assets` copia la tabla `ja_assets.assets` de la base local `josephine` (conexión con los `DB_*` del `.env`) al store `js_asset` con 256 escritores concurrentes e imprime el tiempo de escritura, Insert/s, MB/s y la latencia de Insert (p50, p99, máx); `-db`, `-schema`, `-table`, `-model`, `-workers`, `-page` lo cambian. Los formatos de archivo y las reglas están en `jstore/doc.go`.
 
 ### Workflows con `jwf`
 

@@ -25,7 +25,7 @@ GOWORK=off go build ./...            # if go.work lists a missing module, build 
 
 go run ./cmd/server   # TCP echo node (port 1377, -port flag); cmd/client is its stdin console
 go run ./cmd/jsql     # jsql driver demo
-go run ./cmd/jstore [-dir <dir>]   # jstore v4 example with et.Json: Open, Insert, Update, Delete, Exists, Read, ReadFrom, Compact, Doctor, Close (temp dir by default)
+go run ./cmd/jstore [-dir <dir>]   # jstore v4 example with et.Json: Open, Insert, Update, Delete, Exists, Read, ReadFrom, Compact, Doctor, Close (temp dir by default); -assets copies josephine ja_assets.assets into the store js_asset and prints write times (cmd/jstore/assets.go; -db -schema -table -model -workers -page)
 go run ./cmd/ia       # RAG HTTP API (PORT, default 3300)
 go run ./cmd/create   # scaffolds Project/Microservice/Modelo/Rpc (`create modelo` prints a manual wiring step: file.MakeFile never overwrites)
 docker compose up -d  # optional local Ollama on 11434

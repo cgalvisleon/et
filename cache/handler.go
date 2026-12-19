@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -662,7 +663,8 @@ func DeleteVerify(device string, key string) (int64, error) {
 
 /**
 * AllCache: Scans all keys matching search and returns the requested page.
-* Redis SCAN cursor is opaque — offset-based pagination is done in memory after a full scan.
+* Redis SCAN cursor is opaque — offset-based pagination is done in memory after a full scan,
+* over the keys sorted so pages are stable. page < 1 is 1 and rows < 1 is 30.
 * @param search string, page int, rows int
 * @return et.List, error
 **/
@@ -671,11 +673,19 @@ func AllCache(search string, page, rows int) (et.List, error) {
 		return et.List{}, errors.New(msg.MSG_NOT_CACHE_SERVICE)
 	}
 
+	if page < 1 {
+		page = 1
+	}
+	if rows < 1 {
+		rows = 30
+	}
+
 	keys, err := scanKeys(search)
 	if err != nil {
 		return et.List{}, err
 	}
 
+	slices.Sort(keys)
 	total := len(keys)
 	offset := (page - 1) * rows
 	end := offset + rows

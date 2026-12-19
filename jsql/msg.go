@@ -71,6 +71,7 @@ var (
 	MSG_UNTRUSTED_WHERE          = "not allowed in an untrusted query: %s without where"
 	MSG_UNTRUSTED_REDEFINE       = "not allowed in an untrusted query: %s is already defined"
 	MSG_UNTRUSTED_LIMIT          = "not allowed in an untrusted query: %s over %d"
+	MSG_UNTRUSTED_RULE           = "not allowed in an untrusted query: the validate rule %s of %s over %d"
 	MSG_UNTRUSTED_TIMEOUT        = "untrusted query: the program ran over %s"
 	MSG_UNTRUSTED_SQL            = "the database could not run the request (ref %s)"
 )
@@ -91,6 +92,7 @@ func init() {
 		MSG_UNTRUSTED_WHERE = "no permitido en una consulta no confiable: %s sin where"
 		MSG_UNTRUSTED_REDEFINE = "no permitido en una consulta no confiable: %s ya está definido"
 		MSG_UNTRUSTED_LIMIT = "no permitido en una consulta no confiable: %s mayor que %d"
+		MSG_UNTRUSTED_RULE = "no permitido en una consulta no confiable: la regla validate %s de %s mayor que %d"
 		MSG_UNTRUSTED_TIMEOUT = "consulta no confiable: el programa pasó de %s"
 		MSG_UNTRUSTED_SQL = "la base de datos no pudo atender la solicitud (ref %s)"
 		MSG_ATRIB_REQUIRED = "atributo (%s) es requerido"

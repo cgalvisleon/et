@@ -509,10 +509,13 @@ func legacyState(t *testing.T, path string) {
 	if err != nil || !ok {
 		t.Fatal(err)
 	}
-	b := d.encode()
+	b := d.encode()[:stateCopy]
 	b[46], b[47] = 0, 1
 	clear(b[48:])
 	putCRC(b)
+	if err := f.Truncate(0); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.WriteAt(append(b, b...), 0); err != nil {
 		t.Fatal(err)
 	}

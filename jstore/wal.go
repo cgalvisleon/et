@@ -40,6 +40,7 @@ type entry struct {
 	ix   []ixChange // los cambios en los índices
 
 	grouped bool // es parte de un InsertMany o un Batch de más de un registro
+	was     bool // el id estaba activo antes de aplicarlo: con ref da lo que cambia el contador de activos
 }
 
 // submit pone el comando en el lote; si no hay líder, quien llega lo es. Responde cuando su .wal es durable y su
@@ -244,12 +245,54 @@ func (s *Store) plan(cmd *command, touched map[ID]entry, bx *batchIndex) (entry,
 			return e, err
 		}
 	}
+	was, err := s.wasActive(cmd, touched, old, bx != nil)
+	if err != nil {
+		return e, err
+	}
+	e.was = was
 	s.st.NextOp++
 	e.rec = record{Op: s.st.NextOp, ID: cmd.id, Version: s.version, Kind: cmd.kind}
 	if cmd.kind == KindDelete {
 		e.rec.Status = Deleted
 	}
 	return e, nil
+}
+
+/**
+* wasActive dice si el id del comando está activo antes de aplicarlo (lo que este lote ya escribió cuenta): Delete y
+* el Update estricto siempre (plan ya lo exigió); el Update ciego lo toma de old si plan lo leyó; si no, lee su Ref
+* (un pread de 24 B). Insert también lo lee: un Update ciego de su id pudo entrar en un lote anterior al suyo.
+* @param cmd *command
+* @param touched map[ID]entry
+* @param old prior: el registro vigente, si plan lo leyó
+* @param read bool: old es válido
+* @return bool, error: el de leer el .ref
+**/
+func (s *Store) wasActive(cmd *command, touched map[ID]entry, old prior, read bool) (bool, error) {
+	switch {
+	case cmd.kind == KindDelete || cmd.strict:
+		return true, nil
+	case read:
+		return old.ref.active(), nil
+	}
+	if t, ok := touched[cmd.id]; ok {
+		return t.ref.active(), nil
+	}
+	ref, err := s.refs.one(cmd.id)
+	return ref.active(), err
+}
+
+// activeDelta es cuánto cambia un tramo los registros activos.
+func activeDelta(chunk []entry) int64 {
+	var n int64
+	for _, e := range chunk {
+		if e.ref.active() && !e.was {
+			n++
+		} else if !e.ref.active() && e.was {
+			n--
+		}
+	}
+	return n
 }
 
 /**
@@ -378,6 +421,7 @@ func (s *Store) publish(chunk []entry) error {
 	if err := s.writeRefs(chunk); err != nil {
 		return err
 	}
+	s.active.Add(activeDelta(chunk))
 	return s.exposeIndexes()
 }
 

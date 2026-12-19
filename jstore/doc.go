@@ -6,6 +6,7 @@
 // Open(Options{Dir, Model, Version}) abre el store de un modelo y Close lo cierra. Insert(data) → id,
 // InsertMany(datas) → ids, Update(id, data), Delete(id), Batch(ops) → ids, UpdateIf(id, data, op) y DeleteIf(id, op)
 // escriben; Exists(id), Read(id), ReadMany(ids) y ReadFrom(from, limit) leen sin candados (cada Record trae su Op);
+// Len() y Empty() dan los registros activos en O(1) (un contador en memoria, guardado en el .state por Close);
 // ReadOps(from, limit), Retain(op) y Gone() dan los cambios en orden de Op para replicar; Compact(prune) y
 // Doctor(Options) son mantenimiento. Insert y Update reciben any: []byte (o json.RawMessage) tal cual, string como
 // texto, nil vacío y cualquier otro valor (et.Json, un struct) como JSON. Insert toma su id de un contador atómico y
@@ -21,7 +22,8 @@
 // # Archivos del paquete
 //
 //	catalog.go   la API pública (envolturas delgadas)
-//	store.go     Options, State, Store, Open (candado, .state, archivos en curso), reserva de ids y Op, Close
+//	store.go     Options, State, Store, Open (candado, .state, archivos en curso), reserva de ids y Op, Close, el
+//	             contador de activos (Len, Empty)
 //	wal.go       el lote: líder, Op, el .wal con un fsync, aplicar .segment, .recycle y .ref, fsync diferido, y al
 //	             abrir rehacer los .wal que quedaron
 //	write.go     Insert, InsertMany, Update, Delete, Batch, UpdateIf y DeleteIf
@@ -91,14 +93,32 @@
 //	byte 0 Version (4), 4 Segment (4), 8 Offset (4), 12 Length (4), 16 CRC (4), 20 Rsv (2),
 //	22 Status (1), 23 File (1): 0 hueco, 1 .segment, 2 .recycle
 //
-// # .state (64 B por copia, dos copias por turnos)
+// # .state (128 B por copia desde el Fmt 3, dos copias por turnos)
 //
-//	byte 0 «JSTT», 4 CRC (de 8..63), 8 Seq, 16 StoreID, 24 LimitID, 32 LimitOp, 40 Version (4), 44 Rsv (2),
-//	46 Fmt (2), 48 Retain (8), 56 Gone (8)
+//	byte 0 «JSTT», 4 CRC (de 8..127), 8 Seq, 16 StoreID, 24 LimitID, 32 LimitOp, 40 Version (4), 44 Rsv (2),
+//	46 Fmt (2), 48 Retain (8), 56 Gone (8), 64 Active (8), 72 Flags (4: bit 0 Clean), 76..127 libres
 //
-// Fmt 2 desde 2026-12-19; en el 1 los bytes 48..63 eran libres (en cero): Open de un store de antes toma Retain 0 y,
-// si están todos los .segment y .recycle desde el 1 (Compact nunca borró uno), Gone 0; si no, Gone = NextOp + 1 (la
-// historia de antes no se puede dar). La primera reserva del bloque al abrir lo guarda ya en Fmt 2.
+// Las copias van en 0 y 128. El Fmt 1 y el 2 tenían copias de 64 B (en 0 y 64, CRC de 8..63); read mira las tres
+// posiciones y vale la copia válida de Seq mayor. Al pasar a Fmt 3, la primera copia va a 128 (Seq impar) y no pisa las
+// dos viejas. Fmt 2 desde 2026-12-19 (en el 1 los bytes 48..63 eran libres, en cero): Open de un store de Fmt 1 toma
+// Retain 0 y, si están todos los .segment y .recycle desde el 1 (Compact nunca borró uno), Gone 0; si no, Gone =
+// NextOp + 1 (la historia de antes no se puede dar). Fmt 3 desde 2026-12-19. La primera reserva del bloque al abrir lo
+// guarda ya en Fmt 3.
+//
+// # Registros activos (Len, Empty)
+//
+// El Store lleva en memoria cuántos registros activos hay (insertados y no eliminados). El líder sabe en plan si el id
+// estaba activo antes de cada comando (Delete y el Update estricto ya lo exigieron; Insert y el Update ciego leen su
+// Ref o lo que el lote ya escribió del id: un Update ciego revive un eliminado o un hueco y puede entrar antes que el
+// Insert de su id) y publish suma la diferencia de cada tramo al escribir sus Ref. Un comando que falla (un Batch o un
+// InsertMany revertido) no llega a un tramo: no cuenta. Compact no cambia la cuenta (mueve activos; prune deja huecos
+// donde había eliminados).
+//
+// Active vale solo con Clean: lo escriben Close, con todo asegurado, y Doctor, que cuenta desde el .ref que reconstruyó.
+// Open quita Clean en la primera reserva, antes de cualquier escritura. Si al abrir el .state no tiene Clean (una
+// caída), es de antes del Fmt 3 o hubo .wal que rehacer, Open cuenta recorriendo el .ref después de rehacer los .wal:
+// O(NextID), 24 B por id en preads de 1 MB (unos 24 MB por millón de ids). Contar desde el .ref ya rehecho hace la
+// recuperación idempotente: no suma deltas de los .wal.
 //
 // Reserva ids y Op por bloques de 10.000 con un fsync por bloque; al abrir, NextID sigue desde LimitID (tras una
 // caída queda un hueco de a lo más un bloque) y Close guarda los números exactos.

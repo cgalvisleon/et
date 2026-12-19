@@ -267,6 +267,81 @@ func TestUntrustedDefine(t *testing.T) {
 }
 
 /**
+* TestUntrustedValidateCaps: an untrusted define takes validate rules with at most MaxIn values and a pattern of at
+* most 1000 characters (pregunta 8, N1); within the caps it defines the model.
+* @param t *testing.T
+**/
+func TestUntrustedValidateCaps(t *testing.T) {
+	db := securityDB(t)
+	opts := jsql.QueryOptions{AllowDefine: true, MaxIn: 5}
+	define := func(name string, rules et.Json) et.Json {
+		return et.Json{"define": et.Json{"schema": "sec", "name": name, "columns": []any{
+			et.Json{"name": "id", "type_column": "column", "type_data": "key"},
+			et.Json{"name": "kind", "type_column": "column", "type_data": "text", "validate": rules},
+		}}}
+	}
+	values := []any{"a", "b", "c", "d", "e", "f"}
+	if _, err := db.QueryUntrusted(define("many_values", et.Json{"values": values}), opts); err == nil || err.Error() != fmt.Sprintf(jsql.MSG_UNTRUSTED_RULE, "values", "kind", 5) {
+		t.Errorf("values over MaxIn: accepted")
+	}
+	long := "^" + strings.Repeat("a", 1000) + "$"
+	if _, err := db.QueryUntrusted(define("long_pattern", et.Json{"pattern": long}), opts); err == nil || err.Error() != fmt.Sprintf(jsql.MSG_UNTRUSTED_RULE, "pattern", "kind", 1000) {
+		t.Errorf("pattern over 1000 characters: accepted")
+	}
+	if _, err := db.QueryUntrusted(define("kinds", et.Json{"values": values[:5], "pattern": "^[a-e]$"}), opts); err != nil {
+		t.Fatalf("define within the caps: %v", err)
+	}
+	if _, err := db.QueryUntrusted(et.Json{"insert": et.Json{"from": "sec.kinds", "data": et.Json{"id": "1", "kind": "z"}}}, opts); !errors.Is(err, jsql.ErrInvalidData) {
+		t.Errorf("insert against the rules: want ErrInvalidData, got %v", err)
+	}
+	// DB.Query keeps defining without caps (compatibility)
+	if _, err := db.Query(define("many_values", et.Json{"values": values})); err != nil {
+		t.Errorf("Query define over the caps (compatibility): %v", err)
+	}
+}
+
+/**
+* TestUntrustedHiddenWrite: an untrusted insert, update, upsert or bulk does not write a hidden field, nor a nested key
+* of one, nor one inside the source field, unless AllowHiddenWrite (pregunta 10); Query keeps writing it.
+* @param t *testing.T
+**/
+func TestUntrustedHiddenWrite(t *testing.T) {
+	db := securityDB(t)
+	where := []any{et.Json{"id": et.Json{"eq": "u1"}}}
+	cases := map[string]et.Json{
+		"insert": {"insert": et.Json{"from": "sec.users", "data": et.Json{"id": "u9", "email": "u9@x.co", "password": "p"}}},
+		"update": {"update": et.Json{"from": "sec.users", "data": et.Json{"password": "p"}, "where": where}},
+		"upsert": {"upsert": et.Json{"from": "sec.users", "data": et.Json{"id": "u1", "password": "p"}, "where": where}},
+		"bulk":   {"bulk": et.Json{"from": "sec.users", "data": []any{et.Json{"id": "u8"}, et.Json{"id": "u9", "password": "p"}}}},
+		"nested": {"update": et.Json{"from": "sec.users", "data": et.Json{"password->x": "p"}, "where": where}},
+		"source": {"update": et.Json{"from": "sec.users", "data": et.Json{"_source": et.Json{"password": "p"}}, "where": where}},
+	}
+	hidden := fmt.Sprintf(jsql.MSG_UNTRUSTED_HIDDEN, "password")
+	for name, sql := range cases {
+		if _, err := db.QueryUntrusted(sql, jsql.QueryOptions{}); err == nil || !strings.HasPrefix(err.Error(), hidden[:strings.Index(hidden, "password")]) {
+			t.Errorf("%s: want a hidden field error, got %v", name, err)
+		}
+	}
+
+	password := func() string {
+		got, _ := db.Query(et.Json{"from": "sec.users", "select": []any{"password"}, "where": where})
+		return got.Str(0, "password")
+	}
+	if _, err := db.QueryUntrusted(et.Json{"update": et.Json{"from": "sec.users", "data": et.Json{"age": 40}, "where": where}}, jsql.QueryOptions{}); err != nil {
+		t.Errorf("update without hidden fields: %v", err)
+	}
+	if got := password(); got != "secret-u1" {
+		t.Errorf("password changed by a refused command: %q", got)
+	}
+	if _, err := db.QueryUntrusted(cases["update"], jsql.QueryOptions{AllowHiddenWrite: true}); err != nil || password() != "p" {
+		t.Errorf("AllowHiddenWrite: %v, password %q", err, password())
+	}
+	if _, err := db.Query(et.Json{"update": et.Json{"from": "sec.users", "data": et.Json{"password": "q"}, "where": where}}); err != nil || password() != "q" {
+		t.Errorf("Query update password (compatibility): %v, password %q", err, password())
+	}
+}
+
+/**
 * TestDefineNamesAndDefaults: a define with SQL in a column name fails, and a default is quoted by its type (S7): a
 * text default with a quote works in sqlite and an INT default that is not a number becomes a literal.
 * @param t *testing.T

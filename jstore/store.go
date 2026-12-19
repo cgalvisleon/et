@@ -72,6 +72,9 @@ type Store struct {
 	gone      atomic.Uint64 // ReadOps no puede dar los Op menores: Compact pudo borrarlos (en el .state)
 	retain    uint64        // el piso de Retain (bajo writeMu; en el .state): Compact no toca registros con Op >= retain
 	compactMu sync.Mutex    // un Compact a la vez; Retain espera a que termine
+
+	active atomic.Int64 // registros activos: lo cambia publish con cada tramo; Len lo lee sin candados
+	clean  bool         // lo que writeState marca como Clean: solo Close y Doctor, con Active exacto
 }
 
 // open toma el candado del .state, lee el estado, rehace los .wal que quedaron y deja el store listo.
@@ -154,6 +157,9 @@ func (s *Store) load(version uint32) error {
 	if err := s.recover(); err != nil {
 		return err
 	}
+	if err := s.loadActive(d, ok); err != nil {
+		return err
+	}
 	s.published.Store(s.st.NextOp)
 	if unknown { // un store de antes ya compactado: la historia que había no se puede dar
 		s.gone.Store(s.st.NextOp + 1)
@@ -161,7 +167,8 @@ func (s *Store) load(version uint32) error {
 	if err := s.openOps(); err != nil {
 		return err
 	}
-	if err := s.reserve(s.st.NextID.Load(), s.st.NextOp); err != nil { // al abrir siempre escribe: deja el Fmt 2
+	// al abrir siempre escribe (NextID ya alcanza LimitID): deja el Fmt 3 y quita Clean antes de cualquier escritura
+	if err := s.reserve(s.st.NextID.Load(), s.st.NextOp); err != nil {
 		return err
 	}
 	return s.repairIndexes()
@@ -246,6 +253,7 @@ func (s *Store) writeState(limitID, limitOp uint64) error {
 	}
 	d.LimitID, d.LimitOp, d.Version = limitID, limitOp, s.version
 	d.Retain, d.Gone = s.retain, s.gone.Load()
+	d.Active, d.Clean = uint64(max(s.active.Load(), 0)), s.clean
 	return s.state.write(d)
 }
 
@@ -261,6 +269,7 @@ func (s *Store) close() error {
 		err = s.settle()
 	}
 	if err == nil {
+		s.clean = true // todo asegurado: Active es exacto hasta el próximo Open
 		err = s.writeState(s.st.NextID.Load(), s.st.NextOp)
 	}
 	s.release()
@@ -286,4 +295,49 @@ func (s *Store) release() {
 	}
 	unlockFile(s.state.f)
 	s.state.f.Close()
+}
+
+/**
+* loadActive fija el contador de registros activos al abrir: el Active del .state si Close lo dejó exacto (Clean) y no
+* hubo .wal que rehacer; si no (una caída, un .state de antes del Fmt 3), lo cuenta recorriendo el .ref.
+* @param d diskState: el .state leído
+* @param ok bool: d es válido
+* @return error: el de leer el .ref
+**/
+func (s *Store) loadActive(d diskState, ok bool) error {
+	if ok && d.Fmt >= 3 && d.Clean && s.replayed == 0 {
+		s.active.Store(int64(d.Active))
+		return nil
+	}
+	n, err := s.countActive()
+	if err != nil {
+		return err
+	}
+	s.active.Store(int64(n))
+	return nil
+}
+
+// countActive recorre el .ref hasta NextID, de a 64 páginas (1 MB) por pread, y cuenta los Ref activos: O(NextID),
+// 24 B por id.
+func (s *Store) countActive() (uint64, error) {
+	const step = 64 * PerPage
+	var n uint64
+	end := ID(s.st.NextID.Load())
+	for id := ID(0); id < end; id += step {
+		refs, err := s.refs.get(id, int(min(step, end-id)))
+		if err != nil {
+			return 0, err
+		}
+		for _, ref := range refs {
+			if ref.active() {
+				n++
+			}
+		}
+	}
+	return n, nil
+}
+
+// length da los registros activos (Len).
+func (s *Store) length() uint64 {
+	return uint64(max(s.active.Load(), 0))
 }

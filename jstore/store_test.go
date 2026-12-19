@@ -62,6 +62,9 @@ func (w want) check(t *testing.T, s *Store, next ID) {
 	if len(rows) != len(w) {
 		t.Fatalf("ReadFrom dio %d, quería %d", len(rows), len(w))
 	}
+	if s.Len() != uint64(len(w)) || s.Empty() != (len(w) == 0) {
+		t.Fatalf("Len %d Empty %v, quería %d", s.Len(), s.Empty(), len(w))
+	}
 	for i, r := range rows {
 		if i > 0 && r.ID <= rows[i-1].ID || !bytes.Equal(r.Data, w[r.ID]) {
 			t.Fatalf("ReadFrom: fila %d id %d fuera de orden o con otros datos", i, r.ID)

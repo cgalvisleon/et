@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -116,6 +117,24 @@ func TestValidator(t *testing.T) {
 	}
 	if ok, _ := New().Field("a").Pattern("(").Validate(et.Json{"a": "x"}); ok {
 		t.Error("an invalid pattern passed")
+	}
+}
+
+/**
+* TestValuesMessage: The error of values shows at most the first ten allowed values (F-67, N1)
+**/
+func TestValuesMessage(t *testing.T) {
+	many := make([]any, 200)
+	for i := range many {
+		many[i] = i
+	}
+	_, err := New().Field("x").Values(many...).Validate(et.Json{"x": -1})
+	if err == nil || err.Error() != fmt.Sprintf(MSG_VALIDATOR_VALUES, "x", "[0 1 2 3 4 5 6 7 8 9 …]") {
+		t.Errorf("200 values: %v", err)
+	}
+	_, err = New().Field("x").Values("a", 1).Validate(et.Json{"x": "b"})
+	if err == nil || err.Error() != fmt.Sprintf(MSG_VALIDATOR_VALUES, "x", "[a 1]") {
+		t.Errorf("two values: %v", err)
 	}
 }
 

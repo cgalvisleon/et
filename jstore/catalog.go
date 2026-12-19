@@ -139,6 +139,24 @@ func (s *Store) ReadMany(ids []ID) ([]Record, error) {
 }
 
 /**
+* Len da los registros activos (insertados y no eliminados), en O(1): un contador en memoria que cambia cada tramo al
+* publicar sus Ref. Se llama Len y no Count porque Count cuenta un valor de un índice. Close lo guarda en el .state; al
+* abrir tras una caída (o un .state de antes del Fmt 3) se cuenta una vez recorriendo el .ref (24 B por id).
+* @return uint64
+**/
+func (s *Store) Len() uint64 {
+	return s.length()
+}
+
+/**
+* Empty dice si el store no tiene registros activos (Len() == 0).
+* @return bool
+**/
+func (s *Store) Empty() bool {
+	return s.length() == 0
+}
+
+/**
 * ReadFrom lee una página de registros activos desde un id, en orden de id (a lo más unos 16 MB de datos).
 * @param from ID: el primero que se mira
 * @param limit int: cuántos registros, 1..MaxCount

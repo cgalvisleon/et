@@ -123,6 +123,12 @@ func (s *Store) rebuild() error {
 	}
 	s.st.NextID.Store(uint64(maxID))
 	s.st.NextOp = maxOp
+	active, err := s.countActive()
+	if err != nil {
+		return err
+	}
+	s.active.Store(int64(active))
+	s.clean = true // el .ref quedó entero y asegurado: Active es exacto
 	return s.writeState(uint64(maxID), maxOp+1)
 }
 

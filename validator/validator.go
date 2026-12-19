@@ -281,10 +281,26 @@ func (s *Condition) validateValues(value any) (bool, error) {
 
 	for _, item := range itemsOf(value) {
 		if !slices.ContainsFunc(s.values, func(allowed any) bool { return sameValue(item, allowed) }) {
-			return false, fmt.Errorf(MSG_VALIDATOR_VALUES, s.name, s.values)
+			return false, fmt.Errorf(MSG_VALIDATOR_VALUES, s.name, valuesText(s.values))
 		}
 	}
 	return true, nil
+}
+
+// shownValues: how many allowed values the error of values shows
+const shownValues = 10
+
+/**
+* valuesText: The allowed values for an error: the first shownValues and «…» when there are more.
+* @param values []any
+* @return string
+**/
+func valuesText(values []any) string {
+	if len(values) <= shownValues {
+		return fmt.Sprint(values)
+	}
+	text := fmt.Sprint(values[:shownValues])
+	return text[:len(text)-1] + " …]"
 }
 
 /**

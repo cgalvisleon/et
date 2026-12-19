@@ -1,5 +1,5 @@
-// Ejemplo de jstore (v4) con et.Json: Open, Insert, InsertMany, Update, Delete, Batch, UpdateIf, Exists, Read, ReadMany,
-// ReadFrom, índices (CreateIndex, Find, Range, Count, DropIndex), ReadOps y Retain, Compact, Doctor y Close.
+// Ejemplo de jstore (v4) con et.Json: Open, Insert, InsertMany, Update, Delete, Batch, UpdateIf, Exists, Len, Empty,
+// Read, ReadMany, ReadFrom, índices (CreateIndex, Find, Range, Count, DropIndex), ReadOps y Retain, Compact, Doctor y Close.
 //
 // Insert y Update reciben el et.Json y lo guardan como JSON; Read y ReadFrom devuelven esos bytes, que et.ToJson lee.
 //
@@ -146,7 +146,7 @@ func main() {
 
 	ok, err := s.Exists(ids[2])
 	check(err)
-	fmt.Println("¿existe Carla tras Delete?", ok)
+	fmt.Println("¿existe Carla tras Delete?", ok, "- activos (Len):", s.Len(), "vacío:", s.Empty())
 	r, err := s.Read(ids[1])
 	check(err)
 	print("Read(1)", []jstore.Record{r})

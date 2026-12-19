@@ -16,26 +16,28 @@ import (
 /**
 * Untrusted queries (spec §12, F-67): QueryUntrusted runs a JSQL descriptor that comes from outside the service (a client,
 * an agent) under limits that DB.Query does not apply: no scripts, administration, define nor programs unless allowed;
-* only defined models or the schemas of Schemas, never a system schema; no hidden field in select, where, order or group;
-* capped rows, steps, turns, in lists and searches; update and delete need a where. DB.Query stays as it is.
+* only defined models or the schemas of Schemas, never a system schema; no hidden field in select, where, order or group,
+* nor in the data of a command unless AllowHiddenWrite; capped rows, steps, turns, in lists, searches and the validate
+* rules of a define; update and delete need a where. DB.Query stays as it is.
 **/
 
 // QueryOptions: what QueryUntrusted lets a descriptor do
 type QueryOptions struct {
-	AllowScripts  bool                                // before_*/after_* triggers of a command and script steps
-	AllowAdmin    bool                                // drop, truncate, create and alter
-	AllowDefine   bool                                // define, never over a model already defined
-	AllowPrograms bool                                // steps
-	Authorize     func(model *Model, op string) error // called for every model it reads (op select) or writes (insert, update, delete, upsert, bulk)
-	Schemas       []string                            // schemas whose tables, defined in this process or not, it may use; empty: only defined models
-	MaxRows       int                                 // rows of a query or command (0: the DB record limit, or 1000)
-	MaxSteps      int                                 // steps and for turns of a program (0: 1000)
-	MaxIn         int                                 // values of an in / not_in condition (0: 1000)
-	MaxSearch     int                                 // characters of a search text (0: 1000)
-	Timeout       time.Duration                       // the longest a program runs (0: 30s)
-	MaxRelations  int                                 // details, masters and rollups one select resolves (0: 10)
-	MaxDepth      int                                 // levels of relations: a relation of a relation is 2 (0: 2)
-	MaxDetailRows int                                 // rows a detail, master or rollup loads per parent; a page past them is empty (0: 100)
+	AllowScripts     bool                                // before_*/after_* triggers of a command and script steps
+	AllowAdmin       bool                                // drop, truncate, create and alter
+	AllowDefine      bool                                // define, never over a model already defined
+	AllowPrograms    bool                                // steps
+	AllowHiddenWrite bool                                // hidden fields of a model in the data of insert, update, upsert and bulk
+	Authorize        func(model *Model, op string) error // called for every model it reads (op select) or writes (insert, update, delete, upsert, bulk)
+	Schemas          []string                            // schemas whose tables, defined in this process or not, it may use; empty: only defined models
+	MaxRows          int                                 // rows of a query or command (0: the DB record limit, or 1000)
+	MaxSteps         int                                 // steps and for turns of a program (0: 1000)
+	MaxIn            int                                 // values of an in / not_in condition (0: 1000)
+	MaxSearch        int                                 // characters of a search text (0: 1000)
+	Timeout          time.Duration                       // the longest a program runs (0: 30s)
+	MaxRelations     int                                 // details, masters and rollups one select resolves (0: 10)
+	MaxDepth         int                                 // levels of relations: a relation of a relation is 2 (0: 2)
+	MaxDetailRows    int                                 // rows a detail, master or rollup loads per parent; a page past them is empty (0: 100)
 }
 
 const (
@@ -46,6 +48,7 @@ const (
 	defaultUntrustedRels    = 10
 	defaultUntrustedDepth   = 2
 	defaultUntrustedDetail  = 100
+	maxUntrustedPattern     = 1000 // characters of the pattern of a validate rule in a define
 )
 
 // systemSchemas: catalogs of the engines that an untrusted query never reads
@@ -447,10 +450,7 @@ func (g *guard) checkHidden(q *Query, ref string) error {
 * @return error
 **/
 func (g *guard) checkConditions(conditions []*et.Condition) error {
-	maxIn := g.opts.MaxIn
-	if maxIn <= 0 {
-		maxIn = defaultUntrustedIn
-	}
+	maxIn := g.maxIn()
 	maxSearch := g.opts.MaxSearch
 	if maxSearch <= 0 {
 		maxSearch = defaultUntrustedSearch
@@ -471,6 +471,17 @@ func (g *guard) checkConditions(conditions []*et.Condition) error {
 }
 
 /**
+* maxIn: The most values of an in list (or of the values of a validate rule): MaxIn, or 1000.
+* @return int
+**/
+func (g *guard) maxIn() int {
+	if g.opts.MaxIn <= 0 {
+		return defaultUntrustedIn
+	}
+	return g.opts.MaxIn
+}
+
+/**
 * lengthOf: The length of a list value (0 for anything else).
 * @param value any
 * @return int
@@ -485,7 +496,8 @@ func lengthOf(value any) int {
 
 /**
 * checkCommand: Checks a command descriptor before it is built: authorization, no scripts unless allowed, no hidden
-* field in its where, a where for update and delete, and at most MaxRows rows of bulk data.
+* field in its where nor in its data (unless AllowHiddenWrite), a where for update and delete, and at most MaxRows rows
+* of bulk data.
 * @param model *Model, kind string, desc et.Json
 * @return error
 **/
@@ -525,6 +537,38 @@ func (g *guard) checkCommand(model *Model, kind string, desc et.Json) error {
 	if kind == "bulk" && len(desc.ArrayJson("data")) > g.maxRows() {
 		return fmt.Errorf(MSG_UNTRUSTED_LIMIT, "bulk", g.maxRows())
 	}
+	return g.checkHiddenData(model, kind, desc)
+}
+
+/**
+* checkHiddenData: Fails when the data of a command writes a hidden field of the model: a key, a nested key
+* ("field->…") whose root is hidden, or a hidden key inside the source field. AllowHiddenWrite lets it pass.
+* @param model *Model, kind string, desc et.Json
+* @return error
+**/
+func (g *guard) checkHiddenData(model *Model, kind string, desc et.Json) error {
+	if g.opts.AllowHiddenWrite || len(model.Hiddens) == 0 || kind == "delete" {
+		return nil
+	}
+	rows := []et.Json{desc.Json("data")}
+	if kind == "bulk" {
+		rows = desc.ArrayJson("data")
+	}
+	for _, row := range rows {
+		for key, value := range row {
+			name := strings.TrimSpace(strings.Split(key, "->")[0])
+			if slices.Contains(model.Hiddens, name) {
+				return fmt.Errorf(MSG_UNTRUSTED_HIDDEN, key)
+			}
+			if source, ok := jsonOf(value); ok && name == model.SourceField {
+				for _, hidden := range model.Hiddens {
+					if _, ok := source[hidden]; ok {
+						return fmt.Errorf(MSG_UNTRUSTED_HIDDEN, hidden)
+					}
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -545,7 +589,7 @@ func (g *guard) checkCommandRows(command *Command) error {
 
 /**
 * checkDefine: A define may run only when allowed, in a schema of Schemas or one the DB already has, never a system
-* schema, and never over a model already defined.
+* schema, never over a model already defined, and with capped validate rules.
 * @param db *DB, define Define
 * @return error
 **/
@@ -564,6 +608,24 @@ func (g *guard) checkDefine(db *DB, define Define) error {
 	}
 	if _, err := db.GetModel(define.Schema, define.Name); err == nil {
 		return fmt.Errorf(MSG_UNTRUSTED_REDEFINE, define.Schema+"."+define.Name)
+	}
+	return g.checkRules(define.Columns)
+}
+
+/**
+* checkRules: Caps the validate rules of the columns of a define: values with at most MaxIn items and a pattern of at
+* most 1000 characters.
+* @param columns []Column
+* @return error
+**/
+func (g *guard) checkRules(columns []Column) error {
+	for _, column := range columns {
+		if n := lengthOf(column.Validate["values"]); n > g.maxIn() {
+			return fmt.Errorf(MSG_UNTRUSTED_RULE, "values", column.Name, g.maxIn())
+		}
+		if n := len([]rune(column.Validate.Str("pattern"))); n > maxUntrustedPattern {
+			return fmt.Errorf(MSG_UNTRUSTED_RULE, "pattern", column.Name, maxUntrustedPattern)
+		}
 	}
 	return nil
 }

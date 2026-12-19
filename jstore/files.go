@@ -20,6 +20,7 @@ const (
 	extWal     = ".wal"
 	extRef     = ".ref"
 	extState   = ".state"
+	extOps     = ".ops"
 	extIndex   = ".index"
 	extBtree   = ".btree"
 	extBitmap  = ".bitmap"
@@ -58,6 +59,11 @@ func (p paths) ref() string {
 // state es <model>.state.
 func (p paths) state() string {
 	return filepath.Join(p.dir(refsDir), p.model+extState)
+}
+
+// ops es <model>.ops: el índice disperso Op → posición de ReadOps.
+func (p paths) ops() string {
+	return filepath.Join(p.dir(refsDir), p.model+extOps)
 }
 
 // indexDefs es <model>.index: las definiciones de los índices.

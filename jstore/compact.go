@@ -10,11 +10,20 @@ import (
 const compactGroup = 1_000
 
 // compact deja solo la última versión de cada id: sella el .segment en curso y copia lo vigente de cada sellado al
-// final; con prune descarta los .recycle sellados y deja sus Ref como hueco. Al final recupera el espacio libre de los
-// índices ordenados que pasan del doble de lo que usan.
+// final; con prune descarta los .recycle sellados y deja sus Ref como hueco. Con Retain solo toca los sellados cuyos
+// registros tienen todos Op menor que el piso, y antes de tocar nada sube Gone. Al final recupera el espacio libre de
+// los índices ordenados que pasan del doble de lo que usan.
 func (s *Store) compact(prune bool) error {
-	sealedSeg, sealedRec, err := s.seal(prune)
+	s.compactMu.Lock()
+	defer s.compactMu.Unlock()
+	sealedSeg, sealedRec, sealOp, err := s.seal(prune)
 	if err != nil {
+		return err
+	}
+	if !prune {
+		sealedRec = nil
+	}
+	if sealedSeg, sealedRec, err = s.belowRetain(sealedSeg, sealedRec, sealOp); err != nil {
 		return err
 	}
 	for _, n := range sealedSeg {
@@ -22,26 +31,78 @@ func (s *Store) compact(prune bool) error {
 			return err
 		}
 	}
-	if prune {
-		for _, n := range sealedRec {
-			if err := s.pruneRecycle(uint32(n)); err != nil {
-				return err
-			}
+	for _, n := range sealedRec {
+		if err := s.pruneRecycle(uint32(n)); err != nil {
+			return err
 		}
 	}
 	return s.shrinkIndexes()
 }
 
-// seal asegura lo pendiente, abre un .segment (y con prune un .recycle) nuevo y da los sellados.
-func (s *Store) seal(prune bool) (segs, recs []uint64, err error) {
+/**
+* belowRetain deja de los sellados solo los que Compact puede tocar y sube Gone (en el .state) antes de tocarlos: sin
+* Retain, todos y Gone pasa de sealOp; con Retain, los que tienen todos sus Op por debajo del piso (leyendo sus
+* encabezados) y Gone pasa del Op mayor de ellos. Así todo registro con Op >= Gone sigue en su lugar.
+* @param segs, recs []uint64: los sellados (recs vacío sin prune)
+* @param sealOp uint64: el NextOp al sellar (ningún sellado tiene uno mayor)
+* @return []uint64, []uint64, error
+**/
+func (s *Store) belowRetain(segs, recs []uint64, sealOp uint64) ([]uint64, []uint64, error) {
+	if len(segs)+len(recs) == 0 {
+		return segs, recs, nil
+	}
+	gone := sealOp + 1
+	if s.retain != 0 {
+		gone = 0
+		var err error
+		if segs, gone, err = s.filterBelow(segs, s.paths.segment, gone); err != nil {
+			return nil, nil, err
+		}
+		if recs, gone, err = s.filterBelow(recs, s.paths.recycle, gone); err != nil {
+			return nil, nil, err
+		}
+	}
+	return segs, recs, s.raiseGone(gone)
+}
+
+// filterBelow deja los archivos cuyo Op mayor es menor que el piso de Retain y da el Gone que exigen (top crece).
+func (s *Store) filterBelow(nums []uint64, path func(uint32) string, top uint64) ([]uint64, uint64, error) {
+	out := []uint64{}
+	for _, n := range nums {
+		op, ok, err := maxOpOf(path(uint32(n)))
+		if err != nil {
+			return nil, 0, err
+		}
+		if ok && op < s.retain {
+			out = append(out, n)
+			top = max(top, op+1)
+		}
+	}
+	return out, top, nil
+}
+
+// raiseGone sube Gone y lo guarda en el .state.
+func (s *Store) raiseGone(gone uint64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if gone <= s.gone.Load() {
+		return nil
+	}
+	s.gone.Store(gone)
+	return s.writeState(s.st.LimitID, s.st.LimitOp)
+}
+
+// seal asegura lo pendiente, abre un .segment (y con prune un .recycle) nuevo y da los sellados y el NextOp.
+func (s *Store) seal(prune bool) (segs, recs []uint64, sealOp uint64, err error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if err := s.writable(); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if err := s.settle(); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
+	sealOp = s.st.NextOp
 	if s.st.SegmentEnd > 0 {
 		s.st.Segment, s.st.SegmentEnd = s.st.Segment+1, 0
 	}
@@ -49,10 +110,10 @@ func (s *Store) seal(prune bool) (segs, recs []uint64, err error) {
 		s.st.Recycle, s.st.RecycleEnd = s.st.Recycle+1, 0
 	}
 	if segs, err = s.sealed(extSegment, s.st.Segment); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	recs, err = s.sealed(extRecycle, s.st.Recycle)
-	return segs, recs, err
+	return segs, recs, sealOp, err
 }
 
 // sealed da los archivos de datos con número menor que el en curso.

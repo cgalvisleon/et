@@ -42,6 +42,7 @@ type bitmap struct {
 	end     int64           // fin de la lista de valores en el archivo
 	pend    []ixOp          // cambios del lote
 	admits  map[string]bool // valores nuevos admitidos en el lote, aún sin slot
+	staged  []bitRun        // tramos que dejó stage, por escribir en expose
 	dirty   bool
 }
 
@@ -141,6 +142,19 @@ type bitChange struct {
 * @return error
 **/
 func (b *bitmap) commit(applied uint64) error {
+	if err := b.stage(applied); err != nil {
+		return err
+	}
+	return b.expose()
+}
+
+/**
+* stage prepara los bits anotados: lee los tramos de bytes que tocan y los cambia en memoria; expose los escribe. Un
+* valor nuevo entra a la lista aquí (sin bits todavía, no cambia ninguna respuesta).
+* @param applied uint64: el último Op que queda aplicado
+* @return error
+**/
+func (b *bitmap) stage(applied uint64) error {
 	b.applied = max(b.applied, applied)
 	b.dirty = true
 	b.admits = nil
@@ -160,7 +174,21 @@ func (b *bitmap) commit(applied uint64) error {
 		changes = append(changes, bitChange{at, mask, op.add})
 	}
 	b.pend = b.pend[:0]
-	return b.writeBits(changes)
+	runs, err := b.prepareBits(changes)
+	b.staged = append(b.staged, runs...)
+	return err
+}
+
+// expose escribe los tramos de bytes que dejó stage: desde aquí los lectores ven los bits.
+func (b *bitmap) expose() error {
+	runs := b.staged
+	b.staged = nil
+	for _, r := range runs {
+		if _, err := b.f.WriteAt(r.buf, r.start); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // slotOf da el bloque de un valor; create lo agrega a la lista si no está (ok false si no está y no se crea).
@@ -196,17 +224,20 @@ func bitAt(slot int, id ID) (int64, byte) {
 	return bmData + page*bmPageLen + int64(in/8), 1 << (in % 8)
 }
 
-// writeBits aplica los cambios en orden: agrupa los bytes cercanos en tramos, lee cada tramo, lo cambia y lo escribe.
-func (b *bitmap) writeBits(changes []bitChange) error {
+// bitRun es un tramo de bytes del bitmap ya cambiado, por escribir.
+type bitRun struct {
+	start int64
+	buf   []byte
+}
+
+// prepareBits aplica los cambios en orden: agrupa los bytes cercanos en tramos, lee cada tramo y lo cambia en memoria.
+func (b *bitmap) prepareBits(changes []bitChange) ([]bitRun, error) {
 	offs := make([]int64, len(changes))
 	for i, c := range changes {
 		offs[i] = c.at
 	}
 	slices.Sort(offs)
-	type run struct {
-		start int64
-		buf   []byte
-	}
+	type run = bitRun
 	runs := []run{}
 	for i := 0; i < len(offs); {
 		j := i + 1
@@ -215,7 +246,7 @@ func (b *bitmap) writeBits(changes []bitChange) error {
 		}
 		r := run{start: offs[i], buf: make([]byte, offs[j-1]-offs[i]+1)}
 		if _, err := b.f.ReadAt(r.buf, r.start); err != nil && !errors.Is(err, io.EOF) {
-			return err
+			return nil, err
 		}
 		runs = append(runs, r)
 		i = j
@@ -237,12 +268,7 @@ func (b *bitmap) writeBits(changes []bitChange) error {
 			r.buf[c.at-r.start] &^= c.mask
 		}
 	}
-	for _, r := range runs {
-		if _, err := b.f.WriteAt(r.buf, r.start); err != nil {
-			return err
-		}
-	}
-	return nil
+	return runs, nil
 }
 
 /**
@@ -277,7 +303,7 @@ func (b *bitmap) build(applied uint64) error {
 		return err
 	}
 	b.list.Store(&bmList{slot: map[string]int{}})
-	b.end, b.applied, b.hdrSeq, b.pend, b.admits, b.dirty = bmValues, applied, 0, nil, nil, true
+	b.end, b.applied, b.hdrSeq, b.pend, b.admits, b.staged, b.dirty = bmValues, applied, 0, nil, nil, nil, true
 	return nil
 }
 

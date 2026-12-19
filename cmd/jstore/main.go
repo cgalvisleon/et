@@ -1,5 +1,5 @@
-// Ejemplo de jstore (v4) con et.Json: Open, Insert, Update, Delete, Exists, Read, ReadFrom, índices (CreateIndex,
-// Find, Range, Count, DropIndex), Compact, Doctor y Close.
+// Ejemplo de jstore (v4) con et.Json: Open, Insert, InsertMany, Update, Delete, Batch, UpdateIf, Exists, Read, ReadMany,
+// ReadFrom, índices (CreateIndex, Find, Range, Count, DropIndex), ReadOps y Retain, Compact, Doctor y Close.
 //
 // Insert y Update reciben el et.Json y lo guardan como JSON; Read y ReadFrom devuelven esos bytes, que et.ToJson lee.
 //
@@ -9,6 +9,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -33,6 +34,7 @@ func main() {
 	source := flag.String("source", "", "-assets lee las filas de este archivo (JSON por línea, .gz) en lugar de la tabla")
 	export := flag.String("export", "", "escribe la tabla de -db/-schema/-table en este archivo (JSON por línea, .gz) y termina")
 	preloadAll := flag.Bool("preload", true, "-assets lee toda la tabla a memoria antes de medir la escritura")
+	many := flag.Int("many", 1, "filas por llamada de -assets: 1 = Insert, más = InsertMany")
 	flag.Parse()
 
 	if *export != "" {
@@ -41,7 +43,7 @@ func main() {
 	}
 	if *assets {
 		runAssets(assetsConfig{Dir: *dir, DB: *dbName, Schema: *schema, Table: *table, Model: *model, Workers: *workers, Page: *page,
-			Target: *target, PgDB: *pgDB, PgConns: *pgConns, Preload: *preloadAll, Source: *source})
+			Target: *target, PgDB: *pgDB, PgConns: *pgConns, Preload: *preloadAll, Source: *source, Many: *many})
 		return
 	}
 
@@ -78,6 +80,16 @@ func main() {
 	}
 	fmt.Println("guardados con Insert:", ids)
 
+	// InsertMany guarda varios en un solo comando y un solo fsync, todo o nada; los ids son consecutivos.
+	more, err := s.InsertMany([]any{
+		et.Json{"name": "Gina", "age": 33, "city": "Cali"},
+		et.Json{"name": "Hugo", "age": 41, "city": "Bogotá"},
+	})
+	check(err)
+	fmt.Println("guardados con InsertMany:", more)
+	_, err = s.InsertMany([]any{et.Json{"name": "Iris", "age": 20, "city": "Neiva"}, et.Json{"name": "Gina", "age": 50, "city": "Ibagué"}})
+	fmt.Println("InsertMany con otra Gina (no entra ninguno):", err)
+
 	// Update escribe una versión nueva; Delete copia el registro al .recycle y lo marca eliminado.
 	beto := people[1].Clone()
 	beto.Set("name", "Beto Pérez")
@@ -99,12 +111,56 @@ func main() {
 	fmt.Println("Count city = Cali:", inCali)
 	fmt.Println("Indexes:", s.Indexes())
 
+	// Batch escribe varias ops en un solo comando, todo o nada: aquí Elena cambia de ciudad, Dario se va y llega Jaime.
+	// Con IfOp, la op solo entra si el registro sigue en el Op que se leyó (control optimista).
+	elena, err := s.Read(ids[4])
+	check(err)
+	joined, err := s.Batch([]jstore.BatchOp{
+		{Kind: jstore.KindUpdate, ID: ids[4], Data: et.Json{"name": "Elena", "age": 39, "city": "Bogotá"}, IfOp: elena.Op},
+		{Kind: jstore.KindDelete, ID: ids[3]},
+		{Kind: jstore.KindInsert, Data: et.Json{"name": "Jaime", "age": 27, "city": "Cali"}},
+	})
+	check(err)
+	fmt.Println("Batch: Insert dio", joined)
+	_, err = s.Batch([]jstore.BatchOp{
+		{Kind: jstore.KindInsert, Data: et.Json{"name": "Karen", "age": 30, "city": "Cali"}},
+		{Kind: jstore.KindUpdate, ID: ids[4], Data: et.Json{"name": "Elena", "age": 40}, IfOp: elena.Op},
+	})
+	fmt.Println("Batch con el Op viejo de Elena (no entra ninguna):", err)
+
+	// UpdateIf: leer, decidir y escribir; si otro escribió entre medio responde ErrConflict y se reintenta.
+	for {
+		r, err := s.Read(more[0])
+		check(err)
+		gina, err := et.ToJson(string(r.Data))
+		check(err)
+		gina.Set("age", gina.Int("age")+1)
+		if err = s.UpdateIf(more[0], gina, r.Op); err == nil {
+			fmt.Println("UpdateIf: Gina cumple", gina.Int("age"))
+			break
+		}
+		if !errors.Is(err, jstore.ErrConflict) {
+			check(err)
+		}
+	}
+
 	ok, err := s.Exists(ids[2])
 	check(err)
 	fmt.Println("¿existe Carla tras Delete?", ok)
 	r, err := s.Read(ids[1])
 	check(err)
 	print("Read(1)", []jstore.Record{r})
+
+	// ReadMany lee varios ids en el orden pedido; uno eliminado o que no existe llega con Status Deleted y sin datos.
+	recs, err := s.ReadMany([]jstore.ID{more[1], ids[0], ids[2], 999})
+	check(err)
+	for _, r := range recs {
+		if r.Status == jstore.Deleted {
+			fmt.Printf("ReadMany: %d no está\n", r.ID)
+			continue
+		}
+		print("ReadMany", []jstore.Record{r})
+	}
 
 	// ReadFrom lee páginas de activos desde un id; next es el from de la siguiente (0 = no hay más).
 	from := jstore.ID(0)
@@ -118,11 +174,29 @@ func main() {
 		from = next
 	}
 
-	// Compact(true) deja solo la última versión de cada id y descarta los eliminados.
+	// ReadOps da los cambios en orden de Op para replicar (nunca corta un InsertMany o un Batch); next es desde dónde
+	// seguir. Retain(op) pide a Compact conservar los cambios desde op: aquí la réplica va por la mitad.
+	changes, nextOp, err := s.ReadOps(0, 100)
+	check(err)
+	kinds := map[uint8]string{jstore.KindInsert: "insert", jstore.KindUpdate: "update", jstore.KindDelete: "delete"}
+	for _, c := range changes {
+		fmt.Printf("ReadOps: Op %d %s id %d more=%v\n", c.Op, kinds[c.Kind], c.ID, c.More)
+	}
+	half := changes[len(changes)/2].Op
+	check(s.Retain(half))
+
+	// Compact(true) deja solo la última versión de cada id y descarta los eliminados, salvo lo que retiene Retain.
 	check(s.Compact(true))
 	rows, _, err := s.ReadFrom(0, 100)
 	check(err)
 	print("activos tras Compact(true)", rows)
+	kept, _, err := s.ReadOps(half, 100)
+	check(err)
+	fmt.Printf("tras Compact con Retain(%d): ReadOps(%d) sigue dando %d cambios; Gone = %d; next era %d\n", half, half, len(kept), s.Gone(), nextOp)
+	check(s.Retain(0))
+	check(s.Compact(true))
+	_, _, err = s.ReadOps(half, 100)
+	fmt.Println("sin Retain, tras otro Compact, ReadOps desde", half, "→", err)
 	check(s.Close())
 
 	// Doctor rehace el .ref, el .state y los índices desde los .segment, con el store cerrado.
@@ -148,7 +222,7 @@ func print(label string, recs []jstore.Record) {
 	for _, r := range recs {
 		person, err := et.ToJson(string(r.Data))
 		check(err)
-		fmt.Printf("  %d v%d %-11s %2d años  %s\n", r.ID, r.Version, person.Str("name"), person.Int("age"), person.Str("city"))
+		fmt.Printf("  %d op%d %-11s %2d años  %s\n", r.ID, r.Op, person.Str("name"), person.Int("age"), person.Str("city"))
 	}
 }
 

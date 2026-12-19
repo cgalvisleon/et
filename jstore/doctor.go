@@ -8,8 +8,9 @@ import (
 	"os"
 )
 
-// doctor reconstruye el .ref, el .state y los índices de un store cerrado a partir de sus .segment y .recycle: aplica
-// los .wal que quedaron, corta las colas rotas y, por id, se queda con el registro de Op mayor.
+// doctor reconstruye el .ref, el .state, los índices y el .ops de un store cerrado a partir de sus .segment y
+// .recycle: aplica los .wal que quedaron, corta las colas rotas y, por id, se queda con el registro de Op mayor.
+// Conserva Retain y Gone del .state (no borra registros: Retain no corre peligro).
 func doctor(opts Options) error {
 	if opts.Dir == "" || opts.Model == "" {
 		return ErrOptions
@@ -36,7 +37,7 @@ func doctor(opts Options) error {
 	}
 	s.state = &stateFile{f: f}
 	defer s.release()
-	d, _, _, err := s.state.read()
+	d, ok, _, err := s.state.read()
 	if err != nil {
 		return err
 	}
@@ -44,10 +45,34 @@ func doctor(opts Options) error {
 	if opts.Version != 0 {
 		s.version = opts.Version
 	}
+	unknown, err := s.floors(d, ok)
+	if err != nil {
+		return err
+	}
 	if err := s.rebuild(); err != nil {
 		return err
 	}
-	return s.rebuildIndexes()
+	if unknown { // sin un .state válido y ya compactado: la historia que había no se puede dar
+		s.gone.Store(s.st.NextOp + 1)
+		if err := s.writeState(s.st.NextID.Load(), s.st.NextOp+1); err != nil {
+			return err
+		}
+	}
+	if err := s.rebuildIndexes(); err != nil {
+		return err
+	}
+	return s.doctorOps()
+}
+
+// doctorOps reescribe el .ops desde los datos ya reparados.
+func (s *Store) doctorOps() error {
+	f, err := openFile(s.paths.ops())
+	if err != nil {
+		return err
+	}
+	s.ops.f = f
+	s.published.Store(s.st.NextOp)
+	return s.rebuildOps()
 }
 
 // rebuildIndexes reconstruye todos los índices definidos desde los datos ya reparados.

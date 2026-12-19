@@ -10,8 +10,8 @@ import (
 const (
 	// stateCopy es lo que mide cada copia del .state.
 	stateCopy = 64
-	// stateFormat es la versión del formato del .state.
-	stateFormat = 1
+	// stateFormat es la versión del formato del .state: 2 agrega Retain y Gone (en el 1 eran bytes libres, en cero).
+	stateFormat = 2
 )
 
 // diskState es una copia del .state (64 B, big-endian); hay dos y vale la de Seq mayor con su CRC bien:
@@ -24,14 +24,18 @@ const (
 //	byte 32  LimitOp (8) tope de Op reservados
 //	byte 40  Version (4)
 //	byte 44  Rsv     (2)
-//	byte 46  Fmt     (2)
-//	byte 48  libre  (16)
+//	byte 46  Fmt     (2) 1 hasta 2026-12-19; 2 con Retain y Gone
+//	byte 48  Retain  (8) el piso de Retain: Compact no borra ni mueve registros con Op >= Retain (0 = sin piso)
+//	byte 56  Gone    (8) ReadOps no puede dar los Op menores: Compact pudo borrarlos o moverlos
 type diskState struct {
 	Seq     uint64
 	StoreID uint64
 	LimitID uint64
 	LimitOp uint64
 	Version uint32
+	Fmt     uint16
+	Retain  uint64
+	Gone    uint64
 }
 
 // stateFile es el .state: se escribe por turnos en una de sus dos copias, con fsync.
@@ -50,6 +54,8 @@ func (d diskState) encode() []byte {
 	binary.BigEndian.PutUint64(b[32:], d.LimitOp)
 	binary.BigEndian.PutUint32(b[40:], d.Version)
 	binary.BigEndian.PutUint16(b[46:], stateFormat)
+	binary.BigEndian.PutUint64(b[48:], d.Retain)
+	binary.BigEndian.PutUint64(b[56:], d.Gone)
 	binary.BigEndian.PutUint32(b[4:], checksum(b[8:]))
 	return b
 }
@@ -65,6 +71,9 @@ func decodeState(b []byte) (diskState, bool) {
 		LimitID: binary.BigEndian.Uint64(b[24:]),
 		LimitOp: binary.BigEndian.Uint64(b[32:]),
 		Version: binary.BigEndian.Uint32(b[40:]),
+		Fmt:     binary.BigEndian.Uint16(b[46:]),
+		Retain:  binary.BigEndian.Uint64(b[48:]),
+		Gone:    binary.BigEndian.Uint64(b[56:]),
 	}, true
 }
 

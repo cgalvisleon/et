@@ -64,6 +64,14 @@ type Store struct {
 	rebuilt  int // índices reconstruidos desde los datos al abrir
 
 	ix atomic.Pointer[indexSet] // los índices: se reemplaza la lista entera al crear o borrar uno
+
+	gate gate // seqlock: las lecturas de varios registros no ven un comando de varios registros a medias
+
+	ops       opsFile       // el .ops: índice disperso Op → posición para ReadOps
+	published atomic.Uint64 // el último Op publicado (su tramo entero tiene sus Ref): ReadOps no pasa de aquí
+	gone      atomic.Uint64 // ReadOps no puede dar los Op menores: Compact pudo borrarlos (en el .state)
+	retain    uint64        // el piso de Retain (bajo writeMu; en el .state): Compact no toca registros con Op >= retain
+	compactMu sync.Mutex    // un Compact a la vez; Retain espera a que termine
 }
 
 // open toma el candado del .state, lee el estado, rehace los .wal que quedaron y deja el store listo.
@@ -122,6 +130,10 @@ func (s *Store) load(version uint32) error {
 	if version != 0 {
 		d.Version = version
 	}
+	unknown, err := s.floors(d, ok)
+	if err != nil {
+		return err
+	}
 	s.version = d.Version
 	s.st.NextID.Store(d.LimitID)
 	s.st.LimitID, s.st.NextOp, s.st.LimitOp = d.LimitID, d.LimitOp, d.LimitOp
@@ -142,7 +154,14 @@ func (s *Store) load(version uint32) error {
 	if err := s.recover(); err != nil {
 		return err
 	}
-	if err := s.reserve(s.st.NextID.Load(), s.st.NextOp); err != nil {
+	s.published.Store(s.st.NextOp)
+	if unknown { // un store de antes ya compactado: la historia que había no se puede dar
+		s.gone.Store(s.st.NextOp + 1)
+	}
+	if err := s.openOps(); err != nil {
+		return err
+	}
+	if err := s.reserve(s.st.NextID.Load(), s.st.NextOp); err != nil { // al abrir siempre escribe: deja el Fmt 2
 		return err
 	}
 	return s.repairIndexes()
@@ -226,6 +245,7 @@ func (s *Store) writeState(limitID, limitOp uint64) error {
 		d.StoreID = newStoreID()
 	}
 	d.LimitID, d.LimitOp, d.Version = limitID, limitOp, s.version
+	d.Retain, d.Gone = s.retain, s.gone.Load()
 	return s.state.write(d)
 }
 
@@ -257,6 +277,9 @@ func (s *Store) release() {
 	})
 	if s.refs.f != nil {
 		s.refs.f.Close()
+	}
+	if s.ops.f != nil {
+		s.ops.f.Close()
 	}
 	if s.walDir != nil {
 		s.walDir.Close()

@@ -7,6 +7,7 @@ package main
 //	go run ./cmd/jstore -assets -target postgres    # las mismas filas a PostgreSQL, para comparar
 //	go run ./cmd/jstore -export assets.jsonl.gz     # la tabla a un archivo, una fila JSON por línea
 //	go run ./cmd/jstore -assets -source assets.jsonl.gz   # carga desde ese archivo, sin la base de origen
+//	go run ./cmd/jstore -assets -source assets.jsonl.gz -workers 1 -many 1000   # 1.000 filas por InsertMany
 //
 // Con -target postgres cada fila es un INSERT confirmado (autocommit) en la tabla public.<model>
 // (id bigserial, data jsonb) de la base -pgdb (jstore_bench), que se crea si falta; la tabla se
@@ -54,12 +55,13 @@ type assetsConfig struct {
 	PgConns int    // conexiones de -target postgres
 	Preload bool   // lee toda la tabla a memoria antes de escribir, para medir solo la escritura
 	Source  string // archivo de filas JSON (una por línea, .gz opcional) en lugar de la tabla
+	Many    int    // filas por llamada: 1 = Insert, más = InsertMany (en postgres, un INSERT por fila igual)
 }
 
-// sink es el destino de la carga: guarda una fila y cierra.
+// sink es el destino de la carga: guarda una o varias filas por llamada y cierra.
 type sink struct {
 	name   string
-	insert func(data []byte) error
+	insert func(datas [][]byte) error
 	close  func() error
 }
 
@@ -101,7 +103,8 @@ func runAssets(cfg assetsConfig) {
 		check(fmt.Errorf("destino no válido: %s (jstore o postgres)", cfg.Target))
 	}
 
-	fmt.Printf("origen %s → %s (%d escritores)\n", origin, out.name, cfg.Workers)
+	cfg.Many = max(1, cfg.Many)
+	fmt.Printf("origen %s → %s (%d escritores, %d filas por llamada)\n", origin, out.name, cfg.Workers, cfg.Many)
 
 	stats := &assetsStats{}
 	rows := make(chan []byte, cfg.Page)
@@ -112,17 +115,29 @@ func runAssets(cfg assetsConfig) {
 		wg.Add(1)
 		go func(w int) {
 			defer wg.Done()
+			batch := make([][]byte, 0, cfg.Many)
+			put := func() {
+				start := time.Now()
+				check(out.insert(batch))
+				latencies[w] = append(latencies[w], time.Since(start))
+				stats.rows.Add(int64(len(batch)))
+				for _, data := range batch {
+					stats.bytes.Add(int64(len(data)))
+				}
+				batch = batch[:0]
+			}
 			for data := range rows {
 				first.Do(func() {
 					if stats.writeFrom.IsZero() {
 						stats.writeFrom = time.Now()
 					}
 				})
-				start := time.Now()
-				check(out.insert(data))
-				latencies[w] = append(latencies[w], time.Since(start))
-				stats.rows.Add(1)
-				stats.bytes.Add(int64(len(data)))
+				if batch = append(batch, data); len(batch) == cfg.Many {
+					put()
+				}
+			}
+			if len(batch) > 0 {
+				put()
 			}
 		}(w)
 	}
@@ -251,16 +266,27 @@ func preload(read reader, cfg assetsConfig, stats *assetsStats) [][]byte {
 	return all
 }
 
-// jstoreSink abre el store cfg.Model en cfg.Dir.
+// jstoreSink abre el store cfg.Model en cfg.Dir: una fila con Insert, varias con InsertMany.
 // @param cfg assetsConfig
 // @return sink
 func jstoreSink(cfg assetsConfig) sink {
 	s, err := jstore.Open(jstore.Options{Dir: cfg.Dir, Model: cfg.Model, Version: 1})
 	check(err)
 	return sink{
-		name:   fmt.Sprintf("store jstore %s en %s", cfg.Model, cfg.Dir),
-		insert: func(data []byte) error { _, err := s.Insert(data); return err },
-		close:  s.Close,
+		name: fmt.Sprintf("store jstore %s en %s", cfg.Model, cfg.Dir),
+		insert: func(datas [][]byte) error {
+			if len(datas) == 1 {
+				_, err := s.Insert(datas[0])
+				return err
+			}
+			many := make([]any, len(datas))
+			for i, data := range datas {
+				many[i] = data
+			}
+			_, err := s.InsertMany(many)
+			return err
+		},
+		close: s.Close,
 	}
 }
 
@@ -290,9 +316,14 @@ func postgresSink(cfg assetsConfig) sink {
 	check(err)
 	return sink{
 		name: fmt.Sprintf("PostgreSQL %s.%s (%d conexiones)", cfg.PgDB, table, cfg.PgConns),
-		insert: func(data []byte) error {
-			var id int64
-			return insert.QueryRow(string(data)).Scan(&id)
+		insert: func(datas [][]byte) error {
+			for _, data := range datas {
+				var id int64
+				if err := insert.QueryRow(string(data)).Scan(&id); err != nil {
+					return err
+				}
+			}
+			return nil
 		},
 		close: db.Close,
 	}
@@ -380,7 +411,7 @@ func (s *assetsStats) print() {
 	fmt.Printf("  Close                 %v\n", s.closeTime.Round(time.Millisecond))
 	fmt.Printf("  escritura + Close     %v → %.0f Insert/s\n",
 		(write + s.closeTime).Round(time.Millisecond), float64(n)/(write+s.closeTime).Seconds())
-	fmt.Printf("  latencia de Insert    media %v · p50 %v · p99 %v · máx %v\n",
-		(sum / time.Duration(n)).Round(time.Microsecond), at(0.50).Round(time.Microsecond),
+	fmt.Printf("  latencia por llamada  media %v · p50 %v · p99 %v · máx %v\n",
+		(sum / time.Duration(len(s.latency))).Round(time.Microsecond), at(0.50).Round(time.Microsecond),
 		at(0.99).Round(time.Microsecond), s.latency[len(s.latency)-1].Round(time.Microsecond))
 }

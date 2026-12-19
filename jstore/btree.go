@@ -54,6 +54,8 @@ type btree struct {
 	freed   []freed   // páginas esperando a que nadie las vea
 	reuse   []uint32  // páginas libres listas para usar
 	pend    []ixOp    // cambios del lote
+	next    uint32    // la raíz que dejó stage, por publicar en expose
+	staged  bool      // hay una raíz por publicar
 	scratch bool      // en construcción: sin lectores, las páginas se reusan al momento
 	dirty   bool      // hay cambios sin asegurar
 }
@@ -169,6 +171,19 @@ func (t *btree) appliedOp() uint64 {
 * @return error
 **/
 func (t *btree) commit(applied uint64) error {
+	if err := t.stage(applied); err != nil {
+		return err
+	}
+	return t.expose()
+}
+
+/**
+* stage escribe los cambios anotados en páginas nuevas sin publicar la raíz: los lectores siguen en la versión actual
+* hasta expose.
+* @param applied uint64: el último Op que queda aplicado
+* @return error
+**/
+func (t *btree) stage(applied uint64) error {
 	t.applied = max(t.applied, applied)
 	t.dirty = true
 	ops := sortOps(t.pend)
@@ -193,7 +208,17 @@ func (t *btree) commit(applied uint64) error {
 	if next, err = t.collapse(next); err != nil {
 		return err
 	}
-	t.publish(next)
+	t.next, t.staged = next, true
+	return nil
+}
+
+// expose publica la raíz que dejó stage (si cambió algo): un puntero atómico.
+func (t *btree) expose() error {
+	if !t.staged {
+		return nil
+	}
+	t.staged = false
+	t.publish(t.next)
 	t.recycle()
 	return nil
 }
@@ -478,7 +503,7 @@ func (t *btree) build(applied uint64) error {
 	}
 	t.scratch = true
 	t.pages, t.live, t.count, t.applied, t.dirty = 1, 0, 0, applied, true
-	t.old, t.freed, t.reuse, t.pend = nil, nil, nil, nil
+	t.old, t.freed, t.reuse, t.pend, t.staged = nil, nil, nil, nil, false
 	t.publish(0)
 	return nil
 }
@@ -518,6 +543,17 @@ func (t *btree) shrink(force bool) error {
 
 // load copia las claves del árbol en orden a páginas llenas de w y arma las ramas encima; da la raíz.
 func (t *btree) load(w *loader) (uint32, error) {
+	return t.loadKeys(w, func(fn func([]byte) bool) error { return walk(t.f, t.cur.Load().root, nil, nil, fn) })
+}
+
+/**
+* loadKeys escribe claves ya ordenadas, de abajo hacia arriba: hojas al btFill % en orden al final de w y las ramas
+* encima; lo usan Compact y la construcción en bloque.
+* @param w *loader
+* @param each func(func([]byte) bool) error: da las claves en orden (cada una vale solo durante la llamada)
+* @return uint32, error: la raíz (0 si no hubo claves)
+**/
+func (t *btree) loadKeys(w *loader, each func(func([]byte) bool) error) (uint32, error) {
 	level := []child{}
 	batch := []child{}
 	var err error
@@ -529,7 +565,7 @@ func (t *btree) load(w *loader) (uint32, error) {
 		return err
 	}
 	room, acc := (btPage-btPageHead)*btFill/100, 0
-	walkErr := walk(t.f, t.cur.Load().root, nil, nil, func(key []byte) bool {
+	walkErr := each(func(key []byte) bool {
 		if acc+entrySize(btLeaf, key) > room && len(batch) > 0 {
 			if flush() != nil {
 				return false
@@ -558,6 +594,12 @@ func (t *btree) load(w *loader) (uint32, error) {
 		return 0, nil
 	}
 	return level[0].page, nil
+}
+
+// loaded deja como árbol en construcción el que loadKeys escribió en su propio archivo.
+func (t *btree) loaded(root, pages uint32, count uint64) {
+	t.pages, t.live, t.count = pages, pages-1, count
+	t.publish(root)
 }
 
 // swap cambia el archivo del árbol por el compactado: encabezado, fsync, rename y la versión nueva.

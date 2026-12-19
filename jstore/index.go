@@ -40,7 +40,9 @@ type method interface {
 	add(key []byte)                        // anota una clave (valores + id) para agregar
 	remove(key []byte)                     // anota una clave para quitar
 	admit(key []byte) error                // ¿cabe el valor? (el bitmap tiene un tope de valores distintos)
-	commit(applied uint64) error           // escribe lo anotado y deja applied como último Op aplicado
+	commit(applied uint64) error           // escribe lo anotado y deja applied como último Op aplicado (stage + expose)
+	stage(applied uint64) error            // escribe lo anotado sin que los lectores lo vean todavía
+	expose() error                         // publica lo que dejó stage (la raíz del ordenado, los bits del bitmap)
 	appliedOp() uint64                     // el último Op aplicado
 	find(q query) ([]ID, []byte, error)    // ids en orden y el cursor siguiente
 	countOf(q query) (int, error)          // cuántos ids
@@ -67,7 +69,8 @@ type index struct {
 	paths    [][]string
 	m        method
 	building atomic.Bool
-	broken   bool // dañado o atrasado: se reconstruye al abrir
+	broken   bool      // dañado o atrasado: se reconstruye al abrir
+	log      *buildLog // ordenado construyéndose en bloque: el líder anota aquí sus cambios (bajo writeMu)
 }
 
 // indexSet es la lista de índices del store; se reemplaza entera (copy-on-write) al crear o borrar uno.
@@ -357,8 +360,14 @@ func (s *Store) repairIndexes() error {
 	return nil
 }
 
-// rebuildIndex vacía un índice y lo llena con los registros activos de los ids menores que end.
+// rebuildIndex vacía un índice y lo llena con los registros activos de los ids menores que end: el ordenado en
+// bloque, el bitmap por grupos.
 func (s *Store) rebuildIndex(ix *index, end ID, applied uint64) error {
+	ix.broken = false
+	s.rebuilt++
+	if ix.def.Kind == IndexSorted {
+		return s.rebuildSorted(ix, end, applied)
+	}
 	if err := ix.m.build(applied); err != nil {
 		return err
 	}
@@ -366,15 +375,14 @@ func (s *Store) rebuildIndex(ix *index, end ID, applied uint64) error {
 		return err
 	}
 	ix.m.ready()
-	ix.broken = false
-	s.rebuilt++
 	return ix.m.sync()
 }
 
-// syncIndexes asegura los índices sanos: va en settle, antes de borrar los .wal.
+// syncIndexes asegura los índices sanos: va en settle, antes de borrar los .wal. Uno que se construye en bloque no
+// tiene nada que asegurar todavía.
 func (s *Store) syncIndexes() error {
 	for _, ix := range s.indexes().list {
-		if ix.broken {
+		if ix.broken || ix.log != nil {
 			continue
 		}
 		if err := ix.m.sync(); err != nil {
@@ -418,8 +426,8 @@ func (s *Store) shrinkIndex(ix *index) error {
 // Comandos
 // ---------------------------------------------------------------------------------------------------------------
 
-// createIndex crea un índice y lo llena en línea: desde que existe el líder le aplica cada lote, y los registros que
-// ya estaban se agregan por grupos de compactGroup, un turno de escritura cada uno.
+// createIndex crea un índice: el ordenado en bloque (build.go); el bitmap en línea: desde que existe el líder le
+// aplica cada lote, y los registros que ya estaban se agregan por grupos de compactGroup, un turno de escritura cada uno.
 func (s *Store) createIndex(def IndexDef) error {
 	if s.closed.Load() {
 		return ErrClosed
@@ -432,8 +440,9 @@ func (s *Store) createIndex(def IndexDef) error {
 	if err != nil {
 		return err
 	}
-	err = s.fillIndex(ix, end, true)
-	if err == nil {
+	if def.Kind == IndexSorted {
+		err = s.createSorted(ix, end)
+	} else if err = s.fillIndex(ix, end, true); err == nil {
 		err = s.finishIndex(ix)
 	}
 	if err != nil {
@@ -442,7 +451,8 @@ func (s *Store) createIndex(def IndexDef) error {
 	return err
 }
 
-// startIndex crea el archivo vacío del índice y lo pone en la lista, en construcción; da hasta qué id llenar.
+// startIndex crea el archivo vacío del índice y lo pone en la lista, en construcción; da hasta qué id llenar (el
+// corte). Al ordenado le pone la bitácora donde el líder anota los cambios desde el corte.
 func (s *Store) startIndex(def IndexDef) (*index, ID, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -460,9 +470,13 @@ func (s *Store) startIndex(def IndexDef) (*index, ID, error) {
 		ix.m.close()
 		return nil, 0, err
 	}
+	end := ID(s.st.NextID.Load())
+	if def.Kind == IndexSorted {
+		ix.log = newBuildLog(end)
+	}
 	ix.building.Store(true)
 	s.ix.Store(s.indexes().with(ix))
-	return ix, ID(s.st.NextID.Load()), nil
+	return ix, end, nil
 }
 
 // fillIndex agrega los registros activos de los ids menores que end, por grupos; check aplica único y tope.
@@ -559,15 +573,17 @@ func (s *Store) finishIndex(ix *index) error {
 	return nil
 }
 
-// abandon quita un índice que no terminó de crearse y borra su archivo.
+// abandon quita un índice que no terminó de crearse y borra su archivo (si DropIndex ya lo quitó, el archivo ya no es
+// suyo: puede ser el de otro índice con el mismo nombre).
 func (s *Store) abandon(ix *index) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	ix.log = nil
+	ix.m.close()
 	if s.indexes().get(ix.def.Name) == ix {
 		s.ix.Store(s.indexes().without(ix))
+		os.Remove(filepath.Join(s.paths.dir(indexDir), s.indexFileName(ix.def)))
 	}
-	ix.m.close()
-	os.Remove(filepath.Join(s.paths.dir(indexDir), s.indexFileName(ix.def)))
 }
 
 // dropIndex borra un índice: sale de la lista y del .index, y su archivo se borra (quien lo esté leyendo termina con
@@ -632,7 +648,11 @@ func (s *Store) find(name string, value any, limit int) ([]ID, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids, _, err := ix.m.find(query{lo: lo, hi: successor(lo), limit: limit, end: ID(s.st.NextID.Load())})
+	var ids []ID
+	err = s.gate.stable(func() (err error) {
+		ids, _, err = ix.m.find(query{lo: lo, hi: successor(lo), limit: limit, end: ID(s.st.NextID.Load())})
+		return err
+	})
 	return ids, err
 }
 
@@ -661,7 +681,13 @@ func (s *Store) rangeOf(name string, from, to any, limit int, after []byte) ([]I
 		}
 		q.hi = successor(p)
 	}
-	return ix.m.find(q)
+	var ids []ID
+	var next []byte
+	err = s.gate.stable(func() (err error) {
+		ids, next, err = ix.m.find(q)
+		return err
+	})
+	return ids, next, err
 }
 
 // count cuenta los registros con un valor (o un prefijo de valores).
@@ -674,7 +700,12 @@ func (s *Store) count(name string, value any) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return ix.m.countOf(query{lo: lo, hi: successor(lo), end: ID(s.st.NextID.Load())})
+	var n int
+	err = s.gate.stable(func() (err error) {
+		n, err = ix.m.countOf(query{lo: lo, hi: successor(lo), end: ID(s.st.NextID.Load())})
+		return err
+	})
+	return n, err
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -717,8 +748,48 @@ const noHolder = ^ID(0)
 
 // batchIndex es lo que el líder lleva de los índices durante un lote.
 type batchIndex struct {
-	set  *indexSet
-	held []map[string]ID // por índice único: valor → id que lo tiene tras los comandos del lote ya planeados
+	set    *indexSet
+	held   []map[string]ID // por índice único: valor → id que lo tiene tras los comandos del lote ya planeados
+	saving bool            // un grupo en curso: hold anota en undo cómo estaba cada valor
+	undo   []heldUndo
+}
+
+// heldUndo es cómo estaba un valor único antes de que un comando de un grupo lo tomara o lo soltara.
+type heldUndo struct {
+	pos   int
+	value string
+	id    ID
+	had   bool
+}
+
+// save empieza un grupo (InsertMany o Batch): desde aquí hold anota cómo deshacer. Un bx nil no hace nada.
+func (bx *batchIndex) save() {
+	if bx != nil {
+		bx.saving, bx.undo = true, bx.undo[:0]
+	}
+}
+
+// restore deshace lo que el grupo anotó en held, del último al primero: un grupo que falla no deja valores tomados.
+func (bx *batchIndex) restore() {
+	if bx == nil {
+		return
+	}
+	for k := len(bx.undo) - 1; k >= 0; k-- {
+		u := bx.undo[k]
+		if u.had {
+			bx.held[u.pos][u.value] = u.id
+		} else {
+			delete(bx.held[u.pos], u.value)
+		}
+	}
+	bx.keep()
+}
+
+// keep cierra el grupo dejando lo que anotó.
+func (bx *batchIndex) keep() {
+	if bx != nil {
+		bx.saving, bx.undo = false, bx.undo[:0]
+	}
 }
 
 // newBatchIndex prepara el lote; nil si no hay índices.
@@ -800,10 +871,13 @@ func (s *Store) planIndex(cmd *command, e *entry, old prior, bx *batchIndex) err
 			return err
 		}
 	}
-	for i := range bx.set.list {
+	for i, ix := range bx.set.list {
 		o, n := keyAt(oldKeys, i), keyAt(keys, i)
 		if bytes.Equal(o, n) {
 			continue
+		}
+		if ix.log != nil {
+			ix.log.touch(cmd.id)
 		}
 		if o != nil {
 			e.ix = append(e.ix, ixChange{i, o, false})
@@ -834,8 +908,8 @@ func (s *Store) newKeys(cmd *command, set *indexSet) ([][]byte, error) {
 func (s *Store) checkUnique(bx *batchIndex, i int, key []byte) error {
 	ix := bx.set.list[i]
 	value := key[:len(key)-idBytes]
-	if !ix.def.Unique || hasNull(value) {
-		return nil
+	if !ix.def.Unique || hasNull(value) || ix.log != nil {
+		return nil // uno en construcción en bloque se revisa al terminar
 	}
 	id := idOf(key)
 	if h, ok := bx.held[i][string(value)]; ok {
@@ -877,6 +951,10 @@ func (bx *batchIndex) hold(i int, value string, id ID) {
 	if bx.held[i] == nil {
 		bx.held[i] = map[string]ID{}
 	}
+	if bx.saving {
+		prev, had := bx.held[i][value]
+		bx.undo = append(bx.undo, heldUndo{i, value, prev, had})
+	}
 	bx.held[i][value] = id
 }
 
@@ -887,24 +965,45 @@ type ixChange struct {
 	add bool
 }
 
-// applyIndexes escribe en los índices los cambios de un tramo ya escrito y deja como aplicado su último Op.
-func (s *Store) applyIndexes(chunk []entry) error {
+// stageIndexes escribe en los índices los cambios de un tramo ya escrito, sin publicarlos (exposeIndexes), y deja como
+// aplicado su último Op; los de un índice que se construye en bloque van a su bitácora.
+func (s *Store) stageIndexes(chunk []entry) error {
 	set := s.indexes()
 	if len(set.list) == 0 || len(chunk) == 0 {
 		return nil
 	}
 	for _, e := range chunk {
 		for _, c := range e.ix {
-			if c.add {
-				set.list[c.pos].m.add(c.key)
-			} else {
-				set.list[c.pos].m.remove(c.key)
+			ix := set.list[c.pos]
+			switch {
+			case ix.log != nil:
+				ix.log.note(c.key, c.add)
+			case c.add:
+				ix.m.add(c.key)
+			default:
+				ix.m.remove(c.key)
 			}
 		}
 	}
 	last := chunk[len(chunk)-1].rec.Op
 	for _, ix := range set.list {
-		if err := ix.m.commit(last); err != nil {
+		if ix.log != nil {
+			continue
+		}
+		if err := ix.m.stage(last); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// exposeIndexes publica en cada índice lo que dejó stageIndexes.
+func (s *Store) exposeIndexes() error {
+	for _, ix := range s.indexes().list {
+		if ix.log != nil {
+			continue
+		}
+		if err := ix.m.expose(); err != nil {
 			return err
 		}
 	}

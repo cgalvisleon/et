@@ -23,10 +23,11 @@ type Ref struct {
 	File    uint8  // FileNone (hueco), FileSegment o FileRecycle
 }
 
-// Record es lo que entregan Read y ReadFrom.
+// Record es lo que entregan Read, ReadMany y ReadFrom.
 type Record struct {
 	ID      ID
-	Version uint32
+	Op      uint64 // el número de la operación que escribió esta versión: lo que UpdateIf, DeleteIf e IfOp comparan
+	Version uint32 // la Version del store al escribirlo
 	Status  int8
 	Data    []byte
 }

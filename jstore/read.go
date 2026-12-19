@@ -1,6 +1,7 @@
 package jstore
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 )
@@ -12,6 +13,12 @@ const (
 	pageBytes = 16 << 20
 	// nearGap es la distancia hasta la que dos registros de un archivo se traen en el mismo pread.
 	nearGap = 64 << 10
+	// manyGap es la distancia hasta la que ReadMany junta dos registros de un archivo en un pread.
+	manyGap = 4 << 10
+	// spanBytes es el tope de un pread que junta registros cercanos (un registro más grande se lee solo).
+	spanBytes = 1 << 20
+	// refGap es la distancia entre dos ids hasta la que ReadMany lee sus Ref en un solo pread del .ref (1,5 KB).
+	refGap = 64
 )
 
 // errMismatch: el registro no es el que dice su Ref (lo movió Compact o se está escribiendo): se relee el Ref.
@@ -76,13 +83,14 @@ func (s *Store) read(id ID) (Record, error) {
 		}
 		rec, data, err := s.readAt(ref)
 		if err == nil && rec.ID == id {
-			return Record{ID: id, Version: rec.Version, Status: ref.Status, Data: data}, nil
+			return Record{ID: id, Op: rec.Op, Version: rec.Version, Status: ref.Status, Data: data}, nil
 		}
 	}
 	return Record{}, ErrCorrupt
 }
 
-// readFrom lee una página de activos desde from, en orden de id: Ref por tramos, datos cercanos en un pread.
+// readFrom lee una página de activos desde from, en orden de id: Ref por tramos, datos cercanos en un pread. No ve a
+// medias un comando de varios registros: los Ref se leen dentro del seqlock (ver gate) y los registros después.
 func (s *Store) readFrom(from ID, limit int) ([]Record, ID, error) {
 	if s.closed.Load() {
 		return nil, 0, ErrClosed
@@ -90,75 +98,132 @@ func (s *Store) readFrom(from ID, limit int) ([]Record, ID, error) {
 	if limit <= 0 || limit > MaxCount {
 		return nil, 0, ErrCount
 	}
+	var want []wanted
+	var next ID
+	recs, found, err := s.stableRead(func() (err error) {
+		want, next, err = s.refsFrom(from, limit)
+		return err
+	}, &want, nearGap)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows := make([]Record, 0, len(recs))
+	for i, r := range recs {
+		if found[i] {
+			rows = append(rows, r)
+		}
+	}
+	return rows, next, nil
+}
+
+/**
+* refsFrom lee los Ref de la página de readFrom, por tramos de refSpan, sin leer registros.
+* @param from ID
+* @param limit int
+* @return []wanted, ID, error: los activos en orden de id y el from de la página siguiente (0 = no hay más)
+**/
+func (s *Store) refsFrom(from ID, limit int) ([]wanted, ID, error) {
 	end := ID(s.st.NextID.Load())
-	rows := []Record{}
+	want := []wanted{}
 	var bytes int64
-	for id := from; id < end; {
-		n := int(min(ID(refSpan), end-id))
-		refs, err := s.refs.get(id, n)
+	for id := from; id < end; id += ID(refSpan) {
+		refs, err := s.refs.get(id, int(min(ID(refSpan), end-id)))
 		if err != nil {
 			return nil, 0, err
 		}
-		want := []ID{}
 		for i, ref := range refs {
 			if !ref.active() {
 				continue
 			}
-			if len(rows)+len(want) == limit || (len(rows)+len(want) > 0 && bytes+int64(ref.Length) > pageBytes) {
-				n = i
-				break
+			if len(want) == limit || (len(want) > 0 && bytes+int64(ref.Length) > pageBytes) {
+				return want, id + ID(i), nil
 			}
-			want = append(want, id+ID(i))
+			want = append(want, wanted{id + ID(i), ref})
 			bytes += int64(ref.Length)
 		}
-		got, err := s.fetch(want, refs, id)
-		if err != nil {
-			return nil, 0, err
-		}
-		rows = append(rows, got...)
-		id += ID(n)
-		if id >= end {
-			break
-		}
-		if len(rows) == limit || n < len(refs) {
-			return rows, id, nil
-		}
 	}
-	return rows, 0, nil
+	return want, 0, nil
 }
 
-// fetch trae los registros de ids (sus Ref en refs desde base), agrupando los cercanos de un mismo archivo.
-func (s *Store) fetch(ids []ID, refs []Ref, base ID) ([]Record, error) {
-	order := slices.Clone(ids)
-	slices.SortFunc(order, func(a, b ID) int {
-		ra, rb := refs[a-base], refs[b-base]
+/**
+* stableRead lee los Ref con refs dentro del seqlock y después trae los registros sin él: un registro no cambia en su
+* lugar, así que basta con que los Ref sean de un mismo momento. Si uno no coincide con su Ref (Compact lo movió o
+* borró su archivo) repite todo con el seqlock tomado y deja que gather lo relea.
+* @param refs func() error: llena *want
+* @param want *[]wanted
+* @param gap int64: la distancia de gather
+* @return []Record, []bool, error: como gather
+**/
+func (s *Store) stableRead(refs func() error, want *[]wanted, gap int64) ([]Record, []bool, error) {
+	if err := s.gate.stable(refs); err != nil {
+		return nil, nil, err
+	}
+	recs, found, err := s.gather(*want, gap, true)
+	if !errors.Is(err, errMismatch) {
+		return recs, found, err
+	}
+	s.gate.mu.RLock()
+	defer s.gate.mu.RUnlock()
+	if err := refs(); err != nil {
+		return nil, nil, err
+	}
+	return s.gather(*want, gap, false)
+}
+
+// wanted es un id por leer con el Ref que se leyó para él.
+type wanted struct {
+	id  ID
+	ref Ref
+}
+
+/**
+* gather trae los registros de want en el orden de want: los ordena por archivo y posición y trae en un solo pread los
+* de un archivo que están a menos de gap, sin pasar de spanBytes por pread (salvo un registro más grande, solo).
+* Verifica cada uno contra su Ref; si no coincide (Compact lo movió o cambió) lo lee de nuevo con read, o con strict
+* responde errMismatch.
+* @param want []wanted: Ref activos
+* @param gap int64: nearGap (ReadFrom) o manyGap (ReadMany)
+* @param strict bool: no releer; errMismatch si un registro no coincide
+* @return []Record, []bool, error: found[i] false si el registro i ya no existe o fue eliminado
+**/
+func (s *Store) gather(want []wanted, gap int64, strict bool) ([]Record, []bool, error) {
+	order := make([]int, len(want))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		ra, rb := want[a].ref, want[b].ref
 		if ra.File != rb.File {
 			return int(ra.File) - int(rb.File)
 		}
 		if ra.Segment != rb.Segment {
-			return int(ra.Segment) - int(rb.Segment)
+			return cmp.Compare(ra.Segment, rb.Segment)
 		}
-		return int(ra.Offset) - int(rb.Offset)
+		return cmp.Compare(ra.Offset, rb.Offset)
 	})
-	found := make(map[ID]Record, len(ids))
+	out, found := make([]Record, len(want)), make([]bool, len(want))
 	for i := 0; i < len(order); {
-		first := refs[order[i]-base]
+		first := want[order[i]].ref
 		j, last := i+1, int64(first.Offset)+size(nil)+int64(first.Length)
 		for j < len(order) {
-			r := refs[order[j]-base]
-			if r.File != first.File || r.Segment != first.Segment || int64(r.Offset) > last+nearGap {
+			r := want[order[j]].ref
+			end := max(last, int64(r.Offset)+size(nil)+int64(r.Length))
+			if r.File != first.File || r.Segment != first.Segment || int64(r.Offset) > last+gap || end-int64(first.Offset) > spanBytes {
 				break
 			}
-			last = max(last, int64(r.Offset)+size(nil)+int64(r.Length))
+			last = end
 			j++
 		}
 		buf, err := s.span(first, last)
-		for _, id := range order[i:j] {
-			ref := refs[id-base]
+		for _, k := range order[i:j] {
+			id, ref := want[k].id, want[k].ref
 			rec, data, cerr := record{}, []byte(nil), err
 			if err == nil {
 				at := int64(ref.Offset) - int64(first.Offset)
 				rec, data, cerr = check(buf[at:at+size(nil)+int64(ref.Length)], ref)
+			}
+			if (cerr != nil || rec.ID != id) && strict {
+				return nil, nil, errMismatch
 			}
 			if cerr != nil || rec.ID != id {
 				r, err := s.read(id) // otra vez, solo: el Ref pudo cambiar
@@ -166,22 +231,90 @@ func (s *Store) fetch(ids []ID, refs []Ref, base ID) ([]Record, error) {
 					continue
 				}
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
-				found[id] = r
+				out[k], found[k] = r, true
 				continue
 			}
-			found[id] = Record{ID: id, Version: rec.Version, Status: ref.Status, Data: slices.Clone(data)}
+			out[k], found[k] = Record{ID: id, Op: rec.Op, Version: rec.Version, Status: ref.Status, Data: slices.Clone(data)}, true
 		}
 		i = j
 	}
-	out := make([]Record, 0, len(found))
-	for _, id := range ids {
-		if r, ok := found[id]; ok {
-			out = append(out, r)
+	return out, found, nil
+}
+
+/**
+* readMany lee varios ids sin candados: lee sus Ref por tramos de ids cercanos, trae los registros con gather y
+* responde en el orden pedido. No ve a medias un comando de varios registros: los Ref se leen dentro del seqlock.
+* @param ids []ID: en cualquier orden, con repetidos
+* @return []Record, error: uno por id pedido; el que no existe, es un hueco o está eliminado va con Status Deleted y
+* Data nil; un repetido lleva su propia copia de Data
+**/
+func (s *Store) readMany(ids []ID) ([]Record, error) {
+	if s.closed.Load() {
+		return nil, ErrClosed
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) > MaxCount {
+		return nil, ErrCount
+	}
+	var want []wanted
+	recs, found, err := s.stableRead(func() (err error) {
+		want, err = s.refsOf(ids)
+		return err
+	}, &want, manyGap)
+	if err != nil {
+		return nil, err
+	}
+	at := make(map[ID]int, len(want))
+	for i, w := range want {
+		if found[i] {
+			at[w.id] = i
 		}
 	}
+	out := make([]Record, len(ids))
+	used := make(map[ID]bool, len(at))
+	for i, id := range ids {
+		k, ok := at[id]
+		if !ok {
+			out[i] = Record{ID: id, Status: Deleted}
+			continue
+		}
+		out[i] = recs[k]
+		if used[id] {
+			out[i].Data = slices.Clone(recs[k].Data)
+		}
+		used[id] = true
+	}
 	return out, nil
+}
+
+// refsOf lee los Ref activos de ids (ordenados y sin repetir) en un pread por tramo de ids cercanos.
+func (s *Store) refsOf(ids []ID) ([]wanted, error) {
+	end := ID(s.st.NextID.Load())
+	sorted := slices.Clone(ids)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	want := []wanted{}
+	for i := 0; i < len(sorted) && sorted[i] < end; {
+		j := i + 1
+		for j < len(sorted) && sorted[j] < end && sorted[j]-sorted[j-1] <= refGap && sorted[j]-sorted[i] < refSpan {
+			j++
+		}
+		refs, err := s.refs.get(sorted[i], int(sorted[j-1]-sorted[i])+1)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range sorted[i:j] {
+			if ref := refs[id-sorted[i]]; ref.active() {
+				want = append(want, wanted{id, ref})
+			}
+		}
+		i = j
+	}
+	return want, nil
 }
 
 // span lee de un archivo desde el registro de first hasta end.

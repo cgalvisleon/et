@@ -1,6 +1,9 @@
 package jstore
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 var (
 	// ErrCount: el límite pedido está fuera de rango (limit de ReadFrom).
@@ -41,4 +44,28 @@ var (
 	ErrIndexFull = errors.New("jstore: el bitmap no admite más valores distintos")
 	// ErrDuplicate: el valor ya lo tiene otro registro en un índice único.
 	ErrDuplicate = errors.New("jstore: valor duplicado en un índice único")
+	// ErrConflict: el Op vigente del registro no es el que se esperaba (UpdateIf, DeleteIf, IfOp de un Batch).
+	ErrConflict = errors.New("jstore: el registro cambió (conflicto de versión)")
+	// ErrRepeated: un Batch trae dos ops sobre el mismo id.
+	ErrRepeated = errors.New("jstore: el id se repite en el Batch")
+	// ErrOpKind: una op de un Batch no es KindInsert, KindUpdate ni KindDelete.
+	ErrOpKind = errors.New("jstore: tipo de op inválido")
+	// ErrOpGone: ReadOps pide (o Retain retiene) un Op que Compact ya pudo borrar o mover: está por debajo de Gone.
+	ErrOpGone = errors.New("jstore: el cambio ya no está (Compact lo borró)")
 )
+
+// OpError es el error de una op de un Batch: Index es su posición en ops y Err el error (errors.Is lo alcanza).
+type OpError struct {
+	Index int
+	Err   error
+}
+
+// Error da el mensaje con la posición de la op.
+func (e *OpError) Error() string {
+	return fmt.Sprintf("jstore: op %d: %v", e.Index, e.Err)
+}
+
+// Unwrap da el error de la op.
+func (e *OpError) Unwrap() error {
+	return e.Err
+}

@@ -103,9 +103,10 @@ func verify(t *testing.T, s *Store) {
 		from = next
 	}
 	for _, ix := range s.indexes().list {
-		if ix.def.Kind == IndexSorted {
+		switch ix.def.Kind {
+		case IndexSorted:
 			verifySorted(t, s, ix, docs)
-		} else {
+		case IndexBitmap:
 			verifyBitmap(t, s, ix, docs)
 		}
 	}

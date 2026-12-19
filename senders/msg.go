@@ -27,6 +27,12 @@ var (
 	MSG_IMAP_SECURITY          = "the imap security %s is not supported (tls or starttls)"
 	MSG_INFOBIP_INBOUND        = "the Infobip notification has no results"
 	MSG_META_CALLBACK_REQUIRED = "meta needs the callback URL and the verify token to override the webhook of the WhatsApp Business account"
+	MSG_GUPSHUP_CONFIG         = "gupshup needs api_key, app_name and source (the WhatsApp number that sends) in the integration data of the sender in the tenant"
+	MSG_GUPSHUP_STATUS         = "gupshup answered %d: %s"
+	MSG_GUPSHUP_TEMPLATE_ID    = "the WhatsApp template has no Gupshup id: publish it with the sender or paste its Gupshup id in config.template.provider_id of the template"
+	MSG_GUPSHUP_INBOUND        = "the Gupshup notification has no type or payload"
+	MSG_GUPSHUP_APP_ID         = "gupshup needs app_id (the id of the app in Gupshup) in the integration data of the sender in the tenant to manage templates"
+	MSG_GUPSHUP_TEMPLATE_EDIT  = "the template %s is already in Gupshup (id %s) and Gupshup does not edit it: delete it in the provider and publish it again"
 )
 
 /**
@@ -61,6 +67,12 @@ func init() {
 			MSG_IMAP_SECURITY = "la seguridad imap %s no está soportada (tls o starttls)"
 			MSG_INFOBIP_INBOUND = "el aviso de Infobip no trae resultados"
 			MSG_META_CALLBACK_REQUIRED = "meta necesita la URL del callback y el verify token para fijar el webhook de la cuenta de WhatsApp Business"
+			MSG_GUPSHUP_CONFIG = "gupshup necesita api_key, app_name y source (el número de WhatsApp que envía) en los datos de integración del sender en el tenant"
+			MSG_GUPSHUP_STATUS = "gupshup respondió %d: %s"
+			MSG_GUPSHUP_TEMPLATE_ID = "la plantilla de WhatsApp no tiene el id de Gupshup: publícala con el sender o pega su id de Gupshup en config.template.provider_id de la plantilla"
+			MSG_GUPSHUP_INBOUND = "el aviso de Gupshup no trae type o payload"
+			MSG_GUPSHUP_APP_ID = "gupshup necesita app_id (el id de la app en Gupshup) en los datos de integración del sender en el tenant para manejar plantillas"
+			MSG_GUPSHUP_TEMPLATE_EDIT = "la plantilla %s ya está en Gupshup (id %s) y Gupshup no la edita: bórrala en el proveedor y publícala de nuevo"
 		}
 	}
 }

@@ -268,6 +268,12 @@ func (s *Store) readMany(ids []ID) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
+	return answer(ids, want, recs, found), nil
+}
+
+// answer arma la respuesta de ReadMany: uno por id pedido, en ese orden; el que no está va con Status Deleted y Data
+// nil, y un repetido lleva su propia copia de Data.
+func answer(ids []ID, want []wanted, recs []Record, found []bool) []Record {
 	at := make(map[ID]int, len(want))
 	for i, w := range want {
 		if found[i] {
@@ -288,7 +294,7 @@ func (s *Store) readMany(ids []ID) ([]Record, error) {
 		}
 		used[id] = true
 	}
-	return out, nil
+	return out
 }
 
 // refsOf lee los Ref activos de ids (ordenados y sin repetir) en un pread por tramo de ids cercanos.

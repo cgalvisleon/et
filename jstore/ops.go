@@ -25,11 +25,12 @@ const (
 
 // Change es un cambio que entrega ReadOps.
 type Change struct {
-	Op      uint64 // el número de la operación: único y creciente
+	Store   string // el modelo del store (en un motor, cada cambio dice el suyo)
+	Op      uint64 // el número de la operación: único y creciente (en un motor, en todo el motor)
 	ID      ID
 	Kind    uint8  // KindInsert, KindUpdate o KindDelete
 	Version uint32 // la Version del store al escribirlo
-	More    bool   // el comando (InsertMany o Batch) sigue en el Change siguiente
+	More    bool   // el comando (InsertMany o Batch) sigue en el Change siguiente (Store.ReadOps: en ese store)
 	Data    []byte // los datos que dejó (nil en KindDelete)
 }
 
@@ -155,7 +156,7 @@ func (s *Store) openOps() error {
 	}
 	s.ops.f = f
 	if errors.Is(statErr, os.ErrNotExist) {
-		if s.st.NextOp == 0 {
+		if s.w.st.NextOp == 0 {
 			return nil
 		}
 		return s.rebuildOps()
@@ -200,7 +201,7 @@ func (s *Store) rebuildOps() error {
 	}
 	s.ops.count.Store(0)
 	s.ops.next = 0
-	m := s.newMerge(position{}, max(s.gone.Load(), 1), s.st.NextOp)
+	m := s.newMerge(position{}, max(s.gone.Load(), 1), s.w.st.NextOp)
 	for {
 		at, err := m.where()
 		if err != nil {
@@ -256,10 +257,7 @@ func (s *Store) readOps(from uint64, limit int) ([]Change, uint64, error) {
 		if r == nil {
 			break
 		}
-		c := Change{Op: r.rec.Op, ID: r.rec.ID, Kind: r.rec.Kind, Version: r.rec.Version, More: r.rec.Flags&flagMore != 0}
-		if c.Kind != KindDelete {
-			c.Data = r.data
-		}
+		c := r.change(s.paths.model, moreHere(r.rec.Flags))
 		out = append(out, c)
 		bytes += int64(len(r.data))
 		if !c.More && (len(out) >= limit || bytes >= pageBytes) {
@@ -286,8 +284,8 @@ func (s *Store) retainOps(op uint64) error {
 	}
 	s.compactMu.Lock()
 	defer s.compactMu.Unlock()
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.w.mu.Lock()
+	defer s.w.mu.Unlock()
 	if err := s.writable(); err != nil {
 		return err
 	}
@@ -295,7 +293,7 @@ func (s *Store) retainOps(op uint64) error {
 		return ErrOpGone
 	}
 	s.retain = op
-	return s.writeState(s.st.LimitID, s.st.LimitOp)
+	return s.writeState(s.st.LimitID, s.w.st.LimitOp)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -308,6 +306,15 @@ type opRec struct {
 	data []byte
 	n    uint32 // archivo
 	off  int64  // dónde empieza
+}
+
+// change arma el Change de un registro leído.
+func (r *opRec) change(model string, more bool) Change {
+	c := Change{Store: model, Op: r.rec.Op, ID: r.rec.ID, Kind: r.rec.Kind, Version: r.rec.Version, More: more}
+	if c.Kind != KindDelete {
+		c.Data = r.data
+	}
+	return c
 }
 
 // opStream recorre en orden de posición los .segment o los .recycle desde un punto, y entrega los registros con Op en
@@ -490,6 +497,18 @@ func (m *opMerge) where() (position, error) {
 	at.Segment, at.Offset = m.seg.where()
 	at.Recycle, at.RecOffset = m.rec.where()
 	return at, nil
+}
+
+// head da el Op del registro que pop entregaría (después de where); false si los dos flujos terminaron.
+func (m *opMerge) head() (uint64, bool) {
+	a, b := m.seg.head, m.rec.head
+	switch {
+	case a == nil && b == nil:
+		return 0, false
+	case b == nil || a != nil && a.rec.Op < b.rec.Op:
+		return a.rec.Op, true
+	}
+	return b.rec.Op, true
 }
 
 // pop entrega el registro de Op menor entre los dos flujos (después de where); nil si los dos terminaron.

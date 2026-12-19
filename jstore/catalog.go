@@ -91,7 +91,8 @@ func (s *Store) DeleteIf(id ID, op uint64) error {
 }
 
 /**
-* Batch escribe varias ops (Insert, Update y Delete) en un solo comando: un lote, un .wal y un fsync. Todo o nada:
+* Batch escribe varias ops (Insert, Update, Delete, IndexPut e IndexDel) en un solo comando: un lote, un .wal y un
+* fsync. Todo o nada:
 * si una falla no se aplica ninguna, y tras una caída queda entero o no queda, también en los índices. Nunca se parte
 * entre dos .segment. Update y Delete exigen el id activo y, con IfOp, que su Op vigente sea ese. Un id no puede
 * repetirse entre los Update y Delete del Batch. ReadMany, ReadFrom, Find, Range, Count y ReadOps no lo ven a medias
@@ -99,7 +100,8 @@ func (s *Store) DeleteIf(id ID, op uint64) error {
 * @param ops []BatchOp: a lo más MaxCount; vacío responde nil, nil
 * @return []ID, error: los ids de los Insert en el orden de ops (consecutivos); *OpError{Index, Err} con la op que
 * falló (ErrNotFound, ErrConflict, ErrDuplicate, ErrRepeated, ErrOpKind, ErrTooLarge, ErrIndexKey, ErrIndexFull, el de
-* json.Marshal), o sin posición ErrCount, ErrClosed, ErrFailed
+* json.Marshal; en IndexPut e IndexDel también ErrOpOf, ErrIndexNotFound, ErrIndexKind, ErrIndexLost), o sin posición
+* ErrCount, ErrClosed, ErrFailed
 **/
 func (s *Store) Batch(ops []BatchOp) ([]ID, error) {
 	return s.batch(ops)
@@ -175,7 +177,8 @@ func (s *Store) ReadFrom(from ID, limit int) ([]Record, ID, error) {
 * ordenado en bloque (ordena las claves y escribe el árbol denso), el bitmap en línea por grupos de 1.000. Hasta
 * terminar, sus consultas responden ErrIndexBuilding. Un único falla si al terminar un valor lo tienen dos registros,
 * también si el repetido lo escribió alguien durante la construcción.
-* @param def IndexDef: Name, Fields (rutas «a.b»), Kind (IndexSorted o IndexBitmap) y Unique (solo el ordenado)
+* @param def IndexDef: Name, Fields (rutas «a.b»), Kind (IndexSorted, IndexBitmap o IndexRaw) y Unique (el ordenado y
+* el IndexRaw). Un IndexRaw no lleva Fields y nace vacío y listo: no se llena desde los datos
 * @return error: ErrIndexDef, ErrIndexExists, ErrDuplicate si un único encuentra repetidos, ErrIndexKey, ErrIndexFull
 **/
 func (s *Store) CreateIndex(def IndexDef) error {
@@ -230,6 +233,113 @@ func (s *Store) Range(name string, from, to any, limit int, after []byte) ([]ID,
 **/
 func (s *Store) Count(name string, value any) (int, error) {
 	return s.count(name, value)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// IndexRaw: claves en bytes que calcula quien llama (CreateIndex con Kind IndexRaw, sin Fields); se escriben en el
+// mismo comando que los documentos (BatchOp y EngineOp con KindIndexPut y KindIndexDel) y viajan en el .wal
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+* IndexPut pone la entrada (key, id) con value en un IndexRaw, en un comando de una op (como Insert: un .wal y un
+* fsync); para escribirla junto con documentos use Batch o Engine.Batch con KindIndexPut. Si la entrada ya está le
+* cambia el valor.
+* @param name string: el IndexRaw
+* @param key []byte: la clave (jstore no la interpreta; se ordena por sus bytes)
+* @param id ID: cualquier id (no se revisa contra el store)
+* @param value []byte: nil = sin valor
+* @return error: ErrDuplicate si el índice es único y la clave es de otro id, ErrTooLarge (MaxRawSize),
+* ErrIndexNotFound, ErrIndexKind, ErrIndexLost
+**/
+func (s *Store) IndexPut(name string, key []byte, id ID, value []byte) error {
+	return s.indexPut(name, key, id, value)
+}
+
+/**
+* IndexDel quita la entrada (key, id) de un IndexRaw, en un comando de una op. En un único suelta la clave solo si su
+* dueño es id (si es de otro, no hace nada).
+* @param name string
+* @param key []byte
+* @param id ID
+* @return bool, error: si la entrada estaba; ErrIndexNotFound, ErrIndexKind, ErrIndexLost, ErrTooLarge
+**/
+func (s *Store) IndexDel(name string, key []byte, id ID) (bool, error) {
+	return s.indexDel(name, key, id)
+}
+
+/**
+* ScanRaw da entradas de un IndexRaw en orden de clave y luego de id (o al revés con q.Reverse), de los rangos de
+* q.Ranges ([From, To), o Prefix), sin repetir, hasta q.Limit, desde el cursor q.After. Corre dentro del seqlock: no ve
+* un Batch a medias.
+* @param name string
+* @param q RawQuery
+* @return []RawEntry, []byte, error: el cursor de la página siguiente (nil = no hay más); ErrCount, ErrIndexKind,
+* ErrIndexLost, ErrIndexBuilding (vaciado con RawReset y aún sin RawReady)
+**/
+func (s *Store) ScanRaw(name string, q RawQuery) ([]RawEntry, []byte, error) {
+	return s.scanRaw(name, q)
+}
+
+/**
+* RawGet da las entradas de una clave exacta, en orden de id (en un único, a lo más una).
+* @param name string
+* @param key []byte
+* @param limit int: 1..MaxCount
+* @return []RawEntry, error: como ScanRaw
+**/
+func (s *Store) RawGet(name string, key []byte, limit int) ([]RawEntry, error) {
+	return s.rawGet(name, key, limit)
+}
+
+/**
+* RawValue da el valor de la entrada (key, id) de un IndexRaw y si está.
+* @param name string
+* @param key []byte
+* @param id ID
+* @return []byte, bool, error: el valor (nil si no tiene); como ScanRaw
+**/
+func (s *Store) RawValue(name string, key []byte, id ID) ([]byte, bool, error) {
+	return s.rawValue(name, key, id)
+}
+
+/**
+* RawOwner da el dueño de una clave de un IndexRaw único (en uno no único, el id menor de esa clave).
+* @param name string
+* @param key []byte
+* @return ID, bool, error: como ScanRaw
+**/
+func (s *Store) RawOwner(name string, key []byte) (ID, bool, error) {
+	return s.rawOwner(name, key)
+}
+
+/**
+* RawCount cuenta las entradas de un IndexRaw en unos rangos; sin rangos, todas en O(1) (el conteo de la raíz).
+* @param name string
+* @param ranges ...RawRange
+* @return int, error: como ScanRaw
+**/
+func (s *Store) RawCount(name string, ranges ...RawRange) (int, error) {
+	return s.rawCount(name, ranges)
+}
+
+/**
+* RawReset vacía un IndexRaw para que quien llama lo llene de nuevo en línea (uno perdido: ErrIndexLost). Desde aquí
+* acepta escrituras (IndexPut, Batch) y sus consultas responden ErrIndexBuilding hasta RawReady; si el proceso cae
+* antes, al abrir queda perdido. Evitar carreras entre el relleno y los escritores es de quien llama.
+* @param name string
+* @return error: ErrIndexNotFound, ErrIndexKind
+**/
+func (s *Store) RawReset(name string) error {
+	return s.rawReset(name)
+}
+
+/**
+* RawReady da por lleno un IndexRaw vaciado con RawReset: lo asegura y desde ahí responde consultas.
+* @param name string
+* @return error: ErrIndexLost si está perdido y no se vació con RawReset; ErrIndexNotFound, ErrIndexKind
+**/
+func (s *Store) RawReady(name string) error {
+	return s.rawReady(name)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -290,4 +400,116 @@ func (s *Store) Compact(prune bool) error {
 **/
 func Doctor(opts Options) error {
 	return doctor(opts)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Motor: varios stores con un solo líder, un solo Op (el LSN), un .wal y un fsync por lote
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+* OpenEngine abre (o crea) un motor: toma su candado (engine.state), abre sus stores, rehace los .wal del motor en
+* todos los stores que tocan (datos, Ref, índices, .ops y Len) y reserva el bloque siguiente de Op.
+* @param opts EngineOptions: Dir obligatorio
+* @return *Engine, error: ErrLocked si otro lo tiene abierto, ErrCorrupt
+**/
+func OpenEngine(opts EngineOptions) (*Engine, error) {
+	return openEngine(opts)
+}
+
+/**
+* Open abre (o crea) el store de un modelo dentro del motor, en <Dir>/<model>/ con los archivos de siempre; uno ya
+* abierto responde el mismo *Store. Un store solo (creado con jstore.Open) se adopta: desde ahí es del motor y
+* jstore.Open responde ErrEngine. Sus comandos (Insert, Batch, UpdateIf…) pasan por el líder del motor.
+* @param model string: no vacío, sin separadores, ni «wal» ni «engine.state»
+* @return *Store, error: ErrOptions, ErrEngine (de otro motor), ErrLocked, ErrClosed
+**/
+func (e *Engine) Open(model string) (*Store, error) {
+	return e.open(model)
+}
+
+/**
+* Stores da los modelos de los stores abiertos del motor, en orden.
+* @return []string
+**/
+func (e *Engine) Stores() []string {
+	return e.names()
+}
+
+/**
+* Close asegura lo pendiente de todos los stores, guarda los NextID, Active y el NextOp exactos y suelta los candados.
+* Store.Close de un store del motor responde ErrEngine: se cierra aquí.
+* @return error: ErrClosed si ya estaba cerrado
+**/
+func (e *Engine) Close() error {
+	return e.close()
+}
+
+/**
+* Batch escribe ops de varios stores del motor en un solo comando: un lote, un .wal y un fsync. Todo o nada en todos
+* los stores, también tras una caída (incluidos índices y Len). Nunca se parte entre .wal. Ninguna lectura de varios
+* registros de ningún store (ni Engine.ReadMany, ni Lens) lo ve a medias.
+* @param ops []EngineOp: a lo más MaxCount; vacío responde nil, nil
+* @return []ID, error: los ids de los Insert en el orden de ops; *OpError{Index, Err} como Store.Batch, o ErrEngine si
+* el store de una op no es de este motor
+**/
+func (e *Engine) Batch(ops []EngineOp) ([]ID, error) {
+	return e.batch(ops)
+}
+
+/**
+* ReadMany lee ids de varios stores del motor en un mismo momento: no ve a medias ningún comando, tampoco un Batch del
+* motor (no es una foto: dos llamadas pueden ver estados distintos).
+* @param keys []Key: a lo más MaxCount
+* @return []Record, error: uno por key; el que no está va con Status Deleted y Data nil; ErrEngine, ErrCount
+**/
+func (e *Engine) ReadMany(keys []Key) ([]Record, error) {
+	return e.readMany(keys)
+}
+
+/**
+* Lens da los registros activos de cada store en un mismo momento (no ve a medias un Batch del motor).
+* @return map[string]uint64: modelo → Len
+**/
+func (e *Engine) Lens() map[string]uint64 {
+	return e.lens()
+}
+
+/**
+* ReadOps lee los cambios de todos los stores con Op >= from, en orden del Op del motor; Change.Store dice el store.
+* Nunca corta un comando (tampoco uno que cruza stores). Store.ReadOps da solo los de su store.
+* @param from uint64: el primer Op (0 = desde el principio)
+* @param limit int: 1..MaxCount
+* @return []Change, uint64, error: next; ErrOpGone si from < Gone(), ErrCount
+**/
+func (e *Engine) ReadOps(from uint64, limit int) ([]Change, uint64, error) {
+	return e.readOps(from, limit)
+}
+
+/**
+* Retain fija el piso de Retain en todos los stores del motor (y en los que se abran después). Store.Retain lo fija en
+* uno solo.
+* @param op uint64: 0 lo quita
+* @return error: ErrOpGone si op < Gone(), ErrClosed, ErrFailed
+**/
+func (e *Engine) Retain(op uint64) error {
+	return e.retainOps(op)
+}
+
+/**
+* Gone da el Op desde el que ReadOps del motor responde: el mayor Gone de sus stores.
+* @return uint64
+**/
+func (e *Engine) Gone() uint64 {
+	return e.gone()
+}
+
+/**
+* DoctorEngine es Doctor de un store de un motor cerrado: rehace su parte de los .wal del motor (que quedan para el
+* próximo OpenEngine) y conserva el motor dueño. jstore.Doctor de un store de un motor responde ErrEngine.
+* @param opts EngineOptions: las del motor
+* @param model string
+* @return error: ErrBusy si el motor está abierto, ErrCorrupt, ErrEngine
+**/
+func DoctorEngine(opts EngineOptions, model string) error {
+	return doctorEngine(opts, model)
 }

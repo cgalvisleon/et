@@ -83,26 +83,26 @@ func (s *Store) filterBelow(nums []uint64, path func(uint32) string, top uint64)
 
 // raiseGone sube Gone y lo guarda en el .state.
 func (s *Store) raiseGone(gone uint64) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.w.mu.Lock()
+	defer s.w.mu.Unlock()
 	if gone <= s.gone.Load() {
 		return nil
 	}
 	s.gone.Store(gone)
-	return s.writeState(s.st.LimitID, s.st.LimitOp)
+	return s.writeState(s.st.LimitID, s.w.st.LimitOp)
 }
 
 // seal asegura lo pendiente, abre un .segment (y con prune un .recycle) nuevo y da los sellados y el NextOp.
 func (s *Store) seal(prune bool) (segs, recs []uint64, sealOp uint64, err error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.w.mu.Lock()
+	defer s.w.mu.Unlock()
 	if err := s.writable(); err != nil {
 		return nil, nil, 0, err
 	}
 	if err := s.settle(); err != nil {
 		return nil, nil, 0, err
 	}
-	sealOp = s.st.NextOp
+	sealOp = s.w.st.NextOp
 	if s.st.SegmentEnd > 0 {
 		s.st.Segment, s.st.SegmentEnd = s.st.Segment+1, 0
 	}
@@ -151,8 +151,8 @@ func (s *Store) compactSegment(n uint32) error {
 
 // copyGroup copia hasta compactGroup registros desde off, en un turno de escritura; done al llegar al final.
 func (s *Store) copyGroup(path string, n uint32, off int64) (int64, bool, error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.w.mu.Lock()
+	defer s.w.mu.Unlock()
 	if err := s.writable(); err != nil {
 		return 0, false, err
 	}
@@ -215,7 +215,7 @@ func (s *Store) pruneRecycle(n uint32) error {
 	path := s.paths.recycle(n)
 	var off int64
 	for done := false; !done; {
-		s.writeMu.Lock()
+		s.w.mu.Lock()
 		src, err := s.file(path, false)
 		for i := 0; err == nil && i < compactGroup; i++ {
 			rec, buf, serr := scanAt(src, off)
@@ -230,7 +230,7 @@ func (s *Store) pruneRecycle(n uint32) error {
 			err = rerr
 			off += int64(len(buf))
 		}
-		s.writeMu.Unlock()
+		s.w.mu.Unlock()
 		if err != nil {
 			return err
 		}
@@ -240,8 +240,8 @@ func (s *Store) pruneRecycle(n uint32) error {
 
 // drop asegura el .ref y borra un archivo de datos que ya nadie referencia.
 func (s *Store) drop(path string) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.w.mu.Lock()
+	defer s.w.mu.Unlock()
 	if err := s.refs.f.Sync(); err != nil {
 		return err
 	}

@@ -24,6 +24,7 @@ const (
 	extIndex   = ".index"
 	extBtree   = ".btree"
 	extBitmap  = ".bitmap"
+	extRaw     = ".raw"
 )
 
 // paths arma las rutas del store de un modelo.
@@ -83,11 +84,15 @@ func dirOf(path string) string {
 
 // numbers da, en orden, los números n de los archivos <model>-<n><ext> de una carpeta.
 func (p paths) numbers(dir, ext string) ([]uint64, error) {
-	entries, err := os.ReadDir(p.dir(dir))
+	return numbersIn(p.dir(dir), p.model+"-", ext)
+}
+
+// numbersIn da, en orden, los números n de los archivos <prefix><n><ext> de una carpeta.
+func numbersIn(dir, prefix, ext string) ([]uint64, error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	prefix := p.model + "-"
 	out := []uint64{}
 	for _, e := range entries {
 		name := e.Name()

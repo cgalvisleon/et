@@ -35,7 +35,8 @@ const (
 //	byte 56  Gone    (8) ReadOps no puede dar los Op menores: Compact pudo borrarlos o moverlos
 //	byte 64  Active  (8) registros activos; vale solo con Clean
 //	byte 72  Flags   (4) bit 0 Clean: lo escribió Close (o Doctor), sin escrituras después
-//	byte 76  libres  (52) en cero
+//	byte 76  Engine  (8) el id del motor dueño (0 = un store solo; desde 2026-12-19, antes libre y en cero)
+//	byte 84  libres  (44) en cero
 type diskState struct {
 	Seq     uint64
 	StoreID uint64
@@ -47,6 +48,7 @@ type diskState struct {
 	Gone    uint64
 	Active  uint64
 	Clean   bool
+	Engine  uint64
 }
 
 // stateFile es el .state: se escribe por turnos en una de sus dos copias, con fsync.
@@ -71,6 +73,7 @@ func (d diskState) encode() []byte {
 	if d.Clean {
 		binary.BigEndian.PutUint32(b[72:], stateClean)
 	}
+	binary.BigEndian.PutUint64(b[76:], d.Engine)
 	binary.BigEndian.PutUint32(b[4:], checksum(b[8:]))
 	return b
 }
@@ -101,6 +104,7 @@ func decodeState(b []byte) (diskState, bool) {
 	if format >= 3 {
 		d.Active = binary.BigEndian.Uint64(b[64:])
 		d.Clean = binary.BigEndian.Uint32(b[72:])&stateClean != 0
+		d.Engine = binary.BigEndian.Uint64(b[76:])
 	}
 	return d, true
 }

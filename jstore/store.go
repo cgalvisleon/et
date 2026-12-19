@@ -39,7 +39,8 @@ type State struct {
 	RecycleEnd int64         // dónde termina
 }
 
-// Store es un store abierto: un modelo, un proceso.
+// Store es un store abierto: un modelo, un proceso. Solo (Open) o dentro de un Engine (Engine.Open), que le da el
+// writer, el Op y el .wal comunes.
 type Store struct {
 	paths   paths
 	version uint32
@@ -48,24 +49,21 @@ type Store struct {
 	refs    refFile
 	walDir  *os.File
 
-	st      State
-	writeMu sync.Mutex // el líder del lote, Compact y Close: uno a la vez escribe
-	files   sync.Map   // archivo → *os.File abierto para leer y escribir
+	st    State
+	w     *writer  // el líder de escritura: el propio o el del motor; su mu es el turno de escritura (writeMu)
+	gate  *gate    // el seqlock del writer
+	files sync.Map // archivo → *os.File abierto para leer y escribir
 
-	mu      sync.Mutex // protege pending y leading
-	pending []*command
-	leading bool
+	engine   *Engine // el motor que lo abrió (nil: solo)
+	engineID uint64  // el del motor dueño, que va en su .state (0: solo)
 
-	wals     []uint64 // lotes cuyos .wal esperan el fsync diferido: a lo más syncEvery
 	dirty    []string // .segment y .recycle escritos desde el último fsync
-	failed   error    // primer error de escritura: el store ya no escribe
+	unsynced bool     // está en la lista del writer para el próximo settle (bajo writeMu)
 	closed   atomic.Bool
 	replayed int // registros rehechos desde los .wal al abrir
 	rebuilt  int // índices reconstruidos desde los datos al abrir
 
 	ix atomic.Pointer[indexSet] // los índices: se reemplaza la lista entera al crear o borrar uno
-
-	gate gate // seqlock: las lecturas de varios registros no ven un comando de varios registros a medias
 
 	ops       opsFile       // el .ops: índice disperso Op → posición para ReadOps
 	published atomic.Uint64 // el último Op publicado (su tramo entero tiene sus Ref): ReadOps no pasa de aquí
@@ -77,32 +75,59 @@ type Store struct {
 	clean  bool         // lo que writeState marca como Clean: solo Close y Doctor, con Active exacto
 }
 
-// open toma el candado del .state, lee el estado, rehace los .wal que quedaron y deja el store listo.
-func open(opts Options) (*Store, error) {
+// newStore arma un Store sin abrir (sin candado ni archivos) y crea sus carpetas; e nil = un Store solo con su writer.
+func newStore(opts Options, e *Engine) (*Store, error) {
 	if opts.Dir == "" || opts.Model == "" || opts.SegmentSize < 0 || opts.SegmentSize > 1<<32 {
 		return nil, ErrOptions
 	}
-	s := &Store{paths: paths{opts.Dir, opts.Model}, segSize: opts.SegmentSize}
+	s := &Store{paths: paths{opts.Dir, opts.Model}, segSize: opts.SegmentSize, engine: e}
 	if s.segSize == 0 {
 		s.segSize = defaultSegmentSize
 	}
+	if e == nil {
+		s.w = &writer{st: &s.st, solo: s}
+	} else {
+		s.w, s.engineID = e.w, e.id
+	}
+	s.gate = &s.w.gate
 	for _, d := range []string{dataDir, walDir, refsDir, indexDir} {
 		if err := os.MkdirAll(s.paths.dir(d), 0o755); err != nil {
 			return nil, err
 		}
 	}
+	return s, nil
+}
+
+// lock abre el .state y toma su flock: busy es el error si otro lo tiene (ErrLocked al abrir, ErrBusy en Doctor); un
+// store de un motor responde ErrEngine en lugar de ErrLocked, aunque el motor lo tenga abierto.
+func (s *Store) lock(busy error) error {
 	f, err := openFile(s.paths.state())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := lockTry(f, true); err != nil {
 		f.Close()
-		if errors.Is(err, errWouldBlock) {
-			return nil, ErrLocked
+		if !errors.Is(err, errWouldBlock) {
+			return err
 		}
-		return nil, err
+		if s.engine == nil && busy == ErrLocked && peekEngine(s.paths.state()) != 0 {
+			return ErrEngine
+		}
+		return busy
 	}
 	s.state = &stateFile{f: f}
+	return nil
+}
+
+// open toma el candado del .state, lee el estado, rehace los .wal que quedaron y deja el store listo.
+func open(opts Options) (*Store, error) {
+	s, err := newStore(opts, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.lock(ErrLocked); err != nil {
+		return nil, err
+	}
 	if err := s.load(opts.Version); err != nil {
 		s.release()
 		return nil, err
@@ -113,19 +138,47 @@ func open(opts Options) (*Store, error) {
 // load lee el .state, los archivos en curso y los encabezados de los índices, rehace los .wal (también en los
 // índices), reserva el bloque siguiente y reconstruye los índices dañados.
 func (s *Store) load(version uint32) error {
-	d, ok, empty, err := s.state.read()
+	o, err := s.loadFiles(version, false)
 	if err != nil {
 		return err
+	}
+	if err := s.finishLoad(o); err != nil {
+		return err
+	}
+	return s.repairIndexes()
+}
+
+// opening es lo que loadFiles deja para finishLoad.
+type opening struct {
+	d       diskState
+	ok      bool
+	unknown bool
+}
+
+// errNotMine: el store de la carpeta no es del motor que lo busca (OpenEngine lo salta).
+var errNotMine = errors.New("jstore: el store no es de este motor")
+
+/**
+* loadFiles lee el .state, abre el .ref, los archivos en curso y los índices y rehace los .wal propios del store. En un
+* motor, el Op del store solo puede subir el del motor.
+* @param version uint32: 0 = la del .state
+* @param adopt bool: en un motor, tomar un store solo (sin motor) como suyo
+* @return opening, error: ErrEngine (un store de un motor abierto solo, o de otro motor), errNotMine, ErrCorrupt
+**/
+func (s *Store) loadFiles(version uint32, adopt bool) (opening, error) {
+	d, ok, empty, err := s.state.read()
+	if err != nil {
+		return opening{}, err
 	}
 	segs, err := s.paths.numbers(dataDir, extSegment)
 	if err != nil {
-		return err
+		return opening{}, err
 	}
-	if empty && len(segs) > 0 {
-		return ErrCorrupt
+	if empty && len(segs) > 0 || !empty && !ok {
+		return opening{}, ErrCorrupt
 	}
-	if !empty && !ok {
-		return ErrCorrupt
+	if err := s.owner(d, adopt); err != nil {
+		return opening{}, err
 	}
 	if empty {
 		d = diskState{StoreID: newStoreID(), Version: version}
@@ -135,43 +188,69 @@ func (s *Store) load(version uint32) error {
 	}
 	unknown, err := s.floors(d, ok)
 	if err != nil {
-		return err
+		return opening{}, err
 	}
 	s.version = d.Version
 	s.st.NextID.Store(d.LimitID)
-	s.st.LimitID, s.st.NextOp, s.st.LimitOp = d.LimitID, d.LimitOp, d.LimitOp
+	s.st.LimitID = d.LimitID
+	if s.engine == nil {
+		s.st.NextOp, s.st.LimitOp = d.LimitOp, d.LimitOp
+	} else if err := s.engine.raiseOp(d.LimitOp); err != nil { // un store que se adopta pudo ir más adelante
+		return opening{}, err
+	}
 	f, err := openFile(s.paths.ref())
 	if err != nil {
-		return err
+		return opening{}, err
 	}
 	s.refs = refFile{f}
 	if s.walDir, err = os.Open(s.paths.dir(walDir)); err != nil {
-		return err
+		return opening{}, err
 	}
 	if err := s.current(segs); err != nil {
-		return err
+		return opening{}, err
 	}
 	if err := s.openIndexes(); err != nil {
-		return err
+		return opening{}, err
 	}
 	if err := s.recover(); err != nil {
+		return opening{}, err
+	}
+	return opening{d: d, ok: ok, unknown: unknown}, nil
+}
+
+// owner revisa de quién es el store según su .state: uno solo no puede ser de un motor, ni uno de un motor de otro.
+func (s *Store) owner(d diskState, adopt bool) error {
+	switch {
+	case s.engine == nil && d.Engine != 0:
+		return ErrEngine
+	case s.engine == nil || d.Engine == s.engineID:
+		return nil
+	case d.Engine == 0 && adopt:
+		return nil
+	case d.Engine == 0:
+		return errNotMine
+	}
+	return ErrEngine
+}
+
+// finishLoad cuenta los activos, fija lo publicado, abre el .ops y escribe el .state (deja el Fmt 3, quita Clean y,
+// en un motor, lo marca suyo) antes de cualquier escritura.
+func (s *Store) finishLoad(o opening) error {
+	if err := s.loadActive(o.d, o.ok); err != nil {
 		return err
 	}
-	if err := s.loadActive(d, ok); err != nil {
-		return err
-	}
-	s.published.Store(s.st.NextOp)
-	if unknown { // un store de antes ya compactado: la historia que había no se puede dar
-		s.gone.Store(s.st.NextOp + 1)
+	s.published.Store(s.w.st.NextOp)
+	if o.unknown { // un store de antes ya compactado: la historia que había no se puede dar
+		s.gone.Store(s.w.st.NextOp + 1)
 	}
 	if err := s.openOps(); err != nil {
 		return err
 	}
-	// al abrir siempre escribe (NextID ya alcanza LimitID): deja el Fmt 3 y quita Clean antes de cualquier escritura
-	if err := s.reserve(s.st.NextID.Load(), s.st.NextOp); err != nil {
-		return err
+	// al abrir siempre escribe (NextID ya alcanza LimitID)
+	if s.engine != nil {
+		return s.reserveID(s.st.NextID.Load())
 	}
-	return s.repairIndexes()
+	return s.reserve(s.st.NextID.Load(), s.st.NextOp)
 }
 
 // current fija el .segment y el .recycle en curso: el de número mayor, y dónde terminan.
@@ -232,7 +311,7 @@ func (s *Store) forget(path string) {
 	}
 }
 
-// reserve guarda en el .state un tope nuevo si id u op lo alcanzan: un fsync por bloque.
+// reserve guarda en el .state de un Store solo un tope nuevo si id u op lo alcanzan: un fsync por bloque.
 func (s *Store) reserve(id, op uint64) error {
 	if id < s.st.LimitID && op < s.st.LimitOp {
 		return nil
@@ -245,7 +324,21 @@ func (s *Store) reserve(id, op uint64) error {
 	return nil
 }
 
-// writeState guarda los topes en el .state con la versión del store.
+// reserveID guarda en el .state de un store de un motor un tope nuevo de ids si id lo alcanza (el de Op es del motor).
+func (s *Store) reserveID(id uint64) error {
+	if id < s.st.LimitID {
+		return nil
+	}
+	limitID := max(s.st.LimitID, id+idBlock)
+	if err := s.writeState(limitID, s.w.st.LimitOp); err != nil {
+		return err
+	}
+	s.st.LimitID = limitID
+	return nil
+}
+
+// writeState guarda los topes en el .state con la versión del store y el motor dueño (en un motor, LimitOp es el del
+// motor: solo informa).
 func (s *Store) writeState(limitID, limitOp uint64) error {
 	d := s.state.last
 	if d.StoreID == 0 {
@@ -254,17 +347,22 @@ func (s *Store) writeState(limitID, limitOp uint64) error {
 	d.LimitID, d.LimitOp, d.Version = limitID, limitOp, s.version
 	d.Retain, d.Gone = s.retain, s.gone.Load()
 	d.Active, d.Clean = uint64(max(s.active.Load(), 0)), s.clean
+	d.Engine = s.engineID
 	return s.state.write(d)
 }
 
-// close asegura lo pendiente, guarda NextID y NextOp exactos y suelta el candado.
+// close asegura lo pendiente, guarda NextID y NextOp exactos y suelta el candado. Un store de un motor se cierra con
+// el motor.
 func (s *Store) close() error {
+	if s.engine != nil {
+		return ErrEngine
+	}
 	if s.closed.Swap(true) {
 		return ErrClosed
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	err := s.failed
+	s.w.mu.Lock()
+	defer s.w.mu.Unlock()
+	err := s.w.failed
 	if err == nil {
 		err = s.settle()
 	}

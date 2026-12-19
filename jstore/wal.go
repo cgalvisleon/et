@@ -3,13 +3,13 @@ package jstore
 import (
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"os"
 )
 
 // command es un Insert, Update o Delete en curso: vive lo que dura la llamada. Un InsertMany o un Batch es un comando
 // con sus registros en group: entran juntos al mismo tramo, o ninguno.
 type command struct {
+	s       *Store // el store del comando (en Engine.Batch, cada parte el suyo)
 	kind    uint8
 	id      ID
 	data    []byte
@@ -26,6 +26,12 @@ type command struct {
 	oldRef  Ref       // Update y Delete: el Ref vigente que leyó quien llama
 	oldKeys [][]byte  // y las claves de ese registro
 	hasOld  bool
+
+	// IndexRaw (KindIndexPut y KindIndexDel):
+	index string // el índice
+	key   []byte // la clave escapada (rawKey)
+	value []byte // IndexPut: el valor
+	found bool   // IndexDel: la entrada estaba (lo deja el líder)
 }
 
 // entry es un comando del lote ya resuelto: su registro y dónde va.
@@ -38,98 +44,10 @@ type entry struct {
 	prev Ref        // Update con índices: el Ref de la versión anterior (va al .wal para rehacer los índices)
 	keys [][]byte   // las claves por índice que quedan al aplicarlo
 	ix   []ixChange // los cambios en los índices
+	raw  *rawChange // una op de IndexRaw: no es un registro (no va al .segment), sus cambios van en la cola «JRAW»
 
 	grouped bool // es parte de un InsertMany o un Batch de más de un registro
 	was     bool // el id estaba activo antes de aplicarlo: con ref da lo que cambia el contador de activos
-}
-
-// submit pone el comando en el lote; si no hay líder, quien llega lo es. Responde cuando su .wal es durable y su
-// Ref está escrito.
-func (s *Store) submit(cmd *command) error {
-	if s.closed.Load() {
-		return ErrClosed
-	}
-	cmd.done = make(chan struct{})
-	cmd.promote = make(chan struct{}, 1)
-	s.mu.Lock()
-	s.pending = append(s.pending, cmd)
-	lead := !s.leading
-	s.leading = true
-	s.mu.Unlock()
-	if lead {
-		s.lead()
-	}
-	for {
-		select {
-		case <-cmd.done:
-			return cmd.err
-		case <-cmd.promote:
-			s.lead()
-		}
-	}
-}
-
-// lead escribe un lote con los comandos que esperan y pasa el turno al primero de los que llegaron
-// durante el lote; así ningún llamador queda escribiendo lotes ajenos mientras sigan llegando comandos.
-func (s *Store) lead() {
-	s.mu.Lock()
-	batch := s.pending
-	s.pending = nil
-	s.mu.Unlock()
-	if len(batch) > 0 {
-		s.writeMu.Lock()
-		s.apply(batch)
-		s.writeMu.Unlock()
-		for _, cmd := range batch {
-			close(cmd.done)
-		}
-	}
-	s.mu.Lock()
-	if len(s.pending) == 0 {
-		s.leading = false
-	} else {
-		s.pending[0].promote <- struct{}{}
-	}
-	s.mu.Unlock()
-}
-
-// apply resuelve el lote en orden de Op y lo escribe en tramos: un tramo cabe en un .segment, uno por .wal. Un
-// comando nunca se parte entre dos tramos: si no cabe en el .segment en curso, abre uno nuevo.
-func (s *Store) apply(batch []*command) {
-	if err := s.writable(); err != nil {
-		for _, cmd := range batch {
-			cmd.err = err
-		}
-		return
-	}
-	touched := map[ID]entry{} // lo que este lote ya escribió: Delete lo lee de aquí
-	bx := s.newBatchIndex()
-	chunk := []entry{}
-	at := s.chunkStart()
-	for _, cmd := range batch {
-		entries, err := s.planCommand(cmd, touched, bx)
-		if err != nil {
-			cmd.err = err
-			continue
-		}
-		if need := room(entries); need > 0 && s.st.SegmentEnd > 0 && s.st.SegmentEnd+need > s.segSize {
-			if err := s.flush(chunk, at); err != nil {
-				s.fail(batch, err)
-				return
-			}
-			chunk = chunk[:0]
-			s.st.Segment, s.st.SegmentEnd = s.st.Segment+1, 0
-			at = s.chunkStart()
-		}
-		for i := range entries {
-			s.place(&entries[i])
-			touched[entries[i].rec.ID] = entries[i]
-			chunk = append(chunk, entries[i])
-		}
-	}
-	if err := s.flush(chunk, at); err != nil {
-		s.fail(batch, err)
-	}
 }
 
 // position es dónde empieza un tramo: en el .segment (sus Insert y Update) y en el .recycle (sus Delete).
@@ -145,75 +63,12 @@ func (s *Store) chunkStart() position {
 	return position{s.st.Segment, s.st.SegmentEnd, s.st.Recycle, s.st.RecycleEnd}
 }
 
-// room es lo que los registros de un comando ocupan en el .segment (Delete va al .recycle).
-func room(entries []entry) int64 {
-	var n int64
-	for _, e := range entries {
-		if e.rec.Kind != KindDelete {
-			n += size(e.data)
-		}
+// planPart planea una parte de un lote: una op de IndexRaw (planRaw) o un registro (plan).
+func (s *Store) planPart(cmd *command, ls *lotStore) (entry, error) {
+	if isRaw(cmd.kind) {
+		return s.planRaw(cmd, ls.raw)
 	}
-	return n
-}
-
-// planCommand planea un comando: uno de Insert, Update o Delete, o todos los de un InsertMany o un Batch.
-func (s *Store) planCommand(cmd *command, touched map[ID]entry, bx *batchIndex) ([]entry, error) {
-	if cmd.group == nil {
-		e, err := s.plan(cmd, touched, bx)
-		if err != nil {
-			return nil, err
-		}
-		return []entry{e}, nil
-	}
-	return s.planGroup(cmd.group, touched, bx)
-}
-
-/**
-* planGroup planea los comandos de un InsertMany o un Batch, todos o ninguno: los planea en orden (cada uno ve los
-* valores únicos que tomaron o soltaron los anteriores) y, si uno falla, devuelve el NextOp y lo anotado en el lote como
-* estaban, sin dejar ningún Op dado.
-* @param group []*command
-* @param touched map[ID]entry
-* @param bx *batchIndex
-* @return []entry, error: *OpError con la posición del comando que falló
-**/
-func (s *Store) planGroup(group []*command, touched map[ID]entry, bx *batchIndex) ([]entry, error) {
-	op := s.st.NextOp
-	bx.save()
-	out := make([]entry, 0, len(group))
-	for i, part := range group {
-		e, err := s.plan(part, touched, bx)
-		if err != nil {
-			s.st.NextOp = op
-			bx.restore()
-			return nil, &OpError{Index: i, Err: err}
-		}
-		if i < len(group)-1 {
-			e.rec.Flags |= flagMore
-		}
-		e.grouped = len(group) > 1
-		out = append(out, e)
-	}
-	bx.keep()
-	return out, nil
-}
-
-// writable dice si el store todavía escribe.
-func (s *Store) writable() error {
-	if s.closed.Load() {
-		return ErrClosed
-	}
-	return s.failed
-}
-
-// fail deja el store sin escrituras: lo que quede en disco lo rehace el próximo Open.
-func (s *Store) fail(batch []*command, err error) {
-	s.failed = fmt.Errorf("%w: %v", ErrFailed, err)
-	for _, cmd := range batch {
-		if cmd.err == nil {
-			cmd.err = s.failed
-		}
-	}
+	return s.plan(cmd, ls.touched, ls.bx)
 }
 
 // plan da al comando su Op y arma su registro; Delete lee el registro que elimina y, con índices, Update lee la
@@ -250,8 +105,8 @@ func (s *Store) plan(cmd *command, touched map[ID]entry, bx *batchIndex) (entry,
 		return e, err
 	}
 	e.was = was
-	s.st.NextOp++
-	e.rec = record{Op: s.st.NextOp, ID: cmd.id, Version: s.version, Kind: cmd.kind}
+	s.w.st.NextOp++
+	e.rec = record{Op: s.w.st.NextOp, ID: cmd.id, Version: s.version, Kind: cmd.kind}
 	if cmd.kind == KindDelete {
 		e.rec.Status = Deleted
 	}
@@ -369,62 +224,6 @@ func size(data []byte) int64 {
 	return recordHeader + int64(len(data))
 }
 
-// flush escribe un tramo: reserva ids y Op, su .wal con un fsync, los .segment y .recycle, los Ref, los índices y,
-// cada opsEvery Op, una entrada del .ops.
-func (s *Store) flush(chunk []entry, at position) error {
-	if len(chunk) == 0 {
-		return nil
-	}
-	if err := s.reserve(s.st.NextID.Load(), s.st.NextOp+1); err != nil {
-		return err
-	}
-	s.st.Batch++
-	head := walHead{Batch: s.st.Batch, FirstOp: chunk[0].rec.Op, Count: uint32(len(chunk)), Segment: at.Segment, Offset: at.Offset,
-		Recycle: at.Recycle, RecOffset: at.RecOffset}
-	if err := s.writeWal(head, chunk); err != nil {
-		return err
-	}
-	for _, e := range chunk {
-		if err := s.applyEntry(e); err != nil {
-			return err
-		}
-	}
-	if err := s.stageIndexes(chunk); err != nil {
-		return err
-	}
-	if err := s.publish(chunk); err != nil {
-		return err
-	}
-	s.published.Store(chunk[len(chunk)-1].rec.Op)
-	if err := s.ops.note(chunk[0].rec.Op, at); err != nil {
-		return err
-	}
-	s.wals = append(s.wals, head.Batch)
-	if len(s.wals) < syncEvery {
-		return nil
-	}
-	return s.settle()
-}
-
-/**
-* publish hace visible un tramo ya escrito: sus Ref y lo que dejó stageIndexes. Si el tramo tiene un comando de varios
-* registros lo hace dentro de la ventana impar del seqlock, así ReadMany, ReadFrom, Find, Range y Count no lo ven a
-* medias.
-* @param chunk []entry
-* @return error
-**/
-func (s *Store) publish(chunk []entry) error {
-	if grouped(chunk) {
-		s.gate.open()
-		defer s.gate.close()
-	}
-	if err := s.writeRefs(chunk); err != nil {
-		return err
-	}
-	s.active.Add(activeDelta(chunk))
-	return s.exposeIndexes()
-}
-
 // grouped dice si el tramo tiene un registro de un InsertMany o un Batch de más de uno.
 func grouped(chunk []entry) bool {
 	for _, e := range chunk {
@@ -435,8 +234,9 @@ func grouped(chunk []entry) bool {
 	return false
 }
 
-// writeWal escribe el .wal del tramo sin búfer, un pwrite por encabezado y otro por datos, y un fsync.
-func (s *Store) writeWal(head walHead, chunk []entry) error {
+// writeWal escribe el .wal del tramo sin búfer, un pwrite por encabezado y otro por datos, las colas «JOLD» y «JRAW»
+// y un fsync.
+func (s *Store) writeWal(head walHead, chunk, raws []entry) error {
 	f, err := os.OpenFile(s.paths.wal(head.Batch), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
@@ -454,7 +254,13 @@ func (s *Store) writeWal(head walHead, chunk []entry) error {
 		}
 		at += size(e.data)
 	}
-	if trailer := prevTrailer(chunk, len(s.indexes().list) > 0); trailer != nil {
+	if trailer := prevTrailer(chunk, s.indexes().derived() > 0); trailer != nil {
+		if _, err := f.WriteAt(trailer, at); err != nil {
+			return err
+		}
+		at += int64(len(trailer))
+	}
+	if trailer := encodeRaws(raws, nil); trailer != nil {
 		if _, err := f.WriteAt(trailer, at); err != nil {
 			return err
 		}
@@ -575,10 +381,12 @@ func (s *Store) markDirty(path string) {
 		}
 	}
 	s.dirty = append(s.dirty, path)
+	s.w.touch(s)
 }
 
-// settle hace el fsync de los .segment, los .recycle, el .ref y los índices escritos y borra los .wal que cubrían.
-func (s *Store) settle() error {
+// syncFiles hace el fsync de los .segment y .recycle escritos, el .ref, el .ops y los índices (settle del writer, antes
+// de borrar los .wal que los cubrían).
+func (s *Store) syncFiles() error {
 	for _, path := range s.dirty {
 		f, err := s.file(path, false)
 		if err != nil {
@@ -595,16 +403,20 @@ func (s *Store) settle() error {
 	if err := s.ops.sync(); err != nil {
 		return err
 	}
-	if err := s.syncIndexes(); err != nil {
-		return err
+	return s.syncIndexes()
+}
+
+// settle asegura lo escrito y borra los .wal que lo cubrían: el settle del writer (en un motor, de todos sus stores).
+func (s *Store) settle() error {
+	return s.w.settle()
+}
+
+// writable dice si el store todavía escribe (bajo writeMu).
+func (s *Store) writable() error {
+	if s.closed.Load() {
+		return ErrClosed
 	}
-	for _, b := range s.wals {
-		if err := os.Remove(s.paths.wal(b)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	s.wals = s.wals[:0]
-	return nil
+	return s.w.failed
 }
 
 // pathOf es el archivo donde está el registro de un Ref.
@@ -615,8 +427,8 @@ func (s *Store) pathOf(ref Ref) string {
 	return s.paths.segment(ref.Segment)
 }
 
-// recover rehace al abrir los .wal que quedaron, en orden de lote, descarta el roto (un lote que nunca se confirmó),
-// asegura los archivos y borra los .wal.
+// recover rehace al abrir los .wal propios del store que quedaron, en orden de lote, descarta el roto (un lote que
+// nunca se confirmó), asegura los archivos y borra los .wal. Los .wal de un motor los rehace OpenEngine.
 func (s *Store) recover() error {
 	batches, err := s.paths.numbers(walDir, extWal)
 	if err != nil {
@@ -628,24 +440,32 @@ func (s *Store) recover() error {
 		}
 		s.st.Batch = max(s.st.Batch, b)
 	}
-	segs, err := s.paths.numbers(dataDir, extSegment)
-	if err != nil {
-		return err
-	}
 	if len(batches) > 0 { // rehacer pudo escribir más allá del final o en un archivo nuevo
-		if err := s.current(segs); err != nil {
+		if err := s.refreshCurrent(); err != nil {
 			return err
 		}
 	}
-	s.wals = append(s.wals[:0], batches...)
-	if err := s.settle(); err != nil {
+	if err := s.syncFiles(); err != nil {
 		return err
+	}
+	for _, b := range batches {
+		if err := os.Remove(s.paths.wal(b)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return s.walDir.Sync()
 }
 
-// replay rehace un lote: cada Insert y Update en su lugar del .segment, cada Delete al final del .recycle, y sus
-// Ref. Rehacerlo dos veces deja lo mismo. Un .wal roto no se aplica.
+// refreshCurrent vuelve a fijar el .segment y el .recycle en curso desde los archivos (después de rehacer .wal).
+func (s *Store) refreshCurrent() error {
+	segs, err := s.paths.numbers(dataDir, extSegment)
+	if err != nil {
+		return err
+	}
+	return s.current(segs)
+}
+
+// replay rehace un .wal «JWL2» (o «JWAL») del store. Un .wal roto no se aplica.
 func (s *Store) replay(path string) error {
 	buf, err := os.ReadFile(path)
 	if err != nil {
@@ -658,15 +478,45 @@ func (s *Store) replay(path string) error {
 	chunk := make([]entry, 0, head.Count)
 	at := head.size()
 	for len(chunk) < int(head.Count) {
-		rec, ok := decodeHeader(buf[min(at, int64(len(buf))):])
-		end := at + recordHeader + int64(rec.Length)
-		if !ok || end > int64(len(buf)) || checksum(buf[at+recordHeader:end]) != rec.DataCRC {
+		e, end, ok := readWalRecord(buf, at)
+		if !ok {
 			return nil
 		}
-		chunk = append(chunk, entry{rec: rec, data: buf[at+recordHeader : end]})
+		chunk = append(chunk, e)
 		at = end
 	}
-	prevs := readTrailer(buf, at, len(chunk))
+	var raws []rawRec
+	if head.Raws > 0 {
+		if raws, ok = readRaws(buf, skipOld(buf, at, len(chunk)), int(head.Raws)); !ok {
+			return nil // sin su cola «JRAW» el lote nunca se confirmó
+		}
+	}
+	return s.replayChunk(head, chunk, readTrailer(buf, at, len(chunk)), raws)
+}
+
+// readWalRecord lee y verifica el registro de un .wal que empieza en at; da dónde termina.
+func readWalRecord(buf []byte, at int64) (entry, int64, bool) {
+	rec, ok := decodeHeader(buf[min(at, int64(len(buf))):])
+	end := at + recordHeader + int64(rec.Length)
+	if !ok || end > int64(len(buf)) || checksum(buf[at+recordHeader:end]) != rec.DataCRC {
+		return entry{}, 0, false
+	}
+	return entry{rec: rec, data: buf[at+recordHeader : end]}, end, true
+}
+
+/**
+* replayChunk rehace un tramo del store: cada Insert y Update en su lugar del .segment, cada Delete donde lo puso el
+* líder en el .recycle, y sus Ref y sus índices. Rehacerlo dos veces deja lo mismo.
+* @param head walHead: dónde empezaba el tramo en el .segment y el .recycle (legacy: sin el .recycle)
+* @param chunk []entry: los registros del store, en orden de Op
+* @param prevs []Ref: la cola «JOLD» (nil si no hay), uno por registro de chunk
+* @param raws []rawRec: sus ops de IndexRaw (la cola «JRAW»)
+* @return error
+**/
+func (s *Store) replayChunk(head walHead, chunk []entry, prevs []Ref, raws []rawRec) error {
+	if len(chunk) == 0 {
+		return s.replayRaws(raws)
+	}
 	off := head.Offset
 	if !head.legacy { // los Delete van donde los puso el líder: place repite sus pasos desde el mismo punto
 		s.st.Recycle, s.st.RecycleEnd = head.Recycle, head.RecOffset
@@ -674,7 +524,7 @@ func (s *Store) replay(path string) error {
 	for i := range chunk {
 		e := &chunk[i]
 		s.st.NextID.Store(max(s.st.NextID.Load(), uint64(e.rec.ID)+1))
-		s.st.NextOp = max(s.st.NextOp, e.rec.Op)
+		s.w.st.NextOp = max(s.w.st.NextOp, e.rec.Op)
 		e.ref = Ref{Version: e.rec.Version, Length: e.rec.Length, CRC: e.rec.DataCRC, Status: e.rec.Status}
 		if e.rec.Kind != KindDelete {
 			e.ref.File, e.ref.Segment, e.ref.Offset = FileSegment, head.Segment, uint32(off)
@@ -693,7 +543,10 @@ func (s *Store) replay(path string) error {
 		}
 		s.replayed++
 	}
-	return s.replayIndexes(chunk, prevs)
+	if err := s.replayIndexes(chunk, prevs); err != nil {
+		return err
+	}
+	return s.replayRaws(raws)
 }
 
 // replayDelete prepara un Delete rehecho: lo ubica con place, en un .wal «JWL2» en el mismo lugar que la primera vez y

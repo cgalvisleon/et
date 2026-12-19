@@ -21,6 +21,7 @@ const (
 	btFill     = 90   // % de llenado de una página al compactar
 	btMagic    = "JBTR"
 	btFormat   = 1
+	btLost     = 1 // bit de Flags: IndexRaw perdido (hay que llenarlo de nuevo: RawReset y RawReady)
 )
 
 // btRoot es una versión publicada del árbol: lo que toma un lector.
@@ -28,6 +29,7 @@ type btRoot struct {
 	f       *os.File
 	root    uint32 // 0 = árbol vacío
 	seq     uint64
+	count   uint64 // claves de esta versión (RawCount sin recorrer)
 	readers atomic.Int64
 }
 
@@ -58,6 +60,7 @@ type btree struct {
 	staged  bool      // hay una raíz por publicar
 	scratch bool      // en construcción: sin lectores, las páginas se reusan al momento
 	dirty   bool      // hay cambios sin asegurar
+	lost    bool      // IndexRaw perdido o vaciándose (bit 0 de Flags en el encabezado)
 }
 
 // ixOp es agregar o quitar una clave.
@@ -94,6 +97,7 @@ func openBtree(path string) (*btree, bool, error) {
 		t.pages = max(1, binary.BigEndian.Uint32(body[12:]))
 		t.live = binary.BigEndian.Uint32(body[16:])
 		t.count = binary.BigEndian.Uint64(body[20:])
+		t.lost = body[30]&btLost != 0
 		t.publish(binary.BigEndian.Uint32(body[8:]))
 	} else {
 		t.publish(0)
@@ -102,7 +106,7 @@ func openBtree(path string) (*btree, bool, error) {
 	return t, ok, nil
 }
 
-// header arma el cuerpo del encabezado: Applied (8), Root (4), Pages (4), Live (4), Count (8), Fmt (2).
+// header arma el cuerpo del encabezado: Applied (8), Root (4), Pages (4), Live (4), Count (8), Fmt (2), Flags (1).
 func (t *btree) header() []byte {
 	b := make([]byte, headerBody)
 	binary.BigEndian.PutUint64(b[0:], t.applied)
@@ -111,13 +115,16 @@ func (t *btree) header() []byte {
 	binary.BigEndian.PutUint32(b[16:], t.live)
 	binary.BigEndian.PutUint64(b[20:], t.count)
 	binary.BigEndian.PutUint16(b[28:], btFormat)
+	if t.lost {
+		b[30] |= btLost
+	}
 	return b
 }
 
 // publish deja root como la versión actual; la anterior queda en old hasta que no tenga lectores.
 func (t *btree) publish(root uint32) {
 	prev := t.cur.Load()
-	v := &btRoot{f: t.f, root: root}
+	v := &btRoot{f: t.f, root: root, count: t.count}
 	if prev != nil {
 		v.seq = prev.seq + 1
 	}
@@ -541,6 +548,18 @@ func (t *btree) shrink(force bool) error {
 	return t.swap(f, tmp, root, w.next)
 }
 
+// reset deja el árbol vacío en un archivo nuevo (como shrink): los lectores con la versión anterior siguen leyendo el
+// archivo viejo hasta soltarla.
+func (t *btree) reset() error {
+	tmp := t.path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	t.count, t.pend, t.staged = 0, t.pend[:0], false
+	return t.swap(f, tmp, 0, 1)
+}
+
 // load copia las claves del árbol en orden a páginas llenas de w y arma las ramas encima; da la raíz.
 func (t *btree) load(w *loader) (uint32, error) {
 	return t.loadKeys(w, func(fn func([]byte) bool) error { return walk(t.f, t.cur.Load().root, nil, nil, fn) })
@@ -644,6 +663,60 @@ func (t *btree) scan(lo, hi []byte, fn func([]byte) bool) error {
 	v := t.acquire()
 	defer v.release()
 	return walk(v.f, v.root, lo, hi, fn)
+}
+
+/**
+* scanReverse recorre de la última a la primera las claves desde lo (incluida) hasta hi (excluida), sin candados.
+* @param lo, hi []byte: nil = sin tope
+* @param fn func([]byte) bool: false para parar; la clave vale solo durante la llamada
+* @return error
+**/
+func (t *btree) scanReverse(lo, hi []byte, fn func([]byte) bool) error {
+	v := t.acquire()
+	defer v.release()
+	_, err := walkBack(v.f, v.root, lo, hi, fn)
+	return err
+}
+
+// total da las claves de la versión actual, sin recorrer.
+func (t *btree) total() uint64 {
+	v := t.acquire()
+	defer v.release()
+	return v.count
+}
+
+// walkBack recorre una página de la última clave a la primera; false si hay que parar. El hijo i de una rama tiene
+// las claves desde su clave (la del 0 no cuenta) hasta la del hijo siguiente.
+func walkBack(f *os.File, no uint32, lo, hi []byte, fn func([]byte) bool) (bool, error) {
+	if no == 0 {
+		return true, nil
+	}
+	p, err := readPage(f, no)
+	if err != nil {
+		return false, err
+	}
+	i := p.n() - 1
+	if hi != nil {
+		i = p.search(hi) - 1
+	}
+	if p.kind() == btLeaf {
+		for ; i >= 0; i-- {
+			k := p.key(i)
+			if lo != nil && bytes.Compare(k, lo) < 0 || !fn(k) {
+				return false, nil
+			}
+		}
+		return true, nil
+	}
+	for i = max(i, 0); i >= 0; i-- {
+		if cont, err := walkBack(f, p.kid(i), lo, hi, fn); err != nil || !cont {
+			return false, err
+		}
+		if i > 0 && lo != nil && bytes.Compare(p.key(i), lo) <= 0 {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // walk recorre el subárbol de no desde lo hasta hi.

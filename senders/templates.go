@@ -16,7 +16,7 @@ type WhatsAppTemplate struct {
 }
 
 // TemplateState: el estado de una plantilla en el proveedor (Status APPROVED, PENDING, REJECTED…; Quality HIGH, MEDIUM,
-// LOW o UNKNOWN)
+// LOW o UNKNOWN; Reason, el motivo de un rechazo si el proveedor lo da)
 type TemplateState struct {
 	Id       string
 	Name     string
@@ -24,6 +24,7 @@ type TemplateState struct {
 	Category string
 	Status   string
 	Quality  string
+	Reason   string
 }
 
 // TemplateManager: un proveedor que publica plantillas de WhatsApp (opcional: no todos lo hacen); sender es el número
@@ -52,11 +53,11 @@ func stateOf(output et.Json, template WhatsAppTemplate) TemplateState {
 }
 
 /**
-* ToJson: El estado como {id, name, language, category, status, quality}
+* ToJson: El estado como {id, name, language, category, status, quality, reason?}
 * @return et.Json
 **/
 func (s TemplateState) ToJson() et.Json {
-	return et.Json{
+	result := et.Json{
 		"id":       s.Id,
 		"name":     s.Name,
 		"language": s.Language,
@@ -64,4 +65,9 @@ func (s TemplateState) ToJson() et.Json {
 		"status":   s.Status,
 		"quality":  s.Quality,
 	}
+	if s.Reason != "" {
+		result["reason"] = s.Reason
+	}
+
+	return result
 }

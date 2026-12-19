@@ -21,7 +21,19 @@ const (
 	flagsByte = 36
 	// flagMore: el comando (InsertMany o Batch) sigue en el registro de Op siguiente.
 	flagMore uint8 = 1
+	// flagCross: el registro es de un comando de un Engine que cruza stores (Engine.Batch).
+	flagCross uint8 = 2
+	// flagMoreHere: con flagCross, el comando sigue en un registro posterior del mismo store.
+	flagMoreHere uint8 = 4
 )
+
+// moreHere dice si el comando de un registro sigue en su mismo store: lo que ReadOps de un store entrega como More.
+func moreHere(flags uint8) bool {
+	if flags&flagCross != 0 {
+		return flags&flagMoreHere != 0
+	}
+	return flags&flagMore != 0
+}
 
 const (
 	// KindInsert: el registro de un Insert.
@@ -48,7 +60,8 @@ func checksum(b []byte) uint32 {
 //	byte 24  Version   (4) la del store al escribir
 //	byte 28  Length    (4) largo de los datos
 //	byte 32  DataCRC   (4) CRC-32C de los datos
-//	byte 36  Flags     (1) flagMore: el comando sigue en el Op siguiente (0 en los registros de antes)
+//	byte 36  Flags     (1) bit 0 flagMore: el comando sigue en el Op siguiente (0 en los registros de antes);
+//	                       bit 1 flagCross y bit 2 flagMoreHere: un Engine.Batch que cruza stores
 //	byte 37  Rsv       (1) reservado
 //	byte 38  Status    (1) 0 activo, -1 eliminado
 //	byte 39  Kind      (1) 0 Insert, 1 Update, 2 Delete
@@ -111,7 +124,7 @@ func decodeHeader(b []byte) (record, bool) {
 //	byte 32  Offset     (8) dónde empiezan en ese .segment: rehacer el lote escribe en el mismo lugar
 //	byte 40  Recycle    (4) el .recycle donde empiezan sus Delete
 //	byte 44  RecOffset  (8) dónde empiezan en ese .recycle: rehacer un Delete también escribe en el mismo lugar
-//	byte 52  libre      (4)
+//	byte 52  Raws       (4) ops de IndexRaw en la cola «JRAW» (antes libre, 0): sin esa cola entera no se rehace
 //
 // El «JWAL» de antes (40 B, hasta el byte 39) se sigue leyendo: sus Delete se rehacen al final del .recycle (legacy).
 type walHead struct {
@@ -122,6 +135,7 @@ type walHead struct {
 	Offset    int64
 	Recycle   uint32
 	RecOffset int64
+	Raws      uint32
 	legacy    bool // «JWAL»: sin Recycle ni RecOffset
 }
 
@@ -144,6 +158,7 @@ func (h walHead) encode() []byte {
 	binary.BigEndian.PutUint64(b[32:], uint64(h.Offset))
 	binary.BigEndian.PutUint32(b[40:], h.Recycle)
 	binary.BigEndian.PutUint64(b[44:], uint64(h.RecOffset))
+	binary.BigEndian.PutUint32(b[52:], h.Raws)
 	binary.BigEndian.PutUint32(b[4:], checksum(b[8:walHeader]))
 	return b
 }
@@ -170,6 +185,7 @@ func decodeWalHead(b []byte) (walHead, bool) {
 		}
 		h.Recycle = binary.BigEndian.Uint32(b[40:])
 		h.RecOffset = int64(binary.BigEndian.Uint64(b[44:]))
+		h.Raws = binary.BigEndian.Uint32(b[52:])
 		return h, true
 	}
 	return walHead{}, false

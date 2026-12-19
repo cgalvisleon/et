@@ -1,5 +1,6 @@
 // Ejemplo de jstore (v4) con et.Json: Open, Insert, InsertMany, Update, Delete, Batch, UpdateIf, Exists, Len, Empty,
-// Read, ReadMany, ReadFrom, índices (CreateIndex, Find, Range, Count, DropIndex), ReadOps y Retain, Compact, Doctor y Close.
+// Read, ReadMany, ReadFrom, índices (CreateIndex, Find, Range, Count, DropIndex), ReadOps y Retain, Compact, Doctor y Close;
+// al final el motor (OpenEngine): dos stores con un solo Op y un Batch entre ellos.
 //
 // Insert y Update reciben el et.Json y lo guardan como JSON; Read y ReadFrom devuelven esos bytes, que et.ToJson lee.
 //
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 
 	"github.com/cgalvisleon/et/et"
 	"github.com/cgalvisleon/et/jstore"
@@ -214,6 +216,41 @@ func main() {
 	check(s.DropIndex("city"))
 	fmt.Println("tras DropIndex(city):", s.Indexes())
 	check(s.Close())
+
+	engine(filepath.Join(*dir, "engine"))
+}
+
+// engine muestra el motor: dos stores con un solo Op y un Batch entre ellos, todo o nada, con un solo fsync.
+func engine(dir string) {
+	e, err := jstore.OpenEngine(jstore.EngineOptions{Dir: dir})
+	check(err)
+	accounts, err := e.Open("accounts")
+	check(err)
+	moves, err := e.Open("moves")
+	check(err)
+	ana, err := accounts.Insert(et.Json{"name": "Ana", "balance": 100})
+	check(err)
+	beto, err := accounts.Insert(et.Json{"name": "Beto", "balance": 20})
+	check(err)
+
+	// una transferencia: dos Update con IfOp en accounts y un Insert en moves, en un solo comando del motor
+	recs, err := e.ReadMany([]jstore.Key{{Store: accounts, ID: ana}, {Store: accounts, ID: beto}})
+	check(err)
+	ids, err := e.Batch([]jstore.EngineOp{
+		{Store: accounts, Kind: jstore.KindUpdate, ID: ana, Data: et.Json{"name": "Ana", "balance": 70}, IfOp: recs[0].Op},
+		{Store: accounts, Kind: jstore.KindUpdate, ID: beto, Data: et.Json{"name": "Beto", "balance": 50}, IfOp: recs[1].Op},
+		{Store: moves, Kind: jstore.KindInsert, Data: et.Json{"from": ana, "to": beto, "amount": 30}},
+	})
+	check(err)
+	fmt.Println("motor: Batch entre accounts y moves, Insert dio", ids, "- stores:", e.Stores(), "- Len:", e.Lens())
+
+	// ReadOps del motor: los cambios de todos los stores en orden del Op común
+	changes, _, err := e.ReadOps(0, 100)
+	check(err)
+	for _, c := range changes {
+		fmt.Printf("motor ReadOps: Op %d %s id %d more=%v\n", c.Op, c.Store, c.ID, c.More)
+	}
+	check(e.Close())
 }
 
 // print lee cada registro como et.Json y lo imprime.

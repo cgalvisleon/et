@@ -2,6 +2,18 @@ package jstore
 
 import "errors"
 
+// submit pone un comando del store (y sus partes) en el lote de su writer: el propio o el del motor.
+func (s *Store) submit(cmd *command) error {
+	if s.closed.Load() {
+		return ErrClosed
+	}
+	cmd.s = s
+	for _, part := range cmd.group {
+		part.s = s
+	}
+	return s.w.submit(cmd)
+}
+
 // insert guarda data con el id siguiente del contador atómico; los valores indexados se sacan aquí, fuera del lote.
 func (s *Store) insert(data any) (ID, error) {
 	b, err := toBytes(data)
@@ -151,10 +163,22 @@ func uniqueWithin(parts []*command, values [][][]byte) error {
 
 // BatchOp es una op de un Batch.
 type BatchOp struct {
-	Kind uint8  // KindInsert, KindUpdate o KindDelete
-	ID   ID     // Update y Delete: el id (Insert lo ignora: el id lo da el Store)
-	Data any    // Insert y Update: como en Insert
-	IfOp uint64 // Update y Delete: el Op vigente que se espera (Record.Op; 0 = no revisar)
+	Kind  uint8  // KindInsert, KindUpdate, KindDelete, KindIndexPut o KindIndexDel
+	ID    ID     // Update, Delete, IndexPut e IndexDel: el id (Insert lo ignora: el id lo da el Store)
+	Data  any    // Insert y Update: como en Insert
+	IfOp  uint64 // Update y Delete: el Op vigente que se espera (Record.Op; 0 = no revisar)
+	Index string // IndexPut e IndexDel: el IndexRaw
+	Key   []byte // IndexPut e IndexDel: la clave (MaxRawSize con Value)
+	Value []byte // IndexPut: el valor de la entrada (nil = sin valor)
+	Of    int    // IndexPut e IndexDel: si > 0, el id es el que el Batch le da al Insert de ops[Of-1] (ID no se usa)
+}
+
+// checkOf revisa que el Of de una op de IndexRaw apunte a un Insert del Batch.
+func checkOf(of int, kindAt func(int) uint8, n int) error {
+	if of < 0 || of > n || of > 0 && kindAt(of-1) != KindInsert {
+		return ErrOpOf
+	}
+	return nil
 }
 
 /**
@@ -178,10 +202,18 @@ func (s *Store) batch(ops []BatchOp) ([]ID, error) {
 	next := s.st.NextID.Load()
 	inserts := 0
 	var total int64
+	kindAt := func(j int) uint8 { return ops[j].Kind }
 	for i, op := range ops {
 		part, vals, err := s.batchPart(op, next)
+		if err == nil && isRaw(op.Kind) {
+			err = checkOf(op.Of, kindAt, len(ops))
+		}
 		if err != nil {
 			return nil, &OpError{Index: i, Err: err}
+		}
+		if isRaw(op.Kind) {
+			parts[i] = part
+			continue
 		}
 		if op.Kind == KindInsert {
 			inserts++
@@ -211,14 +243,24 @@ func (s *Store) batch(ops []BatchOp) ([]ID, error) {
 			part.id = first + ID(len(ids))
 			ids = append(ids, part.id)
 		}
-		if part.kind != KindDelete {
+		if part.kind != KindDelete && !isRaw(part.kind) {
 			part.keys = keysWith(values[i], part.id)
 		}
 	}
+	resolveOf(parts, func(i int) int { return ops[i].Of })
 	if err := s.submit(&command{group: parts}); err != nil {
 		return nil, err
 	}
 	return ids, nil
+}
+
+// resolveOf da a cada op de IndexRaw con Of el id del Insert al que apunta (ya con su id).
+func resolveOf(parts []*command, of func(int) int) {
+	for i, part := range parts {
+		if o := of(i); isRaw(part.kind) && o > 0 {
+			part.id = parts[o-1].id
+		}
+	}
 }
 
 /**
@@ -226,11 +268,14 @@ func (s *Store) batch(ops []BatchOp) ([]ID, error) {
 * @param op BatchOp
 * @param next uint64: el NextID al empezar (un id de Update o Delete debe ser menor)
 * @return *command, [][]byte, error: el comando sin id (Insert), sus valores indexados; ErrOpKind, ErrNotFound,
-* ErrTooLarge o el de json.Marshal
+* ErrTooLarge, el de json.Marshal; en una op de IndexRaw ErrIndexNotFound o ErrIndexKind
 **/
 func (s *Store) batchPart(op BatchOp, next uint64) (*command, [][]byte, error) {
 	cmd := &command{kind: op.Kind}
 	switch op.Kind {
+	case KindIndexPut, KindIndexDel:
+		cmd, err := s.rawCommand(op.Kind, op.Index, op.Key, op.ID, op.Value)
+		return cmd, nil, err
 	case KindInsert:
 	case KindUpdate, KindDelete:
 		if uint64(op.ID) >= next {

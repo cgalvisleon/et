@@ -50,6 +50,14 @@ var (
 	ErrRepeated = errors.New("jstore: el id se repite en el Batch")
 	// ErrOpKind: una op de un Batch no es KindInsert, KindUpdate ni KindDelete.
 	ErrOpKind = errors.New("jstore: tipo de op inválido")
+	// ErrEngine: el store es de un motor (ábralo con OpenEngine y Engine.Open, ciérrelo con Engine.Close), es de otro
+	// motor, o el *Store de una op no es de este motor.
+	ErrEngine = errors.New("jstore: el store es de un motor")
+	// ErrIndexLost: un IndexRaw quedó perdido (su archivo se dañó, o Doctor): sus claves no se sacan de los datos;
+	// quien llama lo vacía con RawReset, lo llena con IndexPut (o Batch) y lo da por listo con RawReady.
+	ErrIndexLost = errors.New("jstore: índice de claves crudas perdido (hay que llenarlo de nuevo)")
+	// ErrOpOf: el Of de una op de IndexRaw de un Batch no apunta a un Insert del mismo Batch.
+	ErrOpOf = errors.New("jstore: Of no apunta a un Insert del Batch")
 	// ErrOpGone: ReadOps pide (o Retain retiene) un Op que Compact ya pudo borrar o mover: está por debajo de Gone.
 	ErrOpGone = errors.New("jstore: el cambio ya no está (Compact lo borró)")
 )

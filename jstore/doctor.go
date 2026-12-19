@@ -8,38 +8,38 @@ import (
 	"os"
 )
 
-// doctor reconstruye el .ref, el .state, los índices y el .ops de un store cerrado a partir de sus .segment y
+// doctor reconstruye el .ref, el .state, los índices y el .ops de un store solo y cerrado a partir de sus .segment y
 // .recycle: aplica los .wal que quedaron, corta las colas rotas y, por id, se queda con el registro de Op mayor.
 // Conserva Retain y Gone del .state (no borra registros: Retain no corre peligro).
 func doctor(opts Options) error {
-	if opts.Dir == "" || opts.Model == "" {
-		return ErrOptions
-	}
-	s := &Store{paths: paths{opts.Dir, opts.Model}, segSize: opts.SegmentSize}
-	if s.segSize == 0 {
-		s.segSize = defaultSegmentSize
-	}
-	for _, d := range []string{dataDir, walDir, refsDir, indexDir} {
-		if err := os.MkdirAll(s.paths.dir(d), 0o755); err != nil {
-			return err
-		}
-	}
-	f, err := openFile(s.paths.state())
+	return doctorWith(opts, 0, nil)
+}
+
+/**
+* doctorWith es Doctor de un store solo (engineID 0) o de uno de un motor cerrado (DoctorEngine): engineID es el motor
+* dueño, que se conserva en el .state, y wals rehace en el store, después de sus .wal propios, su parte de los .wal del
+* motor (que quedan para el próximo OpenEngine: rehacerlos otra vez deja lo mismo).
+* @param opts Options
+* @param engineID uint64
+* @param wals func(*Store) error: nil en un store solo
+* @return error: ErrBusy, ErrEngine (un store de un motor con Doctor, o de otro motor)
+**/
+func doctorWith(opts Options, engineID uint64, wals func(*Store) error) error {
+	s, err := newStore(opts, nil)
 	if err != nil {
 		return err
 	}
-	if err := lockTry(f, true); err != nil {
-		f.Close()
-		if errors.Is(err, errWouldBlock) {
-			return ErrBusy
-		}
+	s.engineID = engineID
+	if err := s.lock(ErrBusy); err != nil {
 		return err
 	}
-	s.state = &stateFile{f: f}
 	defer s.release()
 	d, ok, _, err := s.state.read()
 	if err != nil {
 		return err
+	}
+	if ok && d.Engine != engineID {
+		return ErrEngine
 	}
 	s.version = d.Version
 	if opts.Version != 0 {
@@ -49,12 +49,12 @@ func doctor(opts Options) error {
 	if err != nil {
 		return err
 	}
-	if err := s.rebuild(); err != nil {
+	if err := s.rebuild(wals); err != nil {
 		return err
 	}
 	if unknown { // sin un .state válido y ya compactado: la historia que había no se puede dar
-		s.gone.Store(s.st.NextOp + 1)
-		if err := s.writeState(s.st.NextID.Load(), s.st.NextOp+1); err != nil {
+		s.gone.Store(s.w.st.NextOp + 1)
+		if err := s.writeState(s.st.NextID.Load(), s.w.st.NextOp+1); err != nil {
 			return err
 		}
 	}
@@ -71,7 +71,7 @@ func (s *Store) doctorOps() error {
 		return err
 	}
 	s.ops.f = f
-	s.published.Store(s.st.NextOp)
+	s.published.Store(s.w.st.NextOp)
 	return s.rebuildOps()
 }
 
@@ -81,15 +81,16 @@ func (s *Store) rebuildIndexes() error {
 		return err
 	}
 	for _, ix := range s.indexes().list {
-		if err := s.rebuildIndex(ix, ID(s.st.NextID.Load()), s.st.NextOp); err != nil {
+		if err := s.rebuildIndex(ix, ID(s.st.NextID.Load()), s.w.st.NextOp); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// rebuild rehace el .ref desde los archivos de datos, aplica los .wal y lo rehace otra vez con lo aplicado.
-func (s *Store) rebuild() error {
+// rebuild rehace el .ref desde los archivos de datos, aplica los .wal (los propios y, con wals, los del motor) y lo
+// rehace otra vez con lo aplicado.
+func (s *Store) rebuild(wals func(*Store) error) error {
 	ref, err := os.OpenFile(s.paths.ref(), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
@@ -111,6 +112,14 @@ func (s *Store) rebuild() error {
 	if err := s.recover(); err != nil {
 		return err
 	}
+	if wals != nil {
+		if err := wals(s); err != nil {
+			return err
+		}
+		if err := s.syncFiles(); err != nil {
+			return err
+		}
+	}
 	if err := ref.Truncate(0); err != nil {
 		return err
 	}
@@ -122,7 +131,7 @@ func (s *Store) rebuild() error {
 		return err
 	}
 	s.st.NextID.Store(uint64(maxID))
-	s.st.NextOp = maxOp
+	s.w.st.NextOp = maxOp
 	active, err := s.countActive()
 	if err != nil {
 		return err

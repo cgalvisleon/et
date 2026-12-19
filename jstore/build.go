@@ -146,8 +146,8 @@ func (s *Store) catchUp(ix *index, nt *btree, lg *buildLog, check map[string]boo
 * @return error
 **/
 func (s *Store) finishSorted(ix *index, nt *btree, lg *buildLog, check map[string]bool) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	s.w.mu.Lock()
+	defer s.w.mu.Unlock()
 	if err := s.writable(); err != nil {
 		return err
 	}
@@ -157,7 +157,7 @@ func (s *Store) finishSorted(ix *index, nt *btree, lg *buildLog, check map[strin
 	if err := applyLate(ix, nt, lg.drain(), check); err != nil {
 		return err
 	}
-	if err := nt.commit(s.st.NextOp); err != nil {
+	if err := nt.commit(s.w.st.NextOp); err != nil {
 		return err
 	}
 	for value := range check {

@@ -17,19 +17,34 @@
 // Range(name, from, to, limit, after) y Count(name, value). Dos tipos detrás de una misma interfaz privada (method:
 // add, remove, admit, commit, find, countOf, holder, build, ready, sync, shrink): el ordenado (IndexSorted, B+tree
 // copy-on-write de uno o varios campos, opcionalmente único) y el bitmap (IndexBitmap, un campo de a lo más 256
-// valores distintos). Field es una ruta en el JSON («a.b»).
+// valores distintos). Field es una ruta en el JSON («a.b»). Un tercer tipo, IndexRaw, no se saca de los datos: sus
+// claves en bytes las calcula quien llama y las escribe con IndexPut e IndexDel (sueltos o como ops de Batch y
+// Engine.Batch, en el mismo comando que los documentos); se lee con ScanRaw, RawGet, RawValue, RawOwner y RawCount, y
+// RawReset y RawReady lo llenan de nuevo cuando quedó perdido (ErrIndexLost). Ver «Índice de claves crudas (IndexRaw)».
+//
+// Motor: OpenEngine(EngineOptions{Dir, Version, SegmentSize}) abre varios stores que comparten un líder de escritura,
+// un Op (el LSN del motor) y un .wal por lote; Engine.Open(model) abre o crea un store dentro (con la misma API de
+// Store), Stores(), Close(), Batch(ops) entre stores, ReadMany(keys) y Lens() en un mismo momento, ReadOps, Retain y
+// Gone del motor, y DoctorEngine(opts, model). Ver «Motor (Engine)».
 //
 // # Archivos del paquete
 //
 //	catalog.go   la API pública (envolturas delgadas)
-//	store.go     Options, State, Store, Open (candado, .state, archivos en curso), reserva de ids y Op, Close, el
-//	             contador de activos (Len, Empty)
-//	wal.go       el lote: líder, Op, el .wal con un fsync, aplicar .segment, .recycle y .ref, fsync diferido, y al
-//	             abrir rehacer los .wal que quedaron
+//	store.go     Options, State, Store, Open (candado, .state, archivos en curso, en dos fases: loadFiles y
+//	             finishLoad), reserva de ids y Op, Close, el contador de activos (Len, Empty)
+//	writer.go    el líder de escritura (propio de un Store solo o común de un motor): cola, turno, Op, tramos, el
+//	             .wal con un fsync, publicar con el seqlock y el fsync diferido (settle)
+//	wal.go       lo de cada store en el lote: planear, ubicar, aplicar .segment, .recycle y .ref, su .wal «JWL2» y
+//	             al abrir rehacer los .wal propios (replayChunk, que también usa el motor)
+//	engine.go    el motor: engine.state, OpenEngine (rehace sus .wal en todos los stores), Engine.Open (adoptar un
+//	             store solo), Close, el Op común, el .wal «JEWL» y DoctorEngine
+//	engine_ops.go Engine.Batch, ReadMany, Lens, ReadOps, Retain y Gone
 //	write.go     Insert, InsertMany, Update, Delete, Batch, UpdateIf y DeleteIf
 //	read.go      Exists, Read, ReadMany y ReadFrom
 //	seq.go       el seqlock (gate): las lecturas de varios registros no ven a medias un InsertMany o un Batch
 //	ops.go       ReadOps, Retain y Gone: el recorrido en orden de Op de los .segment y .recycle y el .ops
+//	raw.go       IndexRaw: claves escapadas, planear IndexPut e IndexDel en el lote, ScanRaw y las demás lecturas,
+//	             perder y volver a llenar (RawReset, RawReady) y la cola «JRAW» del .wal
 //	index.go     IndexDef, la interfaz method, las definiciones (.index), CreateIndex (el bitmap en línea), DropIndex,
 //	             Find, Range, Count y lo que el camino de escritura hace con los índices (claves, únicos, rehacer)
 //	build.go     el ordenado en bloque: corte, recorrido en paralelo, orden por tramos, árbol de abajo hacia arriba,
@@ -46,9 +61,9 @@
 //	lock_*.go    flock (unix) y su versión vacía
 //	msg.go       los errores
 //
-// Pruebas: store_test.go, index_test.go, many_test.go, bulk_test.go, batch_test.go, seq_test.go y ops_test.go
-// (TestInsertBench, TestIndexBench, TestManyBench, TestCreateIndexBench, TestBatchBench, TestReadManyBench y
-// TestReadOpsBench solo con JSTORE_BENCH=1).
+// Pruebas: store_test.go, index_test.go, many_test.go, bulk_test.go, batch_test.go, seq_test.go, ops_test.go,
+// len_test.go, engine_test.go y raw_test.go (TestInsertBench, TestIndexBench, TestManyBench, TestCreateIndexBench,
+// TestBatchBench, TestReadManyBench, TestReadOpsBench, TestEngineBench y TestRawBench solo con JSTORE_BENCH=1).
 //
 // # Archivos y carpetas
 //
@@ -61,8 +76,16 @@
 //	<Dir>/<model>/index/<model>.index        las definiciones de los índices listos (JSON, se reemplaza con rename)
 //	<Dir>/<model>/index/<model>-<name>.btree un índice ordenado
 //	<Dir>/<model>/index/<model>-<name>.bitmap un índice bitmap
+//	<Dir>/<model>/index/<model>-<name>.raw    un IndexRaw (el mismo formato que .btree)
 //	<Dir>/<model>/index/<model>-<name>*.run   temporal de CreateIndex: un tramo de claves ordenadas
 //	<Dir>/<model>/index/<model>-<name>*.build temporal de CreateIndex: el árbol en bloque antes de su rename
+//
+// Un motor agrega, en su Dir (los stores siguen en <Dir>/<model>/ con los mismos archivos):
+//
+//	<Dir>/engine.state                       dos copias de 64 B; su flock es el candado del motor
+//	<Dir>/wal/engine-<lote>.wal              un lote del motor (registros de varios stores) sin fsync en los datos
+//
+// En un store de un motor su carpeta wal/ queda vacía (solo la usa un store solo que se adopta, al abrirlo).
 //
 // # Registro (40 B + datos, big-endian)
 //
@@ -72,11 +95,14 @@
 //
 // Flags (desde 2026-12-19; antes era reservado y vale 0): bit 0 flagMore, el comando (InsertMany o Batch) sigue en el
 // registro de Op siguiente; el último registro de un comando, y uno suelto, lo llevan en 0. Está dentro del HdrCRC.
+// Un Engine.Batch que cruza stores pone además en todos sus registros el bit 1 flagCross y, en los que tienen otro
+// registro del comando después en su mismo store, el bit 2 flagMoreHere: Store.ReadOps da como More flagMoreHere en
+// esos registros y flagMore en los demás; Engine.ReadOps da siempre flagMore.
 //
 // # .wal (56 B + los registros del lote en orden de Op)
 //
 //	byte  0 «JWL2», 4 HdrCRC (de 8..55), 8 Batch, 16 FirstOp, 24 Count (4), 28 Segment (4), 32 Offset (8),
-//	40 Recycle (4), 44 RecOffset (8), 52 libre (4)
+//	40 Recycle (4), 44 RecOffset (8), 52 Raws (4)
 //
 // Segment y Offset dicen dónde empiezan en el .segment los Insert y Update del lote, y Recycle y RecOffset dónde
 // empiezan en el .recycle sus Delete: rehacerlo escribe en el mismo lugar (place repite la rotación del .recycle desde
@@ -85,6 +111,14 @@
 // su Ref no apunta ya a su copia. Con índices, si el tramo tiene un Update, después de los registros
 // va una cola: «JOLD» (4), CRC-32C de lo que sigue (4), Count (4), libre (4) y Count Ref de 24 B, el de la versión
 // anterior de cada Update (cero en los demás): rehacer los índices la lee para quitar la clave vieja.
+//
+// Raws (desde 2026-12-19, F-65; antes libre y en cero) es cuántas ops de IndexRaw trae el tramo. Si no es 0, después
+// de los registros y de la cola «JOLD» (si la hay) va la cola «JRAW»: «JRAW» (4), CRC-32C de lo que sigue (4), Count (4),
+// Length (4, la cola entera) y por op: Op (8), Row (2: la fila del store en un .wal del motor, 0 en el de un store),
+// largo del nombre del índice (1), el nombre, Changes (2) y por cambio: Add (1: 1 agregar, 0 quitar), largo (2) y la
+// entrada del árbol. Si el encabezado dice Raws y la cola falta, está rota o no cuenta Raws ops, el lote no se rehace
+// (nunca se confirmó), aunque sus registros estén enteros. Un tramo puede no tener registros (Count 0: solo ops de
+// IndexRaw); FirstOp es el menor Op del tramo, sea de un registro o de una op.
 //
 // # Entrada del .ref (24 B)
 //
@@ -96,7 +130,12 @@
 // # .state (128 B por copia desde el Fmt 3, dos copias por turnos)
 //
 //	byte 0 «JSTT», 4 CRC (de 8..127), 8 Seq, 16 StoreID, 24 LimitID, 32 LimitOp, 40 Version (4), 44 Rsv (2),
-//	46 Fmt (2), 48 Retain (8), 56 Gone (8), 64 Active (8), 72 Flags (4: bit 0 Clean), 76..127 libres
+//	46 Fmt (2), 48 Retain (8), 56 Gone (8), 64 Active (8), 72 Flags (4: bit 0 Clean), 76 Engine (8), 84..127 libres
+//
+// Engine (desde 2026-12-19, antes libre y en cero) es el id del motor dueño; 0 = un store solo. Open de un store con
+// Engine distinto de 0 responde ErrEngine (también si el motor lo tiene abierto: mira el .state sin candado para
+// elegir el error), y Doctor también (para él está DoctorEngine). En un store de un motor LimitOp solo informa: el tope
+// de Op es el del engine.state.
 //
 // Las copias van en 0 y 128. El Fmt 1 y el 2 tenían copias de 64 B (en 0 y 64, CRC de 8..63); read mira las tres
 // posiciones y vale la copia válida de Seq mayor. Al pasar a Fmt 3, la primera copia va a 128 (Seq impar) y no pisa las
@@ -228,7 +267,8 @@
 //
 // Encabezado de .btree y .bitmap: dos copias de 64 B como el .state, «JBTR»/«JBMP» (4), CRC-32C de 8..63 (4), Seq
 // (8) y el cuerpo. Ordenado: 16 Applied (8), 24 Root (4), 28 Pages (4), 32 Live (4), 36 Count (8), 44 Fmt (2).
-// Bitmap: 16 Applied (8), 24 Values (2), 26 Fmt (2). Applied es el último Op aplicado al índice.
+// Bitmap: 16 Applied (8), 24 Values (2), 26 Fmt (2). Applied es el último Op aplicado al índice. Ordenado e IndexRaw:
+// 46 Flags (1; antes libre y en cero): bit 0 Lost, un IndexRaw perdido o vaciándose (ver IndexRaw).
 //
 // .btree: la página 0 tiene el encabezado; las demás, de 4 KB: byte 0 kind (1 hoja, 2 rama), 2 n (2), 4 CRC-32C de
 // 8..4095 (4), 8 las n posiciones de sus entradas (2 B cada una) y las entradas (hoja: largo (2) y clave; rama: hijo
@@ -316,6 +356,127 @@
 // (y con prune los .recycle) sellados cuyos registros tienen todos Op menor que el piso (lee sus encabezados) y Gone
 // pasa del Op mayor de ellos. Así todo registro con Op >= Gone sigue una sola vez y en su lugar, y las copias que deja
 // Compact tienen Op < Gone.
+//
+// # Motor (Engine)
+//
+// josefina necesita muchos stores (uno por modelo, más índices, system, tx) con un Op global y un lote todo o nada
+// entre stores. OpenEngine(EngineOptions{Dir, Version, SegmentSize}) da un *Engine con un solo writer (writer.go): una
+// cola, un turno de escritura (el writeMu de todos sus stores), un contador de Op, un seqlock y un fsync por lote. Cada
+// store del motor es un *Store de siempre (Engine.Open(model)) cuyo writer es el del motor: sus comandos (Insert,
+// InsertMany, Batch, UpdateIf, Delete…) entran a la misma cola, y un lote del líder puede llevar comandos de varios
+// stores. Compact, CreateIndex, Retain y DropIndex de un store toman el turno del motor (por grupos, como siempre).
+//
+// engine.state (64 B por copia, dos copias por turnos en 0 y 64, como el .state de Fmt 2):
+//
+//	byte  0 «JENG», 4 CRC (de 8..63), 8 Seq, 16 EngineID, 24 LimitOp, 32 Retain, 40 Fmt (2) = 1, 42..63 libres
+//
+// LimitOp reserva Op por bloques de 10.000 con un fsync por bloque (tras una caída NextOp sigue desde LimitOp: un
+// hueco de a lo más un bloque); Close guarda el NextOp exacto. Los ids siguen siendo de cada store (LimitID en su
+// .state). Retain es el piso del motor, que toma cada store que se abre después.
+//
+// .wal del motor (<Dir>/wal/engine-<lote>.wal): un tramo de un lote con registros de varios stores, en orden de Op:
+//
+//	byte  0 «JEWL», 4 HdrCRC (de 8..Length-1, la tabla incluida), 8 Batch, 16 FirstOp, 24 Count (4), 28 Stores (2),
+//	30 libre (2), 32 Length (4), 36 Raws (4, antes libre), 40 la tabla: por store Segment (4), Offset (8), Recycle (4),
+//	RecOffset (8), largo del nombre (2) y el nombre (el modelo)
+//
+// y después cada registro con un prefijo de 4 B (la fila de su store en la tabla (2) y libre (2)), su encabezado de
+// 40 B y sus datos; con índices, la misma cola «JOLD» del «JWL2» (un Ref por registro) y, con Raws, la misma cola
+// «JRAW» (cada op con la fila de su store; una cola rota descarta el .wal en todos los stores). La fila de cada store dice
+// dónde empieza su parte en su .segment y su .recycle, así rehacer cada parte es rehacer un tramo de ese store
+// (replayChunk), idempotente como siempre. Un tramo se corta cuando un comando no cabe en el .segment en curso de uno
+// de sus stores (ese store abre uno nuevo); un comando nunca se parte entre .wal.
+//
+// Escritura: el líder planea cada comando en su store (cada store del lote con lo ya escrito por id y su batchIndex)
+// dando Op del contador común; escribe el .wal del tramo con un fsync (y el de la carpeta); después, por store, sus
+// registros, los Ref y los índices (stage) y publica todo el tramo dentro de una sola ventana del seqlock del motor
+// si tiene un comando de varios registros. Cada store fija su published y su entrada del .ops; el motor, su
+// published. Cada 32 lotes (settle) asegura los archivos de los stores escritos y después borra los .wal.
+//
+// Engine.Batch(ops []EngineOp{Store, Kind, ID, Data, IfOp}) es un Batch con sus ops en varios stores: las mismas
+// revisiones antes de tomar ids (en cada store) y en el líder (id activo, IfOp, únicos, tope del bitmap), todo o
+// nada (planGroup devuelve el Op y lo anotado en el lote de cada store), un solo tramo, un .wal y un fsync. Los ids de
+// sus Insert van en el orden de ops, consecutivos en cada store. Un id puede ir una sola vez entre los Update y Delete
+// de su store (ErrRepeated); un *Store que no es del motor es ErrEngine.
+//
+// Recuperación (OpenEngine): toma el flock del engine.state; abre cada carpeta de Dir cuyo .state es de este motor
+// (primera fase: .state, .ref, archivos en curso, índices y sus .wal propios); rehace los .wal del motor en orden de
+// lote, cada parte en su store (datos, Ref, índices desde su Applied con la cola «JOLD»); un .wal roto no se aplica
+// en ningún store (nunca se confirmó: el lote queda en todos o en ninguno); fija de nuevo los archivos en curso,
+// asegura los stores, borra los .wal y termina de abrir cada store (Len se cuenta desde el .ref si hubo qué rehacer,
+// el .ops se valida o reconstruye, el .state se marca del motor y sin Clean) y reconstruye los índices dañados. Un
+// .wal del motor que nombra un store que no es suyo es ErrCorrupt.
+//
+// Lecturas: ReadMany, ReadFrom, Find, Range y Count de un store usan el seqlock del motor; Engine.ReadMany(keys) lee
+// los Ref de todos los stores en una sola ventana y Engine.Lens() los Len de todos, así no ven a medias un Batch del
+// motor (no son una foto: dos llamadas pueden ver estados distintos). Read de un id no usa el seqlock, como siempre.
+//
+// ReadOps: Engine.ReadOps(from, limit) mezcla los flujos de todos los stores (cada uno desde su .ops) en orden del Op
+// del motor hasta el published del motor; Change.Store dice el modelo y nunca corta un comando (flagMore).
+// Store.ReadOps da los de su store (Change.Store también) con More = el comando sigue en su store. Retain y Gone: cada
+// store tiene los suyos como siempre; Engine.Retain(op) fija el piso en todos (y en el engine.state) y Engine.Gone() es
+// el mayor Gone de sus stores (Compact de un store sin Retain lo sube para todo el motor).
+//
+// Abrir y adoptar: Engine.Open(model) toma el turno del motor mientras abre (no escribe nadie: el Op del store
+// adoptado puede subir el del motor) y reconstruye los índices dañados después. Un store solo (Engine 0 en su .state)
+// en la carpeta se adopta: rehace sus .wal propios, el Op del motor sube hasta su LimitOp y su .state queda con el
+// motor; desde ahí Open responde ErrEngine (no hay vuelta atrás). Un store de otro motor es ErrEngine. Store.Close de
+// un store del motor es ErrEngine: se cierra con Engine.Close, que asegura todo, guarda en cada .state su NextID y
+// Active (Clean) y en el engine.state el NextOp exacto.
+//
+// Doctor: Doctor de un store de un motor responde ErrEngine; DoctorEngine(opts, model), con el motor cerrado (ErrBusy
+// si no), hace Doctor del store y rehace su parte de los .wal del motor, que quedan para el próximo OpenEngine
+// (rehacerlos otra vez deja lo mismo); conserva el motor en el .state.
+//
+// Convivencia: un store creado con Open sigue igual (mismo formato, su .wal «JWL2» en su carpeta, su propio writer);
+// el motor solo agrega engine.state y wal/ en su Dir, y el campo Engine del .state (bytes antes libres, en cero).
+//
+// Pendiente (F-65): Txn (un búfer de ops con lo leído y sus Op, que se confirma como un Engine.Batch con IfOp: gana el
+// primero que confirma), la foto fija a un Op (guardar el Ref viejo mientras haya fotos abiertas) y llevar las ops de
+// IndexRaw a ReadOps.
+//
+// # Índice de claves crudas (IndexRaw)
+//
+// CreateIndex(IndexDef{Name, Kind: IndexRaw, Unique}) sin Fields crea un índice vacío y listo cuyas claves calcula quien
+// llama (josefina: sus índices de igualdad, ordenados y únicos, y la llave primaria, que lleva la llave al id del
+// documento). jstore no interpreta la clave. Cada entrada es (clave, id) con un valor opcional, en orden de bytes de la
+// clave y luego de id; con Unique la clave tiene un solo dueño. En el árbol (el B+tree del ordenado, archivo .raw) la
+// entrada es la clave escapada (0x00 → 0x00 0xFF, más 0x00 0x01 al final: ninguna clave es prefijo de otra, así comparar
+// bytes es comparar (clave, id)), el id (8 B) y el valor. Tope: MaxRawSize = 1.300 B entre la clave (cada 0x00 cuenta
+// doble) y el valor (ErrTooLarge); así caben al menos tres entradas por página.
+//
+// Escritura: BatchOp y EngineOp con Kind KindIndexPut (Index, Key, ID, Value) o KindIndexDel (Index, Key, ID), en el mismo
+// comando que los documentos; Of = n toma el id que el Batch le da al Insert de ops[n-1]. Store.IndexPut y Store.IndexDel
+// son comandos de una op. Semántica: IndexPut crea la entrada o cambia su valor; en un único, si la clave es de otro id
+// el comando entero falla con ErrDuplicate (*OpError). IndexDel quita la entrada si está (IndexDel suelto dice si
+// estaba); en un único eso es soltar la clave solo si su dueño es ese id (Release). El líder planea cada op bajo
+// writeMu contra el árbol publicado y lo que el lote ya planeó (rawLot: la entrada vigente por (clave, id) y el dueño
+// por clave; planGroup lo guarda y lo deshace si el comando falla, como los únicos de los índices de datos), le da un Op
+// (una op de IndexRaw consume Op aunque no va al .segment: ReadOps ve un hueco) y anota los cambios exactos del árbol
+// (quitar la entrada vieja, agregar la nueva). Esos cambios van en la cola «JRAW» del .wal del tramo y se escriben con
+// stage/expose junto con los demás índices, en la misma ventana del seqlock si el comando tiene más de una parte.
+//
+// Lectura, dentro del seqlock como Find (una lectura nunca ve un Batch a medias): ScanRaw(name, RawQuery{Ranges,
+// Reverse, Limit, After}) da RawEntry{Key, ID, Value} de rangos [From, To) (nil = sin tope) o Prefix, ordenados y
+// juntados si se tocan, hacia adelante o al revés, a lo más Limit (1..MaxCount), con el cursor next (la última entrada
+// del árbol entregada; nil = no hay más). RawGet (clave exacta = [k, k+0x00)), RawValue (una entrada), RawOwner (la
+// primera entrada de una clave) y RawCount (sin rangos en O(1): cada versión publicada del árbol lleva su conteo).
+//
+// Recuperación: rehacer un .wal aplica en cada IndexRaw sano los cambios de las ops con Op mayor que su Applied
+// (agregar lo que ya está o quitar lo que no está no cambia nada). Las páginas se aseguran en settle con los demás
+// índices, antes de borrar los .wal.
+//
+// Perdido: las claves no se sacan de los datos, así que si el encabezado del .raw está dañado (o adelantado) al abrir,
+// y en todo IndexRaw después de Doctor o DoctorEngine (que rehacen los datos, quizá con colas cortadas), el índice queda
+// vacío con el bit Lost asegurado; jstore no inventa claves. Consultas y escrituras responden ErrIndexLost. Quien llama
+// lo llena en línea: RawReset(name) lo vacía (en un archivo nuevo, como Compact: los lectores en curso siguen con el
+// viejo), le deja Applied = NextOp (lo de los .wal de antes no se rehace en él) y desde ahí acepta escrituras (las
+// consultas responden ErrIndexBuilding); RawReady(name) quita el bit Lost y lo asegura. Si el proceso cae entre los dos,
+// al abrir sigue perdido. Evitar carreras entre el relleno y los escritores (que un escritor quite una clave que el
+// relleno pone después con datos viejos) es de quien llama.
+//
+// Compact lo reescribe cuando crece, como al ordenado; DropIndex lo borra. Los índices sacados de los datos no cambian
+// (Find, Range y Count sobre un IndexRaw responden ErrIndexKind, y ScanRaw sobre otro tipo también).
 //
 // # Compact y Doctor
 //

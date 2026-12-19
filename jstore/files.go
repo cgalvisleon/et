@@ -9,16 +9,20 @@ import (
 	"strings"
 )
 
-// Carpetas y nombres de los archivos de un store: /<model>/data, /<model>/wal y /<model>/refs.
+// Carpetas y nombres de los archivos de un store: /<model>/data, /<model>/wal, /<model>/refs y /<model>/index.
 const (
 	dataDir    = "data"
 	walDir     = "wal"
 	refsDir    = "refs"
+	indexDir   = "index"
 	extSegment = ".segment"
 	extRecycle = ".recycle"
 	extWal     = ".wal"
 	extRef     = ".ref"
 	extState   = ".state"
+	extIndex   = ".index"
+	extBtree   = ".btree"
+	extBitmap  = ".bitmap"
 )
 
 // paths arma las rutas del store de un modelo.
@@ -26,7 +30,7 @@ type paths struct {
 	root, model string
 }
 
-// dir es una de las tres carpetas.
+// dir es una de las cuatro carpetas.
 func (p paths) dir(name string) string {
 	return filepath.Join(p.root, p.model, name)
 }
@@ -54,6 +58,21 @@ func (p paths) ref() string {
 // state es <model>.state.
 func (p paths) state() string {
 	return filepath.Join(p.dir(refsDir), p.model+extState)
+}
+
+// indexDefs es <model>.index: las definiciones de los índices.
+func (p paths) indexDefs() string {
+	return filepath.Join(p.dir(indexDir), p.model+extIndex)
+}
+
+// indexFile es <model>-<name>.btree o .bitmap.
+func (p paths) indexFile(name, ext string) string {
+	return filepath.Join(p.dir(indexDir), p.model+"-"+name+ext)
+}
+
+// dirOf es la carpeta de un archivo.
+func dirOf(path string) string {
+	return filepath.Dir(path)
 }
 
 // numbers da, en orden, los números n de los archivos <model>-<n><ext> de una carpeta.

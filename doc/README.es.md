@@ -99,7 +99,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | `queue` | `New[T](size, maxEvents, period, handler)`, `Push`, `Len`, `Close` | `q.Push(item)` |
 | `crontab` | `New(tag, store, opts...)` (instancia; `WithHandler`) o `Load` (global), `CronJob`, `ScheduleJob`, `StopJob`, `StartJob`, `RemoveJob`, `GetJob`, `Http*`; estados `pending`→`scheduled`⇄`running`→`finished`/`failed`, `paused`, `missed`, `canceled`; `LastRun`, `WithRetries`, `WithTimeout`; las réplicas con el mismo tag eligen una líder y la relevan | `crontab.CronJob(tag, owner, "0 * * * *", 0, nil, fn)` |
 | `resilience` | `New()`, `LoadInstance(Params)`, `Instance.Run`, `IsDone`, `IsFailed`, `Stop` | `inst, _ := r.LoadInstance(resilience.Params{Fn: send, TotalAttempts: 3})` |
-| `jstore` | `Open(Options{Dir, Model, Version})` → `Store` (`Insert`, `Update`, `Delete`, `Exists`, `Read(id)`, `ReadFrom(from, limit)`, `Compact(prune)`, `Close`) y `Doctor(opts)`; datos binarios por id denso, un store por modelo, índice en disco (`.ref` paginado), un `.wal` por lote con un fsync, en memoria solo un estado de tamaño fijo, `Insert`/`Update` reciben `any` (F-64 v4) | `id, _ := s.Insert(et.Json{...})` |
+| `jstore` | `Open(Options{Dir, Model, Version})` → `Store` (`Insert`, `Update`, `Delete`, `Exists`, `Read(id)`, `ReadFrom(from, limit)`, `Compact(prune)`, `Close`) y `Doctor(opts)`; datos binarios por id denso, un store por modelo, índice en disco (`.ref` paginado), un `.wal` por lote con un fsync, en memoria solo un estado de tamaño fijo, `Insert`/`Update` reciben `any`; índices de campos en disco: ordenado (B+tree copy-on-write, de uno o varios campos, opcionalmente único) y bitmap (`CreateIndex`, `DropIndex`, `Indexes`, `Find`, `Range`, `Count`) (F-64 v4) | `id, _ := s.Insert(et.Json{...})` |
 
 ### Seguridad
 
@@ -403,7 +403,7 @@ defer q.Close()
 
 ### Store binario por id denso (`jstore`)
 
-`jstore` guarda datos por un id denso `uint64`, un store por modelo, sin tener en memoria nada que crezca con los ids: lo único en memoria es un struct de estado de tamaño fijo (F-64, v4). El índice, `<model>.ref`, es un archivo de páginas de 16 KB donde la posición de un id sale de una cuenta, así que una lectura es un `pread` del índice y otro del registro. Los archivos van en `<Dir>/<model>/`: `data/` (`.segment` con los Insert y Update, `.recycle` con los eliminados), `wal/` (un `.wal` por lote hasta que sus datos tienen fsync) y `refs/` (`.ref` y `.state`).
+`jstore` guarda datos por un id denso `uint64`, un store por modelo, sin tener en memoria nada que crezca con los ids: lo único en memoria es un struct de estado de tamaño fijo (F-64, v4). El índice, `<model>.ref`, es un archivo de páginas de 16 KB donde la posición de un id sale de una cuenta, así que una lectura es un `pread` del índice y otro del registro. Los archivos van en `<Dir>/<model>/`: `data/` (`.segment` con los Insert y Update, `.recycle` con los eliminados), `wal/` (un `.wal` por lote hasta que sus datos tienen fsync), `refs/` (`.ref` y `.state`) e `index/` (`<model>.index` con las definiciones, un `.btree` o `.bitmap` por índice).
 
 **Escrituras.** `Insert(data)` recibe su id del store (un contador atómico; los ids no se reusan nunca) y lo devuelve; `Update(id, data)` escribe una versión nueva y es ciego (no comprueba que el id exista); `Delete(id)` copia el registro al `.recycle` y lo marca eliminado. `data` es `any`: `[]byte` y `json.RawMessage` se guardan tal cual, un `string` como texto, `nil` vacío y cualquier otro valor (`et.Json`, un struct) como JSON.
 
@@ -411,7 +411,9 @@ defer q.Close()
 
 **Lecturas.** `Exists(id)` dice si el id tiene un registro activo. `Read(id)` devuelve su `Record` (`ErrNotFound` para un hueco o un eliminado). `ReadFrom(from, limit)` devuelve una página de activos en orden de id y `next`, el `from` de la página siguiente (0 cuando no hay más). Las lecturas no toman candados: cada registro se verifica contra su `Ref` y, si no coincide, se relee el `Ref`.
 
-**Mantenimiento.** `Compact(prune)` deja solo la última versión de cada id con el store en uso; con `prune = true` descarta también los eliminados del `.recycle` y sus ids quedan como huecos. `Doctor(opts)` rehace el `.ref` y el `.state` desde los archivos de datos con el store cerrado (`Open` responde `ErrCorrupt` cuando no sirven).
+**Índices.** `CreateIndex(IndexDef{Name, Fields, Kind, Unique})` indexa campos del JSON (`Fields` son rutas, `"a.b"`) y llena el índice en línea con los registros que ya están, por grupos de 1.000, sin detener a los escritores (sus consultas responden `ErrIndexBuilding` hasta terminar). Dos tipos, los dos en disco en `<Dir>/<model>/index/`: `IndexSorted`, un B+tree copy-on-write de páginas de 4 KB sobre uno o varios campos (igualdad, un prefijo de los campos, rangos y orden; `Unique` rechaza un valor repetido con `ErrDuplicate`, también entre dos comandos del mismo lote), e `IndexBitmap`, un bloque de bits por valor para un campo de pocos valores distintos (a lo más 256; `Find` y `Count` sin leer registros). `Find(name, value, limit)` da los ids con un valor (`[]any{...}` para los primeros campos de un índice compuesto), `Range(name, from, to, limit, after)` los ids entre dos valores, en orden, con un cursor para la página siguiente, y `Count(name, value)` cuántos hay; `DropIndex(name)` e `Indexes()` completan el juego. Se indexan textos, números y booleanos (las fechas como texto ISO 8601); un campo ausente o `null` no entra. Cada índice tiene en memoria solo su encabezado: `Open` sigue tardando unos milisegundos. La goroutine de quien llama saca los valores indexados antes del lote, y el líder solo revisa los únicos, ordena las claves del lote y las escribe una vez por lote; las lecturas no toman candados (el B+tree publica una raíz nueva con un puntero atómico después de cada lote). Los índices no tienen WAL propio: se aseguran con el `.ref` y `Open` les rehace los `.wal` pendientes; un índice dañado se reconstruye desde los datos y `Doctor` los reconstruye todos. Con 256 escritores en macOS: unos 20.000 `Insert`/s sin índices, 19.000 con un ordenado, 16.500 con un único y 15.000 con tres (compuesto, único y bitmap); `Find` tarda unos 5 µs.
+
+**Mantenimiento.** `Compact(prune)` deja solo la última versión de cada id con el store en uso; con `prune = true` descarta también los eliminados del `.recycle` y sus ids quedan como huecos. Además reescribe un índice ordenado que pasó del doble de las páginas que usa (las claves al azar hacen crecer el archivo copy-on-write hasta que se reusan las páginas liberadas). `Doctor(opts)` rehace el `.ref`, el `.state` y los índices desde los archivos de datos con el store cerrado (`Open` responde `ErrCorrupt` cuando no sirven).
 
 ```go
 opts := jstore.Options{Dir: "./data", Model: "people", Version: 1}
@@ -421,12 +423,19 @@ if err != nil {
 }
 defer s.Close()
 
-id, _ := s.Insert(et.Json{"name": "Ana", "age": 31})
-_ = s.Update(id, et.Json{"name": "Ana Pérez", "age": 32})
+_ = s.CreateIndex(jstore.IndexDef{Name: "name", Fields: []string{"name"}, Kind: jstore.IndexSorted, Unique: true})
+_ = s.CreateIndex(jstore.IndexDef{Name: "city", Fields: []string{"city"}, Kind: jstore.IndexBitmap})
+
+id, _ := s.Insert(et.Json{"name": "Ana", "age": 31, "city": "Cali"})
+_ = s.Update(id, et.Json{"name": "Ana Pérez", "age": 32, "city": "Cali"})
 
 r, _ := s.Read(id)
 person, _ := et.ToJson(string(r.Data))
 fmt.Println(person.Str("name")) // Ana Pérez
+
+ids, _ := s.Find("name", "Ana Pérez", 10) // [id]
+n, _ := s.Count("city", "Cali")           // 1
+_, _ = ids, n
 
 rows, next, _ := s.ReadFrom(0, 20) // los primeros 20 activos; next = 0 cuando no hay más
 _, _ = rows, next
@@ -434,7 +443,7 @@ _ = s.Delete(id)
 _ = s.Compact(false)
 ```
 
-`go run ./cmd/jstore` recorre toda la API en un directorio temporal (`-dir ./data` lo conserva). `go run ./cmd/jstore -assets` copia la tabla `ja_assets.assets` de la base local `josephine` (conexión con los `DB_*` del `.env`) al store `js_asset` con 256 escritores concurrentes e imprime el tiempo de escritura, Insert/s, MB/s y la latencia de Insert (p50, p99, máx); `-db`, `-schema`, `-table`, `-model`, `-workers`, `-page` lo cambian. Los formatos de archivo y las reglas están en `jstore/doc.go`.
+`go run ./cmd/jstore` recorre toda la API en un directorio temporal (`-dir ./data` lo conserva). `go run ./cmd/jstore -assets` copia la tabla `js_assets.assets` de la base local `josephine` (conexión con los `DB_*` del `.env`) al store `js_asset` (queda en `./data/js_asset`, o bajo `-dir`) con 256 escritores concurrentes e imprime el tiempo de escritura, Insert/s, MB/s y la latencia de Insert (p50, p99, máx); `-db`, `-schema`, `-table`, `-model`, `-workers`, `-page` (bloques de disco por consulta) lo cambian. La tabla se lee primero a memoria (`-preload`, activo por omisión) para medir solo la escritura; `-target postgres` escribe las mismas filas en PostgreSQL (tabla `public.js_asset` de la base `jstore_bench`, que se crea de nuevo en cada corrida, un `INSERT` con autocommit por fila sobre `-pgconns` conexiones) para comparar. `-export filas.jsonl.gz` escribe la tabla en un archivo (una fila JSON por línea) y `-source filas.jsonl.gz` carga desde él, para una máquina sin la base de origen (`test/linuxvm/assets.sh` corre la comparación en la VM Linux de IA). Los formatos de archivo y las reglas están en `jstore/doc.go`.
 
 ### Workflows con `jwf`
 
@@ -521,7 +530,7 @@ go run ./cmd/create      # scaffolding: proyecto, microservicio, modelo, rpc
 go run ./cmd/apigateway  # API gateway (ettp)
 go run ./cmd/server      # nodo TCP (puerto 1377); ./cmd/client se conecta a él
 go run ./cmd/ia          # API HTTP de RAG (PORT, por defecto 3300)
-go run ./cmd/jstore      # ejemplo de jstore con et.Json: Insert, Update, Delete, Exists, Read, ReadFrom, Compact, Doctor
+go run ./cmd/jstore      # ejemplo de jstore con et.Json: Insert, Update, Delete, Exists, Read, ReadFrom, índices, Compact, Doctor
 ```
 
 También `cmd/et`, `cmd/daemon`, `cmd/jsql`, `cmd/install`, `cmd/watcher`, `cmd/resilience`, `cmd/wsp` y `cmd/jwf`.
@@ -533,7 +542,7 @@ gofmt -w .
 go build ./... && go vet ./...
 go test -race ./et/ ./jsql/ ./jwf/   # núcleo, helpers de jsql y scripts (sin servicios)
 cd jsql/drivers/test && go test -v   # jsql contra cada driver disponible
-go test -p 1 -race ./jstore         # el store jstore, sin servicios (JSTORE_BENCH=1 además mide Insert/s)
+go test -p 1 -race ./jstore         # el store jstore, sin servicios (JSTORE_BENCH=1 además mide Insert/s, con y sin índices)
 ./version.sh --minor                 # sube el tag de git, actualiza los README y hace push
 ```
 

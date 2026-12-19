@@ -11,6 +11,8 @@ const (
 	recordHeader = 40
 	// walHeader es el encabezado del .wal de un lote.
 	walHeader = 40
+	// walTrailer es el encabezado de la cola de Ref anteriores del .wal (con índices).
+	walTrailer = 16
 	// statusByte es el byte del Status en el encabezado del registro: Delete lo sobrescribe en el .segment.
 	statusByte = 38
 )

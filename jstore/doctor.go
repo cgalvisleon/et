@@ -8,8 +8,8 @@ import (
 	"os"
 )
 
-// doctor reconstruye el .ref y el .state de un store cerrado a partir de sus .segment y .recycle: aplica los .wal
-// que quedaron, corta las colas rotas y, por id, se queda con el registro de Op mayor.
+// doctor reconstruye el .ref, el .state y los índices de un store cerrado a partir de sus .segment y .recycle: aplica
+// los .wal que quedaron, corta las colas rotas y, por id, se queda con el registro de Op mayor.
 func doctor(opts Options) error {
 	if opts.Dir == "" || opts.Model == "" {
 		return ErrOptions
@@ -18,7 +18,7 @@ func doctor(opts Options) error {
 	if s.segSize == 0 {
 		s.segSize = defaultSegmentSize
 	}
-	for _, d := range []string{dataDir, walDir, refsDir} {
+	for _, d := range []string{dataDir, walDir, refsDir, indexDir} {
 		if err := os.MkdirAll(s.paths.dir(d), 0o755); err != nil {
 			return err
 		}
@@ -44,7 +44,23 @@ func doctor(opts Options) error {
 	if opts.Version != 0 {
 		s.version = opts.Version
 	}
-	return s.rebuild()
+	if err := s.rebuild(); err != nil {
+		return err
+	}
+	return s.rebuildIndexes()
+}
+
+// rebuildIndexes reconstruye todos los índices definidos desde los datos ya reparados.
+func (s *Store) rebuildIndexes() error {
+	if err := s.openIndexes(); err != nil {
+		return err
+	}
+	for _, ix := range s.indexes().list {
+		if err := s.rebuildIndex(ix, ID(s.st.NextID.Load()), s.st.NextOp); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rebuild rehace el .ref desde los archivos de datos, aplica los .wal y lo rehace otra vez con lo aplicado.
@@ -80,6 +96,8 @@ func (s *Store) rebuild() error {
 	if err := ref.Sync(); err != nil {
 		return err
 	}
+	s.st.NextID.Store(uint64(maxID))
+	s.st.NextOp = maxOp
 	return s.writeState(uint64(maxID), maxOp+1)
 }
 

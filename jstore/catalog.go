@@ -90,11 +90,76 @@ func (s *Store) ReadFrom(from ID, limit int) ([]Record, ID, error) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Índices: en disco, se escriben en el lote del líder; las consultas no toman candados
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+* CreateIndex crea un índice y lo llena en línea con los registros que ya existen, por grupos de 1.000; las escrituras
+* que llegan mientras tanto también entran. Hasta terminar, sus consultas responden ErrIndexBuilding.
+* @param def IndexDef: Name, Fields (rutas «a.b»), Kind (IndexSorted o IndexBitmap) y Unique (solo el ordenado)
+* @return error: ErrIndexDef, ErrIndexExists, ErrDuplicate si un único encuentra repetidos, ErrIndexKey, ErrIndexFull
+**/
+func (s *Store) CreateIndex(def IndexDef) error {
+	return s.createIndex(def)
+}
+
+/**
+* DropIndex borra un índice y su archivo.
+* @param name string
+* @return error: ErrIndexNotFound
+**/
+func (s *Store) DropIndex(name string) error {
+	return s.dropIndex(name)
+}
+
+/**
+* Indexes da las definiciones de los índices del store, también los que se están llenando.
+* @return []IndexDef
+**/
+func (s *Store) Indexes() []IndexDef {
+	return s.indexDefs()
+}
+
+/**
+* Find da los ids con un valor, en orden de clave (ordenado: los demás campos y el id; bitmap: el id).
+* @param name string: el índice
+* @param value any: un valor del primer campo, o []any con los valores de los primeros campos (un prefijo)
+* @param limit int: cuántos ids, 1..MaxCount
+* @return []ID, error: ErrIndexNotFound, ErrIndexBuilding, ErrIndexValue, ErrCount
+**/
+func (s *Store) Find(name string, value any, limit int) ([]ID, error) {
+	return s.find(name, value, limit)
+}
+
+/**
+* Range da los ids con valores entre from y to, los dos incluidos, en orden; solo el índice ordenado.
+* @param name string: el índice
+* @param from, to any: un valor o []any (un prefijo de campos); nil = sin tope
+* @param limit int: cuántos ids, 1..MaxCount
+* @param after []byte: el cursor que dio la página anterior (nil = desde el principio)
+* @return []ID, []byte, error: el cursor de la página siguiente (nil = no hay más); ErrIndexKind en un bitmap
+**/
+func (s *Store) Range(name string, from, to any, limit int, after []byte) ([]ID, []byte, error) {
+	return s.rangeOf(name, from, to, limit, after)
+}
+
+/**
+* Count cuenta los registros con un valor (el bitmap los cuenta sin leer registros).
+* @param name string: el índice
+* @param value any: como en Find
+* @return int, error
+**/
+func (s *Store) Count(name string, value any) (int, error) {
+	return s.count(name, value)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Mantenimiento
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
-* Compact deja solo la última versión de cada id, con el store en uso, reescribiendo los .segment sellados.
+* Compact deja solo la última versión de cada id, con el store en uso, reescribiendo los .segment sellados; además
+* compacta los índices ordenados que crecieron más del doble de lo que usan.
 * @param prune bool: true descarta también los eliminados del .recycle (su Ref queda como hueco)
 * @return error: ErrCorrupt si un sellado tiene una zona rota (ver Doctor)
 **/
@@ -103,7 +168,7 @@ func (s *Store) Compact(prune bool) error {
 }
 
 /**
-* Doctor reconstruye el .ref y el .state de un store cerrado a partir de sus .segment y .recycle.
+* Doctor reconstruye el .ref, el .state y los índices de un store cerrado a partir de sus .segment y .recycle.
 * @param opts Options: las mismas de Open
 * @return error: ErrBusy si el store está abierto
 **/

@@ -10,7 +10,8 @@ import (
 const compactGroup = 1_000
 
 // compact deja solo la última versión de cada id: sella el .segment en curso y copia lo vigente de cada sellado al
-// final; con prune descarta los .recycle sellados y deja sus Ref como hueco.
+// final; con prune descarta los .recycle sellados y deja sus Ref como hueco. Al final recupera el espacio libre de los
+// índices ordenados que pasan del doble de lo que usan.
 func (s *Store) compact(prune bool) error {
 	sealedSeg, sealedRec, err := s.seal(prune)
 	if err != nil {
@@ -21,15 +22,14 @@ func (s *Store) compact(prune bool) error {
 			return err
 		}
 	}
-	if !prune {
-		return nil
-	}
-	for _, n := range sealedRec {
-		if err := s.pruneRecycle(uint32(n)); err != nil {
-			return err
+	if prune {
+		for _, n := range sealedRec {
+			if err := s.pruneRecycle(uint32(n)); err != nil {
+				return err
+			}
 		}
 	}
-	return nil
+	return s.shrinkIndexes()
 }
 
 // seal asegura lo pendiente, abre un .segment (y con prune un .recycle) nuevo y da los sellados.

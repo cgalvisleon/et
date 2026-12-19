@@ -61,6 +61,9 @@ type Store struct {
 	failed   error    // primer error de escritura: el store ya no escribe
 	closed   atomic.Bool
 	replayed int // registros rehechos desde los .wal al abrir
+	rebuilt  int // índices reconstruidos desde los datos al abrir
+
+	ix atomic.Pointer[indexSet] // los índices: se reemplaza la lista entera al crear o borrar uno
 }
 
 // open toma el candado del .state, lee el estado, rehace los .wal que quedaron y deja el store listo.
@@ -72,7 +75,7 @@ func open(opts Options) (*Store, error) {
 	if s.segSize == 0 {
 		s.segSize = defaultSegmentSize
 	}
-	for _, d := range []string{dataDir, walDir, refsDir} {
+	for _, d := range []string{dataDir, walDir, refsDir, indexDir} {
 		if err := os.MkdirAll(s.paths.dir(d), 0o755); err != nil {
 			return nil, err
 		}
@@ -96,7 +99,8 @@ func open(opts Options) (*Store, error) {
 	return s, nil
 }
 
-// load lee el .state y los archivos en curso, rehace los .wal y reserva el bloque siguiente.
+// load lee el .state, los archivos en curso y los encabezados de los índices, rehace los .wal (también en los
+// índices), reserva el bloque siguiente y reconstruye los índices dañados.
 func (s *Store) load(version uint32) error {
 	d, ok, empty, err := s.state.read()
 	if err != nil {
@@ -132,10 +136,16 @@ func (s *Store) load(version uint32) error {
 	if err := s.current(segs); err != nil {
 		return err
 	}
+	if err := s.openIndexes(); err != nil {
+		return err
+	}
 	if err := s.recover(); err != nil {
 		return err
 	}
-	return s.reserve(s.st.NextID.Load(), s.st.NextOp)
+	if err := s.reserve(s.st.NextID.Load(), s.st.NextOp); err != nil {
+		return err
+	}
+	return s.repairIndexes()
 }
 
 // current fija el .segment y el .recycle en curso: el de número mayor, y dónde terminan.
@@ -239,6 +249,7 @@ func (s *Store) close() error {
 
 // release cierra los archivos y suelta el candado.
 func (s *Store) release() {
+	s.closeIndexes()
 	s.files.Range(func(k, f any) bool {
 		f.(*os.File).Close()
 		s.files.Delete(k)

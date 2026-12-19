@@ -125,3 +125,15 @@ ssh ia 'PATH=/opt/homebrew/bin:$PATH limactl shell etstore'    # entrar a la VM
 - `diskfull.sh` no llega al modo de solo lectura en ext4 (todo disco lleno sale
   limpio, en la entrada o al extender): para eso haría falta un fsync que falle
   por lugar (volumen fino, NFS).
+
+## Carga de jstore frente a PostgreSQL (F-64)
+
+```bash
+go run ./cmd/jstore -export /ruta/assets.jsonl.gz          # en la Mac: las filas de josephine.js_assets.assets (97 MB)
+./test/linuxvm/assets.sh /ruta/assets.jsonl.gz             # 256 escritores
+WORKERS="1 16 64 256" ./test/linuxvm/assets.sh /ruta/assets.jsonl.gz
+```
+
+Compila `cmd/jstore` para linux/arm64, sube el binario y las filas a la VM, instala PostgreSQL con apt si falta
+(contraseña `bench` para `postgres`, solo dentro de la VM) y corre la carga en jstore (`/tmp/assets/data`) y luego en
+PostgreSQL (`jstore_bench.public.js_asset`), una tras otra.

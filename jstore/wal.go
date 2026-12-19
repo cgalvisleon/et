@@ -1,6 +1,7 @@
 package jstore
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -8,11 +9,19 @@ import (
 
 // command es un Insert, Update o Delete en curso: vive lo que dura la llamada.
 type command struct {
-	kind uint8
-	id   ID
-	data []byte
-	err  error
-	done chan struct{}
+	kind    uint8
+	id      ID
+	data    []byte
+	err     error
+	done    chan struct{} // se cierra cuando el lote del comando quedó escrito
+	promote chan struct{} // el líder anterior le pasa el turno: escribe el siguiente lote
+
+	// Índices, calculados por quien llama antes de entrar al lote:
+	set     *indexSet // los índices con que se calcularon
+	keys    [][]byte  // Insert y Update: la clave nueva por índice (nil = no entra)
+	oldRef  Ref       // Update y Delete: el Ref vigente que leyó quien llama
+	oldKeys [][]byte  // y las claves de ese registro
+	hasOld  bool
 }
 
 // entry es un comando del lote ya resuelto: su registro y dónde va.
@@ -20,8 +29,11 @@ type entry struct {
 	cmd  *command
 	rec  record
 	data []byte
-	ref  Ref // el Ref que queda al aplicarlo
-	old  Ref // Delete: el Ref del registro que elimina
+	ref  Ref        // el Ref que queda al aplicarlo
+	old  Ref        // Delete: el Ref del registro que elimina
+	prev Ref        // Update con índices: el Ref de la versión anterior (va al .wal para rehacer los índices)
+	keys [][]byte   // las claves por índice que quedan al aplicarlo
+	ix   []ixChange // los cambios en los índices
 }
 
 // submit pone el comando en el lote; si no hay líder, quien llega lo es. Responde cuando su .wal es durable y su
@@ -31,6 +43,7 @@ func (s *Store) submit(cmd *command) error {
 		return ErrClosed
 	}
 	cmd.done = make(chan struct{})
+	cmd.promote = make(chan struct{}, 1)
 	s.mu.Lock()
 	s.pending = append(s.pending, cmd)
 	lead := !s.leading
@@ -39,22 +52,24 @@ func (s *Store) submit(cmd *command) error {
 	if lead {
 		s.lead()
 	}
-	<-cmd.done
-	return cmd.err
+	for {
+		select {
+		case <-cmd.done:
+			return cmd.err
+		case <-cmd.promote:
+			s.lead()
+		}
+	}
 }
 
-// lead escribe lotes mientras haya comandos esperando; los que llegan durante un lote forman el siguiente.
+// lead escribe un lote con los comandos que esperan y pasa el turno al primero de los que llegaron
+// durante el lote; así ningún llamador queda escribiendo lotes ajenos mientras sigan llegando comandos.
 func (s *Store) lead() {
-	for {
-		s.mu.Lock()
-		batch := s.pending
-		s.pending = nil
-		if len(batch) == 0 {
-			s.leading = false
-			s.mu.Unlock()
-			return
-		}
-		s.mu.Unlock()
+	s.mu.Lock()
+	batch := s.pending
+	s.pending = nil
+	s.mu.Unlock()
+	if len(batch) > 0 {
 		s.writeMu.Lock()
 		s.apply(batch)
 		s.writeMu.Unlock()
@@ -62,6 +77,13 @@ func (s *Store) lead() {
 			close(cmd.done)
 		}
 	}
+	s.mu.Lock()
+	if len(s.pending) == 0 {
+		s.leading = false
+	} else {
+		s.pending[0].promote <- struct{}{}
+	}
+	s.mu.Unlock()
 }
 
 // apply resuelve el lote en orden de Op y lo escribe en tramos: un tramo cabe en un .segment, uno por .wal.
@@ -73,10 +95,11 @@ func (s *Store) apply(batch []*command) {
 		return
 	}
 	touched := map[ID]entry{} // lo que este lote ya escribió: Delete lo lee de aquí
+	bx := s.newBatchIndex()
 	chunk := []entry{}
 	start := s.st.SegmentEnd
 	for _, cmd := range batch {
-		e, err := s.plan(cmd, touched)
+		e, err := s.plan(cmd, touched, bx)
 		if err != nil {
 			cmd.err = err
 			continue
@@ -116,29 +139,28 @@ func (s *Store) fail(batch []*command, err error) {
 	}
 }
 
-// plan da al comando su Op y arma su registro; Delete lee el registro que elimina.
-func (s *Store) plan(cmd *command, touched map[ID]entry) (entry, error) {
+// plan da al comando su Op y arma su registro; Delete lee el registro que elimina y, con índices, Update lee la
+// versión anterior para quitar sus claves.
+func (s *Store) plan(cmd *command, touched map[ID]entry, bx *batchIndex) (entry, error) {
 	e := entry{cmd: cmd, data: cmd.data}
-	if cmd.kind == KindDelete {
-		old, ok := touched[cmd.id]
-		if ok {
-			if !old.ref.active() {
-				return e, ErrNotFound
-			}
+	var old prior
+	if cmd.kind == KindDelete || bx != nil && cmd.kind == KindUpdate {
+		var err error
+		if old, err = s.priorOf(cmd, touched, bx); err != nil {
+			return e, err
+		}
+		if cmd.kind == KindDelete && !old.ref.active() {
+			return e, ErrNotFound
+		}
+		if cmd.kind == KindDelete {
 			e.old, e.data = old.ref, old.data
 		} else {
-			ref, err := s.refs.one(cmd.id)
-			if err != nil {
-				return e, err
-			}
-			if !ref.active() {
-				return e, ErrNotFound
-			}
-			_, data, err := s.readAt(ref)
-			if err != nil {
-				return e, err
-			}
-			e.old, e.data = ref, data
+			e.prev = old.ref
+		}
+	}
+	if bx != nil {
+		if err := s.planIndex(cmd, &e, old, bx); err != nil {
+			return e, err
 		}
 	}
 	s.st.NextOp++
@@ -190,6 +212,9 @@ func (s *Store) flush(chunk []entry, start int64) error {
 	if err := s.writeRefs(chunk); err != nil {
 		return err
 	}
+	if err := s.applyIndexes(chunk); err != nil {
+		return err
+	}
 	s.wals = append(s.wals, head.Batch)
 	if len(s.wals) < syncEvery {
 		return nil
@@ -216,10 +241,53 @@ func (s *Store) writeWal(head walHead, chunk []entry) error {
 		}
 		at += size(e.data)
 	}
+	if trailer := prevTrailer(chunk, len(s.indexes().list) > 0); trailer != nil {
+		if _, err := f.WriteAt(trailer, at); err != nil {
+			return err
+		}
+	}
 	if err := f.Sync(); err != nil {
 		return err
 	}
 	return s.walDir.Sync()
+}
+
+// prevTrailer arma la cola del .wal con el Ref de la versión anterior de cada Update (solo si hay índices y el tramo
+// tiene un Update): «JOLD» (4), CRC-32C de lo que sigue (4), Count (4), libre (4) y Count Ref de 24 B (cero si no es
+// Update). Rehacer los índices la usa para quitar las claves viejas.
+func prevTrailer(chunk []entry, indexed bool) []byte {
+	need := false
+	for _, e := range chunk {
+		need = need || indexed && e.rec.Kind == KindUpdate
+	}
+	if !need {
+		return nil
+	}
+	b := make([]byte, walTrailer+EntrySize*len(chunk))
+	copy(b, "JOLD")
+	binary.BigEndian.PutUint32(b[8:], uint32(len(chunk)))
+	for i, e := range chunk {
+		encodeRef(b[walTrailer+EntrySize*i:], e.prev)
+	}
+	binary.BigEndian.PutUint32(b[4:], checksum(b[8:]))
+	return b
+}
+
+// readTrailer lee la cola de Ref anteriores de un .wal desde at; nil si no está o está rota.
+func readTrailer(buf []byte, at int64, count int) []Ref {
+	end := at + walTrailer + int64(EntrySize*count)
+	if end > int64(len(buf)) {
+		return nil
+	}
+	b := buf[at:end]
+	if string(b[0:4]) != "JOLD" || binary.BigEndian.Uint32(b[4:]) != checksum(b[8:]) || int(binary.BigEndian.Uint32(b[8:])) != count {
+		return nil
+	}
+	out := make([]Ref, count)
+	for i := range out {
+		out[i] = decodeRef(b[walTrailer+EntrySize*i:])
+	}
+	return out
 }
 
 // writeRecord escribe encabezado y datos en at.
@@ -296,7 +364,7 @@ func (s *Store) markDirty(path string) {
 	s.dirty = append(s.dirty, path)
 }
 
-// settle hace el fsync de los .segment, los .recycle y el .ref escritos y borra los .wal que cubrían.
+// settle hace el fsync de los .segment, los .recycle, el .ref y los índices escritos y borra los .wal que cubrían.
 func (s *Store) settle() error {
 	for _, path := range s.dirty {
 		f, err := s.file(path, false)
@@ -309,6 +377,9 @@ func (s *Store) settle() error {
 	}
 	s.dirty = s.dirty[:0]
 	if err := s.refs.f.Sync(); err != nil {
+		return err
+	}
+	if err := s.syncIndexes(); err != nil {
 		return err
 	}
 	for _, b := range s.wals {
@@ -370,7 +441,8 @@ func (s *Store) replay(path string) error {
 		return nil
 	}
 	chunk := make([]entry, 0, head.Count)
-	for at := int64(walHeader); len(chunk) < int(head.Count); {
+	at := int64(walHeader)
+	for len(chunk) < int(head.Count) {
 		rec, ok := decodeHeader(buf[min(at, int64(len(buf))):])
 		end := at + recordHeader + int64(rec.Length)
 		if !ok || end > int64(len(buf)) || checksum(buf[at+recordHeader:end]) != rec.DataCRC {
@@ -379,6 +451,7 @@ func (s *Store) replay(path string) error {
 		chunk = append(chunk, entry{rec: rec, data: buf[at+recordHeader : end]})
 		at = end
 	}
+	prevs := readTrailer(buf, at, len(chunk))
 	off := head.Offset
 	for i := range chunk {
 		e := &chunk[i]
@@ -402,7 +475,7 @@ func (s *Store) replay(path string) error {
 		}
 		s.replayed++
 	}
-	return nil
+	return s.replayIndexes(chunk, prevs)
 }
 
 // replayDelete prepara un Delete rehecho; done es true si ya estaba aplicado (su Ref apunta a su copia).

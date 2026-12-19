@@ -149,6 +149,38 @@ func TestReopen(t *testing.T) {
 	}
 }
 
+// TestLeaderHandoff comprueba que, con escritores que no paran, ningún Insert queda escribiendo lotes ajenos:
+// el líder escribe un lote y pasa el turno, así cada llamada responde pronto.
+func TestLeaderHandoff(t *testing.T) {
+	s := openTest(t, t.TempDir(), 0)
+	defer s.Close()
+	const writers = 256
+	stop := time.Now().Add(1500 * time.Millisecond)
+	var mu sync.Mutex
+	var worst time.Duration
+	var wg sync.WaitGroup
+	for g := range writers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; time.Now().Before(stop); i++ {
+				start := time.Now()
+				if _, err := s.Insert(payload(ID(g), i)); err != nil {
+					t.Error(err)
+					return
+				}
+				mu.Lock()
+				worst = max(worst, time.Since(start))
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if worst > time.Second {
+		t.Fatalf("un Insert tardó %v: el líder no pasó el turno", worst)
+	}
+}
+
 func TestConcurrent(t *testing.T) {
 	s := openTest(t, t.TempDir(), 64<<10)
 	defer s.Close()

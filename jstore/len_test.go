@@ -397,7 +397,7 @@ func TestLenUpdateFirst(t *testing.T) {
 	wantLen(t, s, 1)
 	cmd := &command{kind: KindInsert, id: id, data: []byte("después")}
 	s.prepare(cmd, nil)
-	if err := s.submit(cmd); err != nil {
+	if err := s.submit(cmd, false); err != nil {
 		t.Fatal(err)
 	}
 	wantLen(t, s, 1)

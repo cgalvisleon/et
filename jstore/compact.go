@@ -238,12 +238,16 @@ func (s *Store) pruneRecycle(n uint32) error {
 	return s.drop(path)
 }
 
-// drop asegura el .ref y borra un archivo de datos que ya nadie referencia.
+// drop asegura el .ref y borra un archivo de datos que ya nadie referencia; con fotos abiertas lo borra del directorio
+// pero lo deja abierto para ellas (snapRegistry.hold).
 func (s *Store) drop(path string) error {
 	s.w.mu.Lock()
 	defer s.w.mu.Unlock()
 	if err := s.refs.f.Sync(); err != nil {
 		return err
+	}
+	if s.w.snaps.hold(s, path) { // una foto abierta pudo ver algo suyo: queda abierto hasta que se cierre
+		return syncDir(s.paths.dir(dataDir))
 	}
 	s.forget(path)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

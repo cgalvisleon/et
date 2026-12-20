@@ -35,7 +35,7 @@ func (s *Store) Close() error {
 * @return ID, error: ErrTooLarge si no cabe en un .segment, el de json.Marshal
 **/
 func (s *Store) Insert(data any) (ID, error) {
-	return s.insert(data)
+	return s.insert(data, false)
 }
 
 /**
@@ -46,7 +46,7 @@ func (s *Store) Insert(data any) (ID, error) {
 * ErrCount, el de json.Marshal, ErrDuplicate (contra lo guardado o entre ellos), ErrIndexKey, ErrIndexFull
 **/
 func (s *Store) InsertMany(datas []any) ([]ID, error) {
-	return s.insertMany(datas)
+	return s.insertMany(datas, false)
 }
 
 /**
@@ -56,7 +56,7 @@ func (s *Store) InsertMany(datas []any) ([]ID, error) {
 * @return error: ErrNotFound si el id no se ha entregado
 **/
 func (s *Store) Update(id ID, data any) error {
-	return s.update(id, data, 0, false)
+	return s.update(id, data, 0, false, false)
 }
 
 /**
@@ -68,7 +68,7 @@ func (s *Store) Update(id ID, data any) error {
 * @return error: ErrNotFound si no está activo, ErrConflict si otro lo cambió desde op
 **/
 func (s *Store) UpdateIf(id ID, data any, op uint64) error {
-	return s.update(id, data, op, true)
+	return s.update(id, data, op, true, false)
 }
 
 /**
@@ -77,7 +77,7 @@ func (s *Store) UpdateIf(id ID, data any, op uint64) error {
 * @return error: ErrNotFound si el id no está activo
 **/
 func (s *Store) Delete(id ID) error {
-	return s.delete(id, 0)
+	return s.delete(id, 0, false)
 }
 
 /**
@@ -87,7 +87,7 @@ func (s *Store) Delete(id ID) error {
 * @return error: ErrNotFound si no está activo, ErrConflict si otro lo cambió desde op
 **/
 func (s *Store) DeleteIf(id ID, op uint64) error {
-	return s.delete(id, op)
+	return s.delete(id, op, false)
 }
 
 /**
@@ -104,7 +104,81 @@ func (s *Store) DeleteIf(id ID, op uint64) error {
 * ErrCount, ErrClosed, ErrFailed
 **/
 func (s *Store) Batch(ops []BatchOp) ([]ID, error) {
-	return s.batch(ops)
+	return s.batch(ops, false)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Escrituras diferidas: publicadas al responder, sin esperar el fsync; WaitDurable las asegura
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+* Deferred da las escrituras del store que no esperan el fsync: cada comando queda publicado (lo ven las lecturas,
+* ReadOps y las fotos que se abren después) y responde sin esperar el fsync de su .wal; varios comandos diferidos
+* comparten un fsync. Su Op queda pendiente de durabilidad hasta WaitDurable, una escritura normal (que asegura antes
+* todo lo anterior), cada 1.024 lotes diferidos, el settle o Close. Tras un corte se pueden perder los últimos, pero lo
+* que queda es siempre un prefijo en orden de Op y ningún comando queda a medias (ver doc.go).
+* @return DeferredWriter
+**/
+func (s *Store) Deferred() DeferredWriter {
+	return DeferredWriter{s}
+}
+
+// Insert es Store.Insert sin esperar el fsync.
+func (d DeferredWriter) Insert(data any) (ID, error) {
+	return d.s.insert(data, true)
+}
+
+// InsertMany es Store.InsertMany sin esperar el fsync.
+func (d DeferredWriter) InsertMany(datas []any) ([]ID, error) {
+	return d.s.insertMany(datas, true)
+}
+
+// Update es Store.Update sin esperar el fsync.
+func (d DeferredWriter) Update(id ID, data any) error {
+	return d.s.update(id, data, 0, false, true)
+}
+
+// UpdateIf es Store.UpdateIf sin esperar el fsync.
+func (d DeferredWriter) UpdateIf(id ID, data any, op uint64) error {
+	return d.s.update(id, data, op, true, true)
+}
+
+// Delete es Store.Delete sin esperar el fsync.
+func (d DeferredWriter) Delete(id ID) error {
+	return d.s.delete(id, 0, true)
+}
+
+// DeleteIf es Store.DeleteIf sin esperar el fsync.
+func (d DeferredWriter) DeleteIf(id ID, op uint64) error {
+	return d.s.delete(id, op, true)
+}
+
+// Batch es Store.Batch sin esperar el fsync: todo o nada, también tras un corte.
+func (d DeferredWriter) Batch(ops []BatchOp) ([]ID, error) {
+	return d.s.batch(ops, true)
+}
+
+/**
+* WaitDurable espera a que todo lo publicado hasta ahora (en un motor, en todos sus stores) sea durable. Los que
+* esperan a la vez comparten un fsync.
+* @return error: ErrFailed si el fsync falló
+**/
+func (s *Store) WaitDurable() error {
+	return s.w.waitDurable()
+}
+
+/**
+* WaitOp espera a que op sea durable (y con él todo lo anterior).
+* @param op uint64: un Op ya dado (Record.Op, Change.Op)
+* @return error: ErrFailed si el fsync falló
+**/
+func (s *Store) WaitOp(op uint64) error {
+	return s.w.waitOp(op)
+}
+
+// DurableOp da el último Op durable (en un motor, el del motor): una réplica no debería mandar los que pasan de aquí.
+func (s *Store) DurableOp() uint64 {
+	return s.w.durable.Load()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -453,7 +527,40 @@ func (e *Engine) Close() error {
 * el store de una op no es de este motor
 **/
 func (e *Engine) Batch(ops []EngineOp) ([]ID, error) {
-	return e.batch(ops)
+	return e.batch(ops, false)
+}
+
+/**
+* BatchDeferred es Batch sin esperar el fsync: queda publicado y responde; todo o nada en todos los stores, también
+* tras un corte, y lo que queda es un prefijo en orden de Op (ver Store.Deferred).
+* @param ops []EngineOp
+* @return []ID, error: como Batch
+**/
+func (e *Engine) BatchDeferred(ops []EngineOp) ([]ID, error) {
+	return e.batch(ops, true)
+}
+
+/**
+* WaitDurable espera a que todo lo publicado hasta ahora en el motor sea durable; los que esperan a la vez comparten
+* un fsync.
+* @return error: ErrFailed si el fsync falló
+**/
+func (e *Engine) WaitDurable() error {
+	return e.w.waitDurable()
+}
+
+/**
+* WaitOp espera a que op sea durable (y con él todo lo anterior).
+* @param op uint64: un Op ya dado
+* @return error: ErrFailed si el fsync falló
+**/
+func (e *Engine) WaitOp(op uint64) error {
+	return e.w.waitOp(op)
+}
+
+// DurableOp da el último Op durable del motor: una réplica no debería mandar los que pasan de aquí.
+func (e *Engine) DurableOp() uint64 {
+	return e.w.durable.Load()
 }
 
 /**
@@ -512,4 +619,479 @@ func (e *Engine) Gone() uint64 {
 **/
 func DoctorEngine(opts EngineOptions, model string) error {
 	return doctorEngine(opts, model)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Fotos fijas (Snap): lecturas exactas a un Op aunque sigan las escrituras, Compact, CreateIndex o DropIndex
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+* Snapshot toma una foto fija de todos los stores abiertos del motor en el último Op publicado: un candado y dos
+* atómicos por índice ordenado o IndexRaw. Mientras esté abierta, el líder guarda en memoria el Ref que pisa de cada
+* id que ella ve; ciérrela con Close (si nadie la cierra, la suelta el recolector de Go al quedar sin uso).
+* @return *Snap, error: ErrClosed
+**/
+func (e *Engine) Snapshot() (*Snap, error) {
+	return e.snapshot()
+}
+
+/**
+* Snapshot toma una foto fija de este store (solo o de un motor): como Engine.Snapshot, solo con s.
+* @return *Snap, error: ErrClosed
+**/
+func (s *Store) Snapshot() (*Snap, error) {
+	return s.snapshot()
+}
+
+/**
+* Op da el Op de la foto: ve exactamente lo publicado hasta él.
+* @return uint64
+**/
+func (sn *Snap) Op() uint64 {
+	return sn.c.op
+}
+
+/**
+* Close suelta la foto: los Ref guardados para ella, las versiones de los árboles y los archivos que Compact soltó
+* mientras estaba abierta. Idempotente.
+* @return error: nil
+**/
+func (sn *Snap) Close() error {
+	return sn.c.close()
+}
+
+/**
+* Read lee el registro de un id como estaba en la foto.
+* @param s *Store: un store de la foto
+* @param id ID
+* @return Record, error: ErrNotFound, ErrEngine si s no está en la foto, ErrSnapExpired, ErrClosed
+**/
+func (sn *Snap) Read(s *Store, id ID) (Record, error) {
+	return sn.c.readOne(s, id)
+}
+
+/**
+* ReadMany lee ids de los stores de la foto, como estaban en ella.
+* @param keys []Key: a lo más MaxCount
+* @return []Record, error: uno por key; el que no estaba va con Status Deleted y Data nil
+**/
+func (sn *Snap) ReadMany(keys []Key) ([]Record, error) {
+	return sn.c.readMany(keys)
+}
+
+/**
+* ReadFrom lee una página de los registros activos en la foto desde un id, en orden de id.
+* @param s *Store
+* @param from ID
+* @param limit int: 1..MaxCount
+* @return []Record, ID, error: next (0 = no hay más)
+**/
+func (sn *Snap) ReadFrom(s *Store, from ID, limit int) ([]Record, ID, error) {
+	return sn.c.readFrom(s, from, limit)
+}
+
+/**
+* Len da los registros activos de un store en la foto (O(1): el contador al tomarla).
+* @param s *Store
+* @return uint64, error
+**/
+func (sn *Snap) Len(s *Store) (uint64, error) {
+	return sn.c.length(s)
+}
+
+/**
+* Find es Store.Find en la foto. Ve los índices que estaban listos al tomarla: uno creado después responde
+* ErrIndexNotFound; un ordenado borrado después sigue respondiendo desde la versión que la foto retuvo; un bitmap
+* borrado después, ErrIndexNotFound. En un bitmap cuesta además lo que cambió desde la foto (lee esos registros).
+* @param s *Store
+* @param name string
+* @param value any
+* @param limit int
+* @return []ID, error
+**/
+func (sn *Snap) Find(s *Store, name string, value any, limit int) ([]ID, error) {
+	return sn.c.find(s, name, value, limit)
+}
+
+/**
+* Range es Store.Range en la foto (solo el ordenado).
+* @param s *Store
+* @param name string
+* @param from, to any
+* @param limit int
+* @param after []byte
+* @return []ID, []byte, error
+**/
+func (sn *Snap) Range(s *Store, name string, from, to any, limit int, after []byte) ([]ID, []byte, error) {
+	return sn.c.rangeOf(s, name, from, to, limit, after)
+}
+
+/**
+* Count es Store.Count en la foto.
+* @param s *Store
+* @param name string
+* @param value any
+* @return int, error
+**/
+func (sn *Snap) Count(s *Store, name string, value any) (int, error) {
+	return sn.c.count(s, name, value)
+}
+
+/**
+* ScanRaw es Store.ScanRaw en la foto (la versión del árbol que retuvo).
+* @param s *Store
+* @param name string
+* @param q RawQuery
+* @return []RawEntry, []byte, error
+**/
+func (sn *Snap) ScanRaw(s *Store, name string, q RawQuery) ([]RawEntry, []byte, error) {
+	return sn.c.scanRaw(s, name, q, nil)
+}
+
+/**
+* RawGet es Store.RawGet en la foto.
+* @param s *Store
+* @param name string
+* @param key []byte
+* @param limit int
+* @return []RawEntry, error
+**/
+func (sn *Snap) RawGet(s *Store, name string, key []byte, limit int) ([]RawEntry, error) {
+	out, _, err := sn.c.scanRaw(s, name, exactRaw(key, limit), nil)
+	return out, err
+}
+
+/**
+* RawValue es Store.RawValue en la foto.
+* @param s *Store
+* @param name string
+* @param key []byte
+* @param id ID
+* @return []byte, bool, error
+**/
+func (sn *Snap) RawValue(s *Store, name string, key []byte, id ID) ([]byte, bool, error) {
+	return sn.c.rawValue(s, name, key, id, nil)
+}
+
+/**
+* RawOwner es Store.RawOwner en la foto.
+* @param s *Store
+* @param name string
+* @param key []byte
+* @return ID, bool, error
+**/
+func (sn *Snap) RawOwner(s *Store, name string, key []byte) (ID, bool, error) {
+	return sn.c.rawOwner(s, name, key, nil)
+}
+
+/**
+* RawCount es Store.RawCount en la foto (sin rangos, en O(1)).
+* @param s *Store
+* @param name string
+* @param ranges ...RawRange
+* @return int, error
+**/
+func (sn *Snap) RawCount(s *Store, name string, ranges ...RawRange) (int, error) {
+	return sn.c.rawCount(s, name, ranges, nil)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Transacciones (Txn): lee de una foto, escribe en un búfer y confirma como un solo Engine.Batch
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+* Begin empieza una Txn con aislamiento por foto (snapshot isolation): lee de una foto tomada ahora y, al confirmar,
+* cada id que actualizó o eliminó debe seguir sin cambios desde ella (gana la primera que confirma).
+* @return *Txn, error: ErrClosed
+**/
+func (e *Engine) Begin() (*Txn, error) {
+	return e.begin(TxnOptions{})
+}
+
+/**
+* BeginWith empieza una Txn con opciones (CheckReads: valida también lo leído con Read y ReadMany).
+* @param opts TxnOptions
+* @return *Txn, error: ErrClosed
+**/
+func (e *Engine) BeginWith(opts TxnOptions) (*Txn, error) {
+	return e.begin(opts)
+}
+
+/**
+* Op da el Op de la foto de la Txn.
+* @return uint64
+**/
+func (t *Txn) Op() uint64 {
+	return t.snap.c.op
+}
+
+/**
+* Insert agrega al búfer un documento nuevo: el id se toma ahora (si la Txn no confirma queda como hueco).
+* @param s *Store: del motor
+* @param data any: como en Store.Insert
+* @return ID, error: ErrEngine, ErrTooLarge, ErrIndexKey, el de json.Marshal, ErrCount, ErrTxnDone
+**/
+func (t *Txn) Insert(s *Store, data any) (ID, error) {
+	if err := t.live(); err != nil {
+		return 0, err
+	}
+	return t.insert(s, data)
+}
+
+/**
+* Update agrega al búfer una versión nueva de un id que la Txn ve activo (en lo propio o en su foto).
+* @param s *Store
+* @param id ID
+* @param data any
+* @return error: ErrNotFound, ErrEngine, ErrTooLarge, ErrIndexKey, ErrTxnDone
+**/
+func (t *Txn) Update(s *Store, id ID, data any) error {
+	if err := t.live(); err != nil {
+		return err
+	}
+	return t.write(s, KindUpdate, id, data, 0)
+}
+
+/**
+* Delete agrega al búfer la eliminación de un id que la Txn ve activo.
+* @param s *Store
+* @param id ID
+* @return error: ErrNotFound, ErrEngine, ErrTxnDone
+**/
+func (t *Txn) Delete(s *Store, id ID) error {
+	if err := t.live(); err != nil {
+		return err
+	}
+	return t.write(s, KindDelete, id, nil, 0)
+}
+
+/**
+* IndexPut agrega al búfer una entrada (key, id) con value en un IndexRaw.
+* @param s *Store
+* @param name string
+* @param key []byte
+* @param id ID
+* @param value []byte
+* @return error: ErrIndexNotFound, ErrIndexKind, ErrTooLarge, ErrTxnDone
+**/
+func (t *Txn) IndexPut(s *Store, name string, key []byte, id ID, value []byte) error {
+	if err := t.live(); err != nil {
+		return err
+	}
+	return t.raw(s, KindIndexPut, name, key, id, value)
+}
+
+/**
+* IndexDel agrega al búfer quitar la entrada (key, id) de un IndexRaw.
+* @param s *Store
+* @param name string
+* @param key []byte
+* @param id ID
+* @return error: ErrIndexNotFound, ErrIndexKind, ErrTooLarge, ErrTxnDone
+**/
+func (t *Txn) IndexDel(s *Store, name string, key []byte, id ID) error {
+	if err := t.live(); err != nil {
+		return err
+	}
+	return t.raw(s, KindIndexDel, name, key, id, nil)
+}
+
+/**
+* Batch agrega al búfer varias EngineOp, todas o ninguna (IfOp se compara con el Op de la foto; Of apunta a un Insert
+* de estas mismas ops).
+* @param ops []EngineOp
+* @return []ID, error: los ids de los Insert; *OpError con la posición en ops de la que falló
+**/
+func (t *Txn) Batch(ops []EngineOp) ([]ID, error) {
+	return t.batch(ops)
+}
+
+/**
+* Mark da la marca actual del búfer: RollbackTo(mark) deshace lo escrito después.
+* @return int
+**/
+func (t *Txn) Mark() int {
+	return len(t.log)
+}
+
+/**
+* RollbackTo deshace lo escrito en el búfer después de mark (los ids que tomaron esos Insert quedan como huecos).
+* @param mark int: una de Mark
+* @return error: ErrCount si mark no es del búfer, ErrTxnDone
+**/
+func (t *Txn) RollbackTo(mark int) error {
+	return t.rollbackTo(mark)
+}
+
+/**
+* Read lee un id como lo ve la Txn: su versión propia (con Op 0) o la de la foto.
+* @param s *Store
+* @param id ID
+* @return Record, error: ErrNotFound
+**/
+func (t *Txn) Read(s *Store, id ID) (Record, error) {
+	return t.read(s, id)
+}
+
+/**
+* ReadMany lee ids como los ve la Txn.
+* @param keys []Key
+* @return []Record, error: uno por key; el que no está va con Status Deleted y Data nil
+**/
+func (t *Txn) ReadMany(keys []Key) ([]Record, error) {
+	return t.readMany(keys)
+}
+
+/**
+* Find es Find en la foto de la Txn: no ve lo propio (sus valores aún no están en los índices).
+* @param s *Store
+* @param name string
+* @param value any
+* @param limit int
+* @return []ID, error
+**/
+func (t *Txn) Find(s *Store, name string, value any, limit int) ([]ID, error) {
+	if err := t.live(); err != nil {
+		return nil, err
+	}
+	return t.snap.Find(s, name, value, limit)
+}
+
+/**
+* Range es Range en la foto de la Txn (no ve lo propio).
+* @param s *Store
+* @param name string
+* @param from, to any
+* @param limit int
+* @param after []byte
+* @return []ID, []byte, error
+**/
+func (t *Txn) Range(s *Store, name string, from, to any, limit int, after []byte) ([]ID, []byte, error) {
+	if err := t.live(); err != nil {
+		return nil, nil, err
+	}
+	return t.snap.Range(s, name, from, to, limit, after)
+}
+
+/**
+* Count es Count en la foto de la Txn (no ve lo propio).
+* @param s *Store
+* @param name string
+* @param value any
+* @return int, error
+**/
+func (t *Txn) Count(s *Store, name string, value any) (int, error) {
+	if err := t.live(); err != nil {
+		return 0, err
+	}
+	return t.snap.Count(s, name, value)
+}
+
+/**
+* ScanRaw es ScanRaw en la foto con lo propio de la Txn mezclado (sus IndexPut e IndexDel).
+* @param s *Store
+* @param name string
+* @param q RawQuery
+* @return []RawEntry, []byte, error
+**/
+func (t *Txn) ScanRaw(s *Store, name string, q RawQuery) ([]RawEntry, []byte, error) {
+	if err := t.live(); err != nil {
+		return nil, nil, err
+	}
+	return t.snap.c.scanRaw(s, name, q, t.rawOf(s, name))
+}
+
+/**
+* RawGet es RawGet en la foto con lo propio.
+* @param s *Store
+* @param name string
+* @param key []byte
+* @param limit int
+* @return []RawEntry, error
+**/
+func (t *Txn) RawGet(s *Store, name string, key []byte, limit int) ([]RawEntry, error) {
+	if err := t.live(); err != nil {
+		return nil, err
+	}
+	out, _, err := t.snap.c.scanRaw(s, name, exactRaw(key, limit), t.rawOf(s, name))
+	return out, err
+}
+
+/**
+* RawValue es RawValue en la foto con lo propio.
+* @param s *Store
+* @param name string
+* @param key []byte
+* @param id ID
+* @return []byte, bool, error
+**/
+func (t *Txn) RawValue(s *Store, name string, key []byte, id ID) ([]byte, bool, error) {
+	if err := t.live(); err != nil {
+		return nil, false, err
+	}
+	return t.snap.c.rawValue(s, name, key, id, t.rawOf(s, name))
+}
+
+/**
+* RawOwner es RawOwner en la foto con lo propio.
+* @param s *Store
+* @param name string
+* @param key []byte
+* @return ID, bool, error
+**/
+func (t *Txn) RawOwner(s *Store, name string, key []byte) (ID, bool, error) {
+	if err := t.live(); err != nil {
+		return 0, false, err
+	}
+	return t.snap.c.rawOwner(s, name, key, t.rawOf(s, name))
+}
+
+/**
+* RawCount es RawCount en la foto con lo propio.
+* @param s *Store
+* @param name string
+* @param ranges ...RawRange
+* @return int, error
+**/
+func (t *Txn) RawCount(s *Store, name string, ranges ...RawRange) (int, error) {
+	if err := t.live(); err != nil {
+		return 0, err
+	}
+	return t.snap.c.rawCount(s, name, ranges, t.rawOf(s, name))
+}
+
+/**
+* Commit confirma la Txn en un solo comando al líder (un .wal y un fsync, todo o nada, también tras una caída) y la
+* termina. Bajo el turno de escritura, antes de dar ningún Op, revisa que cada id actualizado o eliminado siga activo
+* con Op <= el de la foto (gana la primera que confirma) y, con CheckReads, que lo leído siga igual.
+* @return []ID, error: los ids de los Insert que quedaron; ErrConflict (vuelva a empezar con Begin); *OpError con la
+* posición en el búfer (Mark) de la op que falló (ErrDuplicate, ErrIndexFull…); ErrTxnDone
+**/
+func (t *Txn) Commit() ([]ID, error) {
+	return t.commit(false)
+}
+
+/**
+* CommitDeferred es Commit sin esperar el fsync: la Txn queda publicada (visible) y responde; WaitDurable (o WaitOp con
+* el Op de su .wal) la asegura. Tras un corte queda entera o no queda, y lo que queda es un prefijo en orden de Op.
+* @return []ID, error: como Commit
+**/
+func (t *Txn) CommitDeferred() ([]ID, error) {
+	return t.commit(true)
+}
+
+/**
+* Rollback descarta la Txn y suelta su foto. Idempotente.
+* @return error: nil
+**/
+func (t *Txn) Rollback() error {
+	return t.close()
+}
+
+/**
+* Close es Rollback si la Txn no terminó; después de Commit no hace nada.
+* @return error: nil
+**/
+func (t *Txn) Close() error {
+	return t.close()
 }

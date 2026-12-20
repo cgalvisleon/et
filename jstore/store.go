@@ -73,6 +73,11 @@ type Store struct {
 
 	active atomic.Int64 // registros activos: lo cambia publish con cada tramo; Len lo lee sin candados
 	clean  bool         // lo que writeState marca como Clean: solo Close y Doctor, con Active exacto
+
+	// Escrituras diferidas (deferred.go), bajo writeMu:
+	tailSet   bool     // hubo escrituras diferidas: lo que pase de tail puede no ser durable (Tail en el .state)
+	tail      position // dónde empieza eso en el .segment y el .recycle
+	replayEnd position // al abrir: hasta dónde llegaron los tramos rehechos de los .wal (eso sí es durable)
 }
 
 // newStore arma un Store sin abrir (sin candado ni archivos) y crea sus carpetas; e nil = un Store solo con su writer.
@@ -145,7 +150,10 @@ func (s *Store) load(version uint32) error {
 	if err := s.finishLoad(o); err != nil {
 		return err
 	}
-	return s.repairIndexes()
+	if err := s.repairIndexes(); err != nil {
+		return err
+	}
+	return s.clearTail()
 }
 
 // opening es lo que loadFiles deja para finishLoad.
@@ -212,7 +220,8 @@ func (s *Store) loadFiles(version uint32, adopt bool) (opening, error) {
 	if err := s.openIndexes(); err != nil {
 		return opening{}, err
 	}
-	if err := s.recover(); err != nil {
+	s.tailSet, s.tail = d.Tail, d.TailAt
+	if err := s.recover(d.Engine == 0); err != nil { // los de un motor los corta OpenEngine, tras sus .wal
 		return opening{}, err
 	}
 	return opening{d: d, ok: ok, unknown: unknown}, nil
@@ -240,6 +249,11 @@ func (s *Store) finishLoad(o opening) error {
 		return err
 	}
 	s.published.Store(s.w.st.NextOp)
+	s.w.snaps.raise(s.w.st.NextOp)
+	if s.engine == nil { // en un motor los fija OpenEngine
+		s.w.published.Store(s.w.st.NextOp)
+		s.w.durable.Store(s.w.st.NextOp)
+	}
 	if o.unknown { // un store de antes ya compactado: la historia que había no se puede dar
 		s.gone.Store(s.w.st.NextOp + 1)
 	}
@@ -348,6 +362,7 @@ func (s *Store) writeState(limitID, limitOp uint64) error {
 	d.Retain, d.Gone = s.retain, s.gone.Load()
 	d.Active, d.Clean = uint64(max(s.active.Load(), 0)), s.clean
 	d.Engine = s.engineID
+	d.Tail, d.TailAt = s.tailSet, s.tail
 	return s.state.write(d)
 }
 
@@ -367,9 +382,10 @@ func (s *Store) close() error {
 		err = s.settle()
 	}
 	if err == nil {
-		s.clean = true // todo asegurado: Active es exacto hasta el próximo Open
+		s.clean, s.tailSet = true, false // todo asegurado: Active es exacto hasta el próximo Open
 		err = s.writeState(s.st.NextID.Load(), s.st.NextOp)
 	}
+	s.w.snaps.shutdown()
 	s.release()
 	return err
 }

@@ -408,7 +408,7 @@ func (rl *rawLot) setOwner(slot rawSlot, id ID) {
 }
 
 // first da la primera entrada del árbol (copia) en [lo, hi); nil si no hay.
-func first(t *btree, lo, hi []byte) ([]byte, error) {
+func first(t btView, lo, hi []byte) ([]byte, error) {
 	var out []byte
 	err := t.scan(lo, hi, func(k []byte) bool {
 		out = bytes.Clone(k)
@@ -500,7 +500,7 @@ func (s *Store) indexPut(name string, key []byte, id ID, value []byte) error {
 	if err != nil {
 		return err
 	}
-	return s.submit(cmd)
+	return s.submit(cmd, false)
 }
 
 // indexDel quita una entrada de un IndexRaw en un comando de una op; dice si estaba.
@@ -509,7 +509,7 @@ func (s *Store) indexDel(name string, key []byte, id ID) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := s.submit(cmd); err != nil {
+	if err := s.submit(cmd, false); err != nil {
 		return false, err
 	}
 	return cmd.found, nil
@@ -551,47 +551,87 @@ func (s *Store) scanRaw(name string, q RawQuery) ([]RawEntry, []byte, error) {
 	if q.Limit <= 0 || q.Limit > MaxCount {
 		return nil, nil, ErrCount
 	}
+	var out []RawEntry
+	var next []byte
+	err = s.gate.stable(func() (err error) {
+		out, next, err = rawScan(ix.raw, q, nil)
+		return err
+	})
+	return out, next, err
+}
+
+/**
+* rawScan da las entradas de los rangos de q de una versión del árbol, en orden (o al revés), hasta q.Limit, desde el
+* cursor q.After, con lo propio de una Txn mezclado (own nil = solo el árbol).
+* @param v btView: la versión actual o la de una foto
+* @param q RawQuery
+* @param own *ownRaw: las entradas que una Txn puso o quitó en este índice
+* @return []RawEntry, []byte, error: el cursor de la página siguiente (nil = no hay más)
+**/
+func rawScan(v btView, q RawQuery, own *ownRaw) ([]RawEntry, []byte, error) {
 	parts := spans(q.Ranges)
 	if q.Reverse {
 		slices.Reverse(parts)
 	}
-	var out []RawEntry
-	var next []byte
-	err = s.gate.stable(func() error {
-		out, next = []RawEntry{}, nil
-		var last []byte
-		stop := false
-		fn := func(k []byte) bool {
-			if len(out) == q.Limit {
-				next, stop = bytes.Clone(last), true
-				return false
-			}
-			out = append(out, decodeRaw(k))
-			last = append(last[:0], k...)
-			return true
+	out := []RawEntry{}
+	var next, last []byte
+	stop := false
+	emit := func(k []byte) bool {
+		if len(out) == q.Limit {
+			next, stop = bytes.Clone(last), true
+			return false
 		}
-		for _, sp := range parts {
-			lo, hi := sp.lo, sp.hi
-			if q.After != nil {
-				if q.Reverse && (hi == nil || bytes.Compare(q.After, hi) < 0) {
-					hi = q.After
-				} else if !q.Reverse && (lo == nil || bytes.Compare(q.After, lo) >= 0) {
-					lo = append(bytes.Clone(q.After), 0) // la menor entrada mayor que el cursor
+		out = append(out, decodeRaw(k))
+		last = append(last[:0], k...)
+		return true
+	}
+	for _, sp := range parts {
+		lo, hi := sp.lo, sp.hi
+		if q.After != nil {
+			if q.Reverse && (hi == nil || bytes.Compare(q.After, hi) < 0) {
+				hi = q.After
+			} else if !q.Reverse && (lo == nil || bytes.Compare(q.After, lo) >= 0) {
+				lo = append(bytes.Clone(q.After), 0) // la menor entrada mayor que el cursor
+			}
+		}
+		mine := own.within(lo, hi, q.Reverse)
+		i := 0
+		fn := func(k []byte) bool {
+			for ; i < len(mine) && before(mine[i], k, q.Reverse); i++ {
+				if !emit(mine[i]) {
+					return false
 				}
 			}
-			var err error
-			if q.Reverse {
-				err = ix.raw.scanReverse(lo, hi, fn)
-			} else {
-				err = ix.raw.scan(lo, hi, fn)
+			if own.hides(k) {
+				return true
 			}
-			if err != nil || stop {
-				return err
-			}
+			return emit(k)
 		}
-		return nil
-	})
-	return out, next, err
+		var err error
+		if q.Reverse {
+			err = v.scanReverse(lo, hi, fn)
+		} else {
+			err = v.scan(lo, hi, fn)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		for ; !stop && i < len(mine); i++ {
+			emit(mine[i])
+		}
+		if stop {
+			break
+		}
+	}
+	return out, next, nil
+}
+
+// before dice si la entrada a va antes que k en el orden del recorrido.
+func before(a, k []byte, reverse bool) bool {
+	if reverse {
+		return bytes.Compare(a, k) > 0
+	}
+	return bytes.Compare(a, k) < 0
 }
 
 // rawGet da las entradas de una clave exacta, en orden de id.

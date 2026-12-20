@@ -2,12 +2,12 @@ package jstore
 
 import "errors"
 
-// submit pone un comando del store (y sus partes) en el lote de su writer: el propio o el del motor.
-func (s *Store) submit(cmd *command) error {
+// submit pone un comando del store (y sus partes) en el lote de su writer: el propio o el del motor; def = diferido.
+func (s *Store) submit(cmd *command, def bool) error {
 	if s.closed.Load() {
 		return ErrClosed
 	}
-	cmd.s = s
+	cmd.s, cmd.deferred = s, def
 	for _, part := range cmd.group {
 		part.s = s
 	}
@@ -15,7 +15,7 @@ func (s *Store) submit(cmd *command) error {
 }
 
 // insert guarda data con el id siguiente del contador atómico; los valores indexados se sacan aquí, fuera del lote.
-func (s *Store) insert(data any) (ID, error) {
+func (s *Store) insert(data any, def bool) (ID, error) {
 	b, err := toBytes(data)
 	if err != nil {
 		return 0, err
@@ -36,7 +36,7 @@ func (s *Store) insert(data any) (ID, error) {
 		return 0, ErrID
 	}
 	cmd.id, cmd.keys = id, keysWith(values, id)
-	return id, s.submit(cmd)
+	return id, s.submit(cmd, def)
 }
 
 /**
@@ -46,9 +46,10 @@ func (s *Store) insert(data any) (ID, error) {
 * @param data any
 * @param ifOp uint64: el Op que se espera (0 = no revisar)
 * @param strict bool: exigir el id activo
+* @param def bool: diferido (no espera el fsync)
 * @return error: ErrNotFound, ErrConflict
 **/
-func (s *Store) update(id ID, data any, ifOp uint64, strict bool) error {
+func (s *Store) update(id ID, data any, ifOp uint64, strict, def bool) error {
 	b, err := toBytes(data)
 	if err != nil {
 		return err
@@ -66,28 +67,29 @@ func (s *Store) update(id ID, data any, ifOp uint64, strict bool) error {
 	}
 	cmd.keys = keysWith(values, id)
 	s.readOld(cmd)
-	return s.submit(cmd)
+	return s.submit(cmd, def)
 }
 
 // delete copia el registro del id al .recycle y lo marca eliminado; ErrNotFound si no está activo y, con ifOp,
 // ErrConflict si su Op vigente es otro.
-func (s *Store) delete(id ID, ifOp uint64) error {
+func (s *Store) delete(id ID, ifOp uint64, def bool) error {
 	if uint64(id) >= s.st.NextID.Load() {
 		return ErrNotFound
 	}
 	cmd := &command{kind: KindDelete, id: id, ifOp: ifOp}
 	s.prepare(cmd, nil)
 	s.readOld(cmd)
-	return s.submit(cmd)
+	return s.submit(cmd, def)
 }
 
 /**
 * insertMany guarda varios registros en un solo comando: un lote, un .wal y un fsync; todo o nada. Codifica y saca los
 * valores indexados aquí, y rechaza antes de tomar ids lo que no cabe o choca dentro de la misma llamada.
 * @param datas []any: como en Insert
+* @param def bool: diferido (no espera el fsync)
 * @return []ID, error: los ids, consecutivos y en el orden de datas
 **/
-func (s *Store) insertMany(datas []any) ([]ID, error) {
+func (s *Store) insertMany(datas []any, def bool) ([]ID, error) {
 	if len(datas) == 0 {
 		return nil, nil
 	}
@@ -126,7 +128,7 @@ func (s *Store) insertMany(datas []any) ([]ID, error) {
 		ids[i] = first + ID(i)
 		part.id, part.keys = ids[i], keysWith(values[i], ids[i])
 	}
-	if err := s.submit(&command{kind: KindInsert, group: parts}); err != nil {
+	if err := s.submit(&command{kind: KindInsert, group: parts}, def); err != nil {
 		var oe *OpError
 		if errors.As(err, &oe) {
 			err = oe.Err // InsertMany responde el error tal cual, sin la posición
@@ -187,9 +189,10 @@ func checkOf(of int, kindAt func(int) uint8, n int) error {
 * bajo writeMu y antes de dar Op, que cada Update y Delete encuentre su id activo con el Op esperado y que ningún valor
 * único choque (contra lo guardado, otro comando del lote u otra op del Batch).
 * @param ops []BatchOp: a lo más MaxCount, cada id de Update o Delete una sola vez
+* @param def bool: diferido (no espera el fsync)
 * @return []ID, error: los ids de los Insert en el orden de ops; *OpError con la posición de la op que falló
 **/
-func (s *Store) batch(ops []BatchOp) ([]ID, error) {
+func (s *Store) batch(ops []BatchOp, def bool) ([]ID, error) {
 	if len(ops) == 0 {
 		return nil, nil
 	}
@@ -248,7 +251,7 @@ func (s *Store) batch(ops []BatchOp) ([]ID, error) {
 		}
 	}
 	resolveOf(parts, func(i int) int { return ops[i].Of })
-	if err := s.submit(&command{group: parts}); err != nil {
+	if err := s.submit(&command{group: parts}, def); err != nil {
 		return nil, err
 	}
 	return ids, nil

@@ -26,13 +26,22 @@ type writer struct {
 	wals      []uint64      // lotes cuyos .wal esperan el fsync diferido: a lo más syncEvery
 	dirty     []*Store      // stores escritos desde el último settle
 	published atomic.Uint64 // el último Op publicado: ReadOps del motor no pasa de aquí
+	snaps     snapRegistry  // las fotos abiertas y los Ref que el líder guarda para ellas (snap.go)
+
+	// Escrituras diferidas (deferred.go), bajo mu salvo durable:
+	lazy    bool          // el lote en curso es solo de comandos diferidos: sus tramos no esperan el fsync
+	dlog    *os.File      // el .wal abierto de los tramos diferidos: uno tras otro, en marcos «JDEF», sin fsync
+	dlogEnd int64         // dónde termina
+	dframes int           // cuántos marcos tiene
+	flips   []flip        // los Status que marcan Delete diferidos: se escriben cuando su tramo es durable
+	durable atomic.Uint64 // el último Op durable: todo lo publicado hasta aquí tiene su .wal asegurado
 
 	solo   *Store  // el Store solo; nil en un motor
 	engine *Engine // el motor; nil en un Store solo
 }
 
-// submit pone el comando en el lote; si no hay líder, quien llega lo es. Responde cuando su .wal es durable y su
-// Ref está escrito.
+// submit pone el comando en el lote; si no hay líder, quien llega lo es. Responde cuando su Ref está escrito y su
+// .wal es durable (uno diferido: escrito, sin esperar el fsync).
 func (w *writer) submit(cmd *command) error {
 	cmd.done = make(chan struct{})
 	cmd.promote = make(chan struct{}, 1)
@@ -159,9 +168,16 @@ func (ch *chunk) add(e *entry) {
 // tramo va en un .wal. Un comando nunca se parte entre dos tramos: si no cabe en el .segment en curso de uno de sus
 // stores, el tramo se escribe y ese store abre un .segment nuevo.
 func (w *writer) apply(batch []*command) {
+	w.lazy = lazyLot(batch)
+	defer func() { w.lazy = false }()
 	lt := lot{}
 	ch := newChunk()
+	waits := false
 	for _, cmd := range batch {
+		if cmd.sync {
+			waits = true
+			continue
+		}
 		if err := cmd.s.writable(); err != nil {
 			cmd.err = err
 			continue
@@ -190,6 +206,10 @@ func (w *writer) apply(batch []*command) {
 	}
 	if err := w.flush(ch); err != nil {
 		w.fail(batch, err)
+		return
+	}
+	if waits {
+		w.waited(batch)
 	}
 }
 
@@ -227,6 +247,11 @@ func (w *writer) planCommand(cmd *command, lt lot) ([]entry, error) {
 			return nil, err
 		}
 		return []entry{e}, nil
+	}
+	for _, c := range cmd.checks { // lo que leyó una Txn: antes de dar ningún Op
+		if err := c.s.checkSince(c, cmd.maxOp, lt.of(c.s).touched); err != nil {
+			return nil, err
+		}
 	}
 	return w.planGroup(cmd.group, lt)
 }
@@ -327,6 +352,13 @@ func (w *writer) flush(ch *chunk) error {
 	if err := w.reserve(ch); err != nil {
 		return err
 	}
+	if w.lazy {
+		if err := w.markTails(ch); err != nil { // antes de que nada suyo llegue a los archivos de datos
+			return err
+		}
+	} else if err := w.syncDeferred(); err != nil { // lo durable es un prefijo: primero los diferidos anteriores
+		return err
+	}
 	w.st.Batch++
 	if err := w.writeWal(w.st.Batch, ch); err != nil {
 		return err
@@ -355,6 +387,10 @@ func (w *writer) flush(ch *chunk) error {
 		w.touch(s)
 	}
 	w.published.Store(last)
+	if w.lazy {
+		return w.rotate()
+	}
+	w.durable.Store(last)
 	w.wals = append(w.wals, w.st.Batch)
 	if len(w.wals) < syncEvery {
 		return nil
@@ -375,32 +411,68 @@ func (w *writer) reserve(ch *chunk) error {
 	return w.engine.reserveOp(w.st.NextOp + 1)
 }
 
-// writeWal escribe el .wal del tramo: el «JWL2» del Store solo en su carpeta o el «JEWL» del motor.
+// writeWal escribe el .wal del tramo: el «JWL2» del Store solo en su carpeta o el «JEWL» del motor, con su fsync; en
+// un lote diferido, un marco más en el .wal abierto, sin fsync.
 func (w *writer) writeWal(batch uint64, ch *chunk) error {
+	if w.lazy {
+		return w.writeFrame(batch, ch)
+	}
+	f, err := os.OpenFile(w.walPath(batch), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := w.writeWalAt(f, 0, batch, ch); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	return w.walDirSync()
+}
+
+// writeWalAt escribe el .wal del tramo en f desde base y da dónde termina.
+func (w *writer) writeWalAt(f *os.File, base int64, batch uint64, ch *chunk) (int64, error) {
 	if w.engine != nil {
-		return w.engine.writeWal(batch, ch)
+		return w.engine.writeWalAt(f, base, batch, ch)
 	}
 	s := ch.stores[0]
 	at := ch.at[s]
 	head := walHead{Batch: batch, FirstOp: firstOp(ch.entries, ch.raws), Count: uint32(len(ch.entries)),
 		Segment: at.Segment, Offset: at.Offset, Recycle: at.Recycle, RecOffset: at.RecOffset, Raws: uint32(len(ch.raws))}
-	return s.writeWal(head, ch.entries, ch.raws)
+	return s.writeWalAt(f, base, head, ch.entries, ch.raws)
+}
+
+// walDirSync asegura la carpeta de los .wal: la del Store solo o la del motor.
+func (w *writer) walDirSync() error {
+	if w.engine != nil {
+		return w.engine.walDir.Sync()
+	}
+	return w.solo.walDir.Sync()
 }
 
 /**
 * publish hace visible un tramo ya escrito: en cada store sus Ref, su contador de activos y lo que dejó stageIndexes.
 * Si el tramo tiene un comando de varios registros lo hace dentro de la ventana impar del seqlock (uno para todo el
-* motor), así ReadMany, ReadFrom, Find, Range, Count y Engine.ReadMany no lo ven a medias en ningún store.
+* motor), así ReadMany, ReadFrom, Find, Range, Count y Engine.ReadMany no lo ven a medias en ningún store. Lo hace bajo
+* el candado de las fotos: una foto ve el tramo entero o nada, y si hay alguna abierta, antes de pisar cada Ref lo
+* guarda para ella (snapRegistry.note).
 * @param ch *chunk
 * @return error
 **/
 func (w *writer) publish(ch *chunk) error {
+	w.snaps.mu.Lock()
+	defer w.snaps.mu.Unlock()
 	if grouped(ch.entries) || grouped(ch.raws) {
 		w.gate.open()
 		defer w.gate.close()
 	}
+	w.snaps.at = lastOp(ch.entries, ch.raws)
 	for _, s := range ch.stores {
 		part := ch.parts[s]
+		if err := w.snaps.note(s, part); err != nil {
+			return err
+		}
 		if err := s.writeRefs(part); err != nil {
 			return err
 		}
@@ -421,8 +493,12 @@ func (w *writer) touch(s *Store) {
 }
 
 // settle hace el fsync de lo escrito en cada store (.segment, .recycle, .ref, .ops e índices) y después borra los .wal
-// que lo cubrían. Un Store solo se asegura siempre entero.
+// que lo cubrían. Un Store solo se asegura siempre entero. Antes asegura los tramos diferidos y, en cada store con
+// escrituras diferidas, mueve su Tail al final: lo de antes ya es durable sin su .wal.
 func (w *writer) settle() error {
+	if err := w.syncDeferred(); err != nil {
+		return err
+	}
 	if w.solo != nil {
 		w.touch(w.solo)
 	}
@@ -431,6 +507,9 @@ func (w *writer) settle() error {
 			return err
 		}
 		s.unsynced = false
+		if err := s.saveTail(); err != nil {
+			return err
+		}
 	}
 	w.dirty = w.dirty[:0]
 	for _, b := range w.wals {

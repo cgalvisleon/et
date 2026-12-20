@@ -13,6 +13,10 @@
 // los ids no se reusan nunca; Update es ciego (no mira si el id existe, solo que ya se entregó); Delete lee el
 // registro para copiarlo al .recycle.
 //
+// Escrituras diferidas: Store.Deferred() → DeferredWriter (Insert, InsertMany, Update, UpdateIf, Delete, DeleteIf,
+// Batch), Engine.BatchDeferred(ops) y Txn.CommitDeferred() publican y responden sin esperar el fsync; WaitDurable(),
+// WaitOp(op) y DurableOp() de Store y Engine esperan o dan lo durable. Ver «Escrituras diferidas».
+//
 // Índices: CreateIndex(IndexDef{Name, Fields, Kind, Unique}), DropIndex(name), Indexes(), Find(name, value, limit),
 // Range(name, from, to, limit, after) y Count(name, value). Dos tipos detrás de una misma interfaz privada (method:
 // add, remove, admit, commit, find, countOf, holder, build, ready, sync, shrink): el ordenado (IndexSorted, B+tree
@@ -26,6 +30,12 @@
 // un Op (el LSN del motor) y un .wal por lote; Engine.Open(model) abre o crea un store dentro (con la misma API de
 // Store), Stores(), Close(), Batch(ops) entre stores, ReadMany(keys) y Lens() en un mismo momento, ReadOps, Retain y
 // Gone del motor, y DoctorEngine(opts, model). Ver «Motor (Engine)».
+//
+// Fotos y transacciones: Engine.Snapshot() y Store.Snapshot() → *Snap, fija en el último Op publicado (Read,
+// ReadMany, ReadFrom, Len, Find, Range, Count, ScanRaw, RawGet, RawValue, RawOwner, RawCount, Close); Engine.Begin() y
+// BeginWith(TxnOptions{CheckReads}) → *Txn, que lee de una foto, guarda Insert, Update, Delete, IndexPut, IndexDel y
+// Batch en un búfer (Mark, RollbackTo) y Commit los confirma en un solo comando. Ver «Fotos (Snap) y transacciones
+// (Txn)».
 //
 // # Archivos del paquete
 //
@@ -43,6 +53,11 @@
 //	read.go      Exists, Read, ReadMany y ReadFrom
 //	seq.go       el seqlock (gate): las lecturas de varios registros no ven a medias un InsertMany o un Batch
 //	ops.go       ReadOps, Retain y Gone: el recorrido en orden de Op de los .segment y .recycle y el .ops
+//	snap.go      la foto (Snap): el registro de fotos del líder (Ref viejos por id, tope, archivos retenidos de
+//	             Compact) y las lecturas de documentos
+//	snap_index.go las lecturas de índices en una foto (versiones retenidas del árbol, bitmap corregido) y lo propio
+//	             de una Txn en un IndexRaw
+//	txn.go       Txn: el búfer, lo propio, Mark y RollbackTo, Commit (un comando con maxOp y las lecturas a revisar)
 //	raw.go       IndexRaw: claves escapadas, planear IndexPut e IndexDel en el lote, ScanRaw y las demás lecturas,
 //	             perder y volver a llenar (RawReset, RawReady) y la cola «JRAW» del .wal
 //	index.go     IndexDef, la interfaz method, las definiciones (.index), CreateIndex (el bitmap en línea), DropIndex,
@@ -52,6 +67,8 @@
 //	value.go     valores indexados: rutas, normalización y codificación que conserva el orden
 //	btree.go     el índice ordenado (B+tree copy-on-write en disco)
 //	bitmap.go    el índice bitmap
+//	deferred.go  las escrituras diferidas: marcos «JDEF», asegurarlos (syncDeferred), WaitDurable, el Tail y cortar al
+//	             abrir lo que nunca fue durable (cutTail), y rehacer los .wal hasta el primer tramo roto (replayWals)
 //	compact.go   Compact
 //	doctor.go    Doctor
 //	record.go    el encabezado del registro y el del .wal; toBytes
@@ -62,8 +79,9 @@
 //	msg.go       los errores
 //
 // Pruebas: store_test.go, index_test.go, many_test.go, bulk_test.go, batch_test.go, seq_test.go, ops_test.go,
-// len_test.go, engine_test.go y raw_test.go (TestInsertBench, TestIndexBench, TestManyBench, TestCreateIndexBench,
-// TestBatchBench, TestReadManyBench, TestReadOpsBench, TestEngineBench y TestRawBench solo con JSTORE_BENCH=1).
+// len_test.go, engine_test.go, raw_test.go, snap_test.go, txn_test.go y deferred_test.go (TestInsertBench,
+// TestIndexBench, TestManyBench, TestCreateIndexBench, TestBatchBench, TestReadManyBench, TestReadOpsBench,
+// TestEngineBench, TestRawBench, TestTxnBench y TestDeferredBench solo con JSTORE_BENCH=1).
 //
 // # Archivos y carpetas
 //
@@ -130,7 +148,12 @@
 // # .state (128 B por copia desde el Fmt 3, dos copias por turnos)
 //
 //	byte 0 «JSTT», 4 CRC (de 8..127), 8 Seq, 16 StoreID, 24 LimitID, 32 LimitOp, 40 Version (4), 44 Rsv (2),
-//	46 Fmt (2), 48 Retain (8), 56 Gone (8), 64 Active (8), 72 Flags (4: bit 0 Clean), 76 Engine (8), 84..127 libres
+//	46 Fmt (2), 48 Retain (8), 56 Gone (8), 64 Active (8), 72 Flags (4: bit 0 Clean, bit 1 Tail), 76 Engine (8),
+//	84 TailSeg (4), 88 TailOff (8), 96 TailRec (4), 100 TailRecOff (8), 108..127 libres
+//
+// Tail (bit 1 y los bytes 84..107, desde 2026-12-19; antes libres y en cero, y un .state de antes abre igual) dice que
+// hubo escrituras diferidas y desde dónde, en el .segment y el .recycle, lo escrito puede no ser durable (ver
+// «Escrituras diferidas»).
 //
 // Engine (desde 2026-12-19, antes libre y en cero) es el id del motor dueño; 0 = un store solo. Open de un store con
 // Engine distinto de 0 responde ErrEngine (también si el motor lo tiene abierto: mira el .state sin candado para
@@ -431,9 +454,67 @@
 // Convivencia: un store creado con Open sigue igual (mismo formato, su .wal «JWL2» en su carpeta, su propio writer);
 // el motor solo agrega engine.state y wal/ en su Dir, y el campo Engine del .state (bytes antes libres, en cero).
 //
-// Pendiente (F-65): Txn (un búfer de ops con lo leído y sus Op, que se confirma como un Engine.Batch con IfOp: gana el
-// primero que confirma), la foto fija a un Op (guardar el Ref viejo mientras haya fotos abiertas) y llevar las ops de
-// IndexRaw a ReadOps.
+// Pendiente (F-65): llevar las ops de IndexRaw a ReadOps.
+//
+// # Fotos (Snap) y transacciones (Txn)
+//
+// Sin cambio de formato: todo lo de las fotos vive en memoria y se pierde al cerrar (una foto no sobrevive al proceso).
+//
+// Foto: Snapshot toma, bajo snaps.mu, el Op publicado (snaps.at, que publish sube dentro de la misma sección) y por
+// store su NextID, su Len y una versión adquirida (acquire) del árbol de cada índice ordenado e IndexRaw listo; los
+// bitmap no se retienen (se escriben en su lugar). Cuesta un candado y unas operaciones atómicas por índice.
+//
+// Ref viejos (snapRegistry, uno por writer: el del motor o el de un store solo): mientras haya fotos abiertas, publish
+// guarda en memoria, antes de escribir los Ref de cada tramo, el Ref que pisa de cada id menor que el NextID de la foto
+// más nueva (un id nacido después no lo ve ninguna): undo[store, id] = lista de {Op del cambio, Ref anterior}, más una
+// cola en orden de Op. El Ref anterior sale de lo que el líder ya tiene (la entrada: hueco si el id no estaba activo,
+// el viejo de un Delete o de un Update con índices) o se lee del .ref; dentro del tramo, de la escritura anterior del
+// mismo id. Sin fotos abiertas no se guarda nada (publish solo mira un contador). Al cerrar la foto más vieja se sueltan
+// las entradas con Op <= el de la que queda más vieja.
+//
+// Leer en una foto de Op S: el Ref vivo y después la lista del id; si hay un cambio con Op > S, el Ref de la foto es el
+// anterior del primero de ellos. Lo que el Ref apunta no cambia: los registros nunca se pisan (un Delete solo cambia el
+// byte Status, y la foto lo lee como activo si en S lo era). ReadMany y ReadFrom leen los Ref y la lista dentro del
+// seqlock y los registros después; un id >= el NextID de la foto no existe para ella; Len es el contador al tomarla.
+//
+// Índices en una foto: el ordenado y el IndexRaw responden desde la versión que retuvo (el árbol es copy-on-write y
+// las páginas de una versión con lectores no se reusan; si Compact o RawReset cambian el árbol a un archivo nuevo, la
+// versión vieja conserva su *os.File). Un bitmap se lee vivo y se corrige: los ids con cambios desde la foto (las listas
+// de undo) se sacan del resultado y se revisan leyendo su versión de la foto. Un índice creado después de la foto
+// responde ErrIndexNotFound; uno borrado después: el ordenado y el IndexRaw siguen respondiendo desde su versión, el
+// bitmap ErrIndexNotFound.
+//
+// Compact: el piso de Op no alcanza (una versión vieja que la foto necesita puede tener Op < S, y la vigente ya otro
+// Ref), así que Compact sigue moviendo lo vigente como siempre y, si hay fotos abiertas, no cierra los archivos que
+// suelta: los borra de la carpeta (en Unix siguen legibles por el descriptor abierto) y deja el descriptor en
+// Store.files hasta que cierren todas las fotos abiertas en ese momento (en Windows el borrado se reintenta entonces).
+// El piso de Retain para ReadOps no cambia.
+//
+// Memoria: cada entrada de undo son unos 50 B. Con más de EngineOptions.SnapUndo entradas (por omisión 2^21) caducan
+// las fotos más viejas (ErrSnapExpired en su próxima lectura) y se sueltan sus entradas, versiones y archivos. Una foto
+// que nadie cierra la cierra el recolector de Go (runtime.AddCleanup) cuando el *Snap queda sin referencias; cerrar el
+// store o el motor cierra todas (ErrClosed). Close es idempotente.
+//
+// Txn: Begin toma una foto. Insert toma el id ya (si la Txn no confirma queda como hueco); Update y Delete exigen que
+// la Txn vea el id activo; IndexPut e IndexDel validan el índice y el tamaño. Todo lo que no depende del orden (tamaño,
+// json.Marshal, claves de índice, MaxCount) se revisa al escribir en el búfer. Lo propio: Read y ReadMany ven la última
+// versión propia (Op 0) o la de la foto; ScanRaw, RawGet, RawValue, RawOwner y RawCount mezclan las entradas propias
+// (clave escapada + id → valor, nil = quitada) con las de la foto; Find, Range y Count de los índices de datos responden
+// solo desde la foto (no ven lo propio). Mark da la posición en el búfer y RollbackTo la deshace.
+//
+// Commit: el búfer se junta (una op por id en orden de primer uso: el último dato, o Delete; un id nacido y eliminado
+// en la Txn no se escribe) más las ops de IndexRaw en su orden, y va al líder como un solo comando de grupo con maxOp =
+// el Op de la foto. Bajo el turno de escritura, antes de dar Op, cada Update o Delete exige el id activo con Op <=
+// maxOp (si no, ErrConflict: gana la primera que confirma); IfOp de una op se compara con el Op que el id tenía en la
+// foto. Con TxnOptions.CheckReads, cada id leído con Read o ReadMany debe seguir igual (activo con Op <= maxOp, o
+// ausente). Después es un Engine.Batch: un .wal, un fsync, todo o nada también tras una caída (la recuperación es la del
+// motor). Un *OpError lleva la posición en el búfer (Mark) de la op que falló.
+//
+// Aislamiento: snapshot isolation (por foto) por omisión: no hay lecturas sucias ni no repetibles ni actualizaciones
+// perdidas, pero sí write skew (dos Txn leen lo mismo y escriben ids distintos). CheckReads lo evita para lo leído por
+// id; las lecturas por índice, rango o IndexRaw no se validan (fantasmas): quien necesite eso escribe una clave que
+// choque (un IndexPut en un único). Se validan solo las escrituras por omisión porque revisar lecturas cuesta un opAt
+// por id leído en el turno del líder y la mayoría de las Txn no lo necesitan.
 //
 // # Índice de claves crudas (IndexRaw)
 //
@@ -477,6 +558,49 @@
 //
 // Compact lo reescribe cuando crece, como al ordenado; DropIndex lo borra. Los índices sacados de los datos no cambian
 // (Find, Range y Count sobre un IndexRaw responden ErrIndexKind, y ScanRaw sobre otro tipo también).
+//
+// # Escrituras diferidas
+//
+// Store.Deferred() da un DeferredWriter con Insert, InsertMany, Update, UpdateIf, Delete, DeleteIf y Batch; el motor
+// tiene Engine.BatchDeferred y la Txn CommitDeferred. Son los mismos comandos (las mismas revisiones, todo o nada) con
+// otra durabilidad: el comando queda publicado (lo ven las lecturas, ReadOps y las fotos) y responde sin esperar el
+// fsync de su .wal; su Op queda pendiente. Se eligió un escritor aparte (como el Writer diferido de josefina) en lugar
+// de una opción por comando: la API normal no cambia y un vistazo a la llamada dice qué durabilidad tiene.
+//
+// .wal de marcos: un lote del líder que solo trae comandos diferidos (y esperas) escribe cada tramo como un marco al
+// final del .wal abierto de los diferidos, sin fsync: «JDEF» (4), Length (4), CRC-32C de Length (4) y el tramo tal
+// cual («JWL2» o «JEWL»). El archivo se llama como el lote de su primer marco. Un fsync de ese archivo (y de la
+// carpeta) asegura todos sus marcos: lo hace syncDeferred, que después lo cierra (el siguiente tramo diferido abre
+// otro). Lo llaman WaitDurable y WaitOp (entran a la cola como un comando sin datos: los que esperan a la vez caen en
+// el mismo lote y comparten el fsync), cualquier lote con una escritura normal (antes de su .wal: lo durable es un
+// prefijo), cada 1.024 marcos o 64 MB (deferEvery, deferBytes), el settle (cada 32 .wal) y Close. Un lote mixto
+// (diferidos y normales) se escribe como uno normal. DurableOp() da el último Op durable (en un motor, el del motor):
+// una réplica no debería mandar los Op que pasan de él, porque ReadOps y las fotos sí entregan lo publicado no durable.
+//
+// Delete diferido: la copia va al .recycle como siempre, pero el Status del registro eliminado en el .segment (byte
+// 38) se marca cuando su tramo es durable (syncDeferred); así un Status marcado siempre es de un Delete durable.
+//
+// Qué se pierde en una caída: si cae el proceso, nada (todo lo publicado ya está en su .wal y se rehace). Si cae la
+// máquina (o la luz), los tramos diferidos cuyo .wal no alcanzó su fsync. Garantías: lo que queda es un prefijo en orden
+// de Op (al abrir, los .wal se rehacen en orden de lote hasta el primer tramo roto o el primer lote que falta, y lo
+// que sigue no se aplica: replayWals) y ningún comando queda a medias (un tramo entra entero o no entra, también entre
+// stores de un motor y con IndexRaw). Lo que fue durable (respondido sin diferir, o cubierto por un WaitDurable que
+// volvió) no se pierde.
+//
+// Cortar lo que nunca fue durable: los datos y los Ref de un tramo diferido llegan a sus archivos antes del fsync de
+// su .wal, así que un corte de luz puede dejar en ellos parte de un tramo perdido. Antes de escribir el primer tramo
+// diferido en un store, el líder guarda en su .state el Tail (dónde empieza eso en su .segment y su .recycle) con un
+// fsync; cada settle lo mueve al final (lo de antes ya está asegurado) y Close lo quita. Al abrir, si hay Tail, el
+// corte es el más adelantado entre el Tail y el final de lo que rehicieron los .wal; cutTail vuelve a su versión
+// anterior (la de Op mayor que queda en los datos, o hueco) cada Ref que apunta al corte o después (recorre el .ref,
+// y los datos solo si hay alguno), corta los .segment y .recycle ahí y borra los que siguen, borra el .ops (se
+// reconstruye) y deja los bitmap para reconstruir (escriben sus bits en su lugar: con Tail se reconstruyen tras
+// cualquier caída). Los índices ordenados y los IndexRaw no lo necesitan: son copia sobre escritura y su raíz durable
+// solo avanza en el settle. Compact, CreateIndex y lo demás no cambian: el settle con que empiezan asegura antes los
+// diferidos. Doctor y DoctorEngine también cortan antes de reconstruir.
+//
+// Medido en macOS (TestDeferredBench, 256 B por registro, store solo): 1 escritor ≈ 227 Insert/s normales y 62.000
+// diferidos; 16 ≈ 1.850 y 106.000; 256 ≈ 20.700 y 53.000. El modo normal no cambia (TestInsertBench ≈ 23.000 con 256).
 //
 // # Compact y Doctor
 //

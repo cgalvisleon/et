@@ -35,6 +35,7 @@ type EngineOptions struct {
 	Dir         string // carpeta del motor: engine.state, wal/ y un store por modelo en <Dir>/<model>
 	Version     uint32 // versión de los stores al escribir (0 = la del .state de cada uno)
 	SegmentSize int64  // tamaño de un .segment de cada store (0 = 1 GiB, máximo 4 GiB)
+	SnapUndo    int    // tope de Ref guardados para las fotos abiertas (0 = 2.097.152): al pasarlo caducan las más viejas
 }
 
 // Key es un id de un store de un motor: lo que lee Engine.ReadMany.
@@ -195,6 +196,7 @@ func openEngine(opts EngineOptions) (*Engine, error) {
 	}
 	e := &Engine{dir: opts.Dir, opts: opts, state: &engineFile{f: f}, stores: map[string]*Store{}}
 	e.w = &writer{st: &e.st, engine: e}
+	e.w.snaps.limit = opts.SnapUndo
 	d, ok, empty, err := e.state.read()
 	if err == nil && !empty && !ok {
 		err = ErrCorrupt
@@ -256,13 +258,18 @@ func (e *Engine) load() error {
 		if err := s.repairIndexes(); err != nil {
 			return err
 		}
+		if err := s.clearTail(); err != nil {
+			return err
+		}
 	}
 	e.w.published.Store(e.st.NextOp)
+	e.w.durable.Store(e.st.NextOp)
+	e.w.snaps.raise(e.st.NextOp)
 	return nil
 }
 
-// recover rehace los .wal del motor en orden de lote (el roto se descarta: nunca se confirmó), asegura los stores que
-// tocaron y borra los .wal.
+// recover rehace los .wal del motor en orden de lote hasta el primero roto o que falta (lo de después nunca se
+// confirmó), corta en cada store lo que pase de su Tail y no rehizo ningún .wal, asegura los stores y borra los .wal.
 func (e *Engine) recover() error {
 	batches, err := numbersIn(filepath.Join(e.dir, engineWalDir), engineWalPrefix, extWal)
 	if err != nil {
@@ -274,18 +281,24 @@ func (e *Engine) recover() error {
 		}
 		return nil, ErrCorrupt // un .wal del motor nombra un store que no es suyo
 	}
-	for _, b := range batches {
-		if err := replayEngineWal(e.walPath(b), storeOf); err != nil {
-			return err
-		}
-		e.st.Batch = max(e.st.Batch, b)
+	last, err := replayWals(batches, e.walPath, func(buf []byte) (uint64, bool, error) {
+		return replayEngineBuf(buf, storeOf)
+	})
+	if err != nil {
+		return err
 	}
-	if len(batches) > 0 {
-		for _, s := range e.stores {
+	for _, s := range e.stores {
+		if len(batches) > 0 {
 			if err := s.refreshCurrent(); err != nil {
 				return err
 			}
 		}
+		if err := s.cutTail(); err != nil {
+			return err
+		}
+	}
+	if len(batches) > 0 {
+		e.st.Batch = max(e.st.Batch, last, batches[len(batches)-1])
 	}
 	e.w.wals = append(e.w.wals[:0], batches...)
 	if err := e.w.settle(); err != nil {
@@ -383,7 +396,12 @@ func (e *Engine) open(model string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = s.repairIndexes(); err == nil && retain != 0 && s.retain == 0 {
+	if err = s.repairIndexes(); err == nil {
+		e.w.mu.Lock()
+		err = s.clearTail()
+		e.w.mu.Unlock()
+	}
+	if err == nil && retain != 0 && s.retain == 0 {
 		err = s.retainOps(retain)
 	}
 	if err != nil {
@@ -478,13 +496,14 @@ func (e *Engine) close() error {
 	}
 	for _, s := range stores {
 		if err == nil {
-			s.clean = true
+			s.clean, s.tailSet = true, false
 			err = s.writeState(s.st.NextID.Load(), e.st.NextOp)
 		}
 	}
 	if err == nil {
 		err = e.writeState(e.st.NextOp)
 	}
+	e.w.snaps.shutdown()
 	for _, s := range stores {
 		s.release()
 	}
@@ -589,30 +608,26 @@ func encodeEngineHead(batch uint64, ch *chunk) ([]byte, map[*Store]uint16) {
 	return b, row
 }
 
-// writeWal escribe el .wal del motor de un tramo sin búfer (un pwrite por encabezado, otro por registro con su
-// prefijo y otro por sus datos), las colas «JOLD» y «JRAW» y un fsync.
-func (e *Engine) writeWal(batch uint64, ch *chunk) error {
-	f, err := os.OpenFile(e.walPath(batch), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
+// writeWalAt escribe el .wal del motor de un tramo en f desde base, sin búfer (un pwrite por encabezado, otro por
+// registro con su prefijo y otro por sus datos), y las colas «JOLD» y «JRAW». Da dónde termina; el fsync es de quien
+// llama.
+func (e *Engine) writeWalAt(f *os.File, base int64, batch uint64, ch *chunk) (int64, error) {
 	head, row := encodeEngineHead(batch, ch)
-	if _, err := f.WriteAt(head, 0); err != nil {
-		return err
+	if _, err := f.WriteAt(head, base); err != nil {
+		return 0, err
 	}
-	at := int64(len(head))
+	at := base + int64(len(head))
 	var hdr [engineRecord + recordHeader]byte
 	indexed := false
 	for _, en := range ch.entries {
 		binary.BigEndian.PutUint16(hdr[0:], row[en.cmd.s])
 		encodeHeader(hdr[engineRecord:], en.rec, en.data)
 		if err := writeRecord(f, at, hdr[:], nil); err != nil {
-			return err
+			return 0, err
 		}
 		if len(en.data) > 0 {
 			if _, err := f.WriteAt(en.data, at+int64(len(hdr))); err != nil {
-				return err
+				return 0, err
 			}
 		}
 		at += engineRecord + size(en.data)
@@ -620,19 +635,17 @@ func (e *Engine) writeWal(batch uint64, ch *chunk) error {
 	}
 	if trailer := prevTrailer(ch.entries, indexed); trailer != nil {
 		if _, err := f.WriteAt(trailer, at); err != nil {
-			return err
+			return 0, err
 		}
 		at += int64(len(trailer))
 	}
 	if trailer := encodeRaws(ch.raws, func(s *Store) uint16 { return row[s] }); trailer != nil {
 		if _, err := f.WriteAt(trailer, at); err != nil {
-			return err
+			return 0, err
 		}
+		at += int64(len(trailer))
 	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	return e.walDir.Sync()
+	return at, nil
 }
 
 // engineWalPart es la parte de un store en un .wal del motor.
@@ -714,34 +727,30 @@ func readEngineWal(buf []byte) ([]engineWalPart, uint64, bool) {
 }
 
 /**
-* replayEngineWal rehace un .wal del motor en los stores que nombra: cada parte como un tramo del store (replayChunk).
-* Rehacerlo dos veces deja lo mismo. Un .wal roto no se aplica en ningún store.
-* @param path string
+* replayEngineBuf rehace un tramo del motor en los stores que nombra: cada parte como un tramo del store
+* (replayChunk). Rehacerlo dos veces deja lo mismo. Un tramo roto no se aplica en ningún store.
+* @param buf []byte
 * @param storeOf func(string) (*Store, error): el store de un modelo; nil = no rehacer esa parte (Doctor de otro store)
-* @return error
+* @return uint64, bool, error: su lote y false si está roto
 **/
-func replayEngineWal(path string, storeOf func(string) (*Store, error)) error {
-	buf, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	parts, _, ok := readEngineWal(buf)
+func replayEngineBuf(buf []byte, storeOf func(string) (*Store, error)) (uint64, bool, error) {
+	parts, batch, ok := readEngineWal(buf)
 	if !ok {
-		return nil
+		return 0, false, nil
 	}
 	for _, p := range parts {
 		s, err := storeOf(p.model)
 		if err != nil {
-			return err
+			return 0, false, err
 		}
 		if s == nil || len(p.recs)+len(p.raws) == 0 {
 			continue
 		}
 		if err := s.replayChunk(p.head, p.recs, p.prevs, p.raws); err != nil {
-			return err
+			return 0, false, err
 		}
 	}
-	return nil
+	return batch, true, nil
 }
 
 /**
@@ -785,15 +794,18 @@ func doctorEngine(opts EngineOptions, model string) error {
 			}
 			return nil, nil
 		}
-		for _, b := range batches {
-			if err := replayEngineWal(walPathIn(opts.Dir, b), mine); err != nil {
+		path := func(b uint64) string { return walPathIn(opts.Dir, b) }
+		if _, err := replayWals(batches, path, func(buf []byte) (uint64, bool, error) {
+			return replayEngineBuf(buf, mine)
+		}); err != nil {
+			return err
+		}
+		if len(batches) > 0 {
+			if err := s.refreshCurrent(); err != nil {
 				return err
 			}
 		}
-		if len(batches) > 0 {
-			return s.refreshCurrent()
-		}
-		return nil
+		return s.cutTail()
 	}
 	return doctorWith(Options{Dir: opts.Dir, Model: model, Version: opts.Version, SegmentSize: opts.SegmentSize}, d.EngineID, wals)
 }

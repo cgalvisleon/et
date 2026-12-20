@@ -17,6 +17,8 @@ const (
 	stateFormat = 3
 	// stateClean es el bit de Flags que dice que Close dejó Active exacto.
 	stateClean = 1
+	// stateTail es el bit de Flags que dice que hubo escrituras diferidas: lo que pase de Tail puede no ser durable.
+	stateTail = 2
 )
 
 // diskState es una copia del .state (128 B desde el Fmt 3, 64 B antes; big-endian); hay dos y vale la de Seq mayor
@@ -34,9 +36,14 @@ const (
 //	byte 48  Retain  (8) el piso de Retain: Compact no borra ni mueve registros con Op >= Retain (0 = sin piso)
 //	byte 56  Gone    (8) ReadOps no puede dar los Op menores: Compact pudo borrarlos o moverlos
 //	byte 64  Active  (8) registros activos; vale solo con Clean
-//	byte 72  Flags   (4) bit 0 Clean: lo escribió Close (o Doctor), sin escrituras después
+//	byte 72  Flags   (4) bit 0 Clean: lo escribió Close (o Doctor), sin escrituras después; bit 1 Tail: hubo
+//	                     escrituras diferidas (desde 2026-12-19, antes en cero)
 //	byte 76  Engine  (8) el id del motor dueño (0 = un store solo; desde 2026-12-19, antes libre y en cero)
-//	byte 84  libres  (44) en cero
+//	byte 84  TailSeg (4) con Tail: el .segment donde empieza lo que puede no ser durable
+//	byte 88  TailOff (8) y dónde en él
+//	byte 96  TailRec (4) el .recycle
+//	byte 100 TailRecOff (8) y dónde en él
+//	byte 108 libres  (20) en cero
 type diskState struct {
 	Seq     uint64
 	StoreID uint64
@@ -49,6 +56,8 @@ type diskState struct {
 	Active  uint64
 	Clean   bool
 	Engine  uint64
+	Tail    bool     // hubo escrituras diferidas: al abrir se corta lo que pase de TailAt y no rehaga un .wal
+	TailAt  position // dónde empiezan en el .segment y el .recycle
 }
 
 // stateFile es el .state: se escribe por turnos en una de sus dos copias, con fsync.
@@ -70,9 +79,18 @@ func (d diskState) encode() []byte {
 	binary.BigEndian.PutUint64(b[48:], d.Retain)
 	binary.BigEndian.PutUint64(b[56:], d.Gone)
 	binary.BigEndian.PutUint64(b[64:], d.Active)
+	var flags uint32
 	if d.Clean {
-		binary.BigEndian.PutUint32(b[72:], stateClean)
+		flags |= stateClean
 	}
+	if d.Tail {
+		flags |= stateTail
+		binary.BigEndian.PutUint32(b[84:], d.TailAt.Segment)
+		binary.BigEndian.PutUint64(b[88:], uint64(d.TailAt.Offset))
+		binary.BigEndian.PutUint32(b[96:], d.TailAt.Recycle)
+		binary.BigEndian.PutUint64(b[100:], uint64(d.TailAt.RecOffset))
+	}
+	binary.BigEndian.PutUint32(b[72:], flags)
 	binary.BigEndian.PutUint64(b[76:], d.Engine)
 	binary.BigEndian.PutUint32(b[4:], checksum(b[8:]))
 	return b
@@ -103,8 +121,15 @@ func decodeState(b []byte) (diskState, bool) {
 	}
 	if format >= 3 {
 		d.Active = binary.BigEndian.Uint64(b[64:])
-		d.Clean = binary.BigEndian.Uint32(b[72:])&stateClean != 0
+		flags := binary.BigEndian.Uint32(b[72:])
+		d.Clean = flags&stateClean != 0
 		d.Engine = binary.BigEndian.Uint64(b[76:])
+		if d.Tail = flags&stateTail != 0; d.Tail {
+			d.TailAt = position{
+				Segment: binary.BigEndian.Uint32(b[84:]), Offset: int64(binary.BigEndian.Uint64(b[88:])),
+				Recycle: binary.BigEndian.Uint32(b[96:]), RecOffset: int64(binary.BigEndian.Uint64(b[100:])),
+			}
+		}
 	}
 	return d, true
 }

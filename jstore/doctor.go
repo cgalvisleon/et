@@ -42,6 +42,7 @@ func doctorWith(opts Options, engineID uint64, wals func(*Store) error) error {
 		return ErrEngine
 	}
 	s.version = d.Version
+	s.tailSet, s.tail = d.Tail, d.TailAt
 	if opts.Version != 0 {
 		s.version = opts.Version
 	}
@@ -109,7 +110,7 @@ func (s *Store) rebuild(wals func(*Store) error) error {
 	if err := s.current(segs); err != nil {
 		return err
 	}
-	if err := s.recover(); err != nil {
+	if err := s.recover(wals == nil); err != nil {
 		return err
 	}
 	if wals != nil {
@@ -137,7 +138,7 @@ func (s *Store) rebuild(wals func(*Store) error) error {
 		return err
 	}
 	s.active.Store(int64(active))
-	s.clean = true // el .ref quedó entero y asegurado: Active es exacto
+	s.clean, s.tailSet = true, false // el .ref quedó entero y asegurado: Active es exacto
 	return s.writeState(uint64(maxID), maxOp+1)
 }
 

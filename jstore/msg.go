@@ -60,6 +60,11 @@ var (
 	ErrOpOf = errors.New("jstore: Of no apunta a un Insert del Batch")
 	// ErrOpGone: ReadOps pide (o Retain retiene) un Op que Compact ya pudo borrar o mover: está por debajo de Gone.
 	ErrOpGone = errors.New("jstore: el cambio ya no está (Compact lo borró)")
+	// ErrSnapExpired: la foto caducó: los Ref guardados para las fotos abiertas pasaron del tope (EngineOptions.SnapUndo)
+	// y se soltaron los de las más viejas; hay que tomar otra.
+	ErrSnapExpired = errors.New("jstore: la foto caducó (demasiados cambios desde que se tomó)")
+	// ErrTxnDone: la Txn ya terminó (Commit, Rollback o Close).
+	ErrTxnDone = errors.New("jstore: la transacción ya terminó")
 )
 
 // OpError es el error de una op de un Batch: Index es su posición en ops y Err el error (errors.Is lo alcanza).

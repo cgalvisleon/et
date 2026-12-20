@@ -16,9 +16,10 @@ type storeKey struct {
 * Update y Delete y toma los ids de los Insert de cada store; el líder revisa, bajo el turno y antes de dar Op, cada
 * condición (id activo, IfOp, únicos) como en Store.Batch.
 * @param ops []EngineOp: a lo más MaxCount; cada id de Update o Delete una sola vez por store
+* @param def bool: diferido (no espera el fsync)
 * @return []ID, error: los ids de los Insert en el orden de ops (consecutivos en cada store); *OpError
 **/
-func (e *Engine) batch(ops []EngineOp) ([]ID, error) {
+func (e *Engine) batch(ops []EngineOp, def bool) ([]ID, error) {
 	if len(ops) == 0 {
 		return nil, nil
 	}
@@ -88,7 +89,7 @@ func (e *Engine) batch(ops []EngineOp) ([]ID, error) {
 		}
 	}
 	resolveOf(parts, func(i int) int { return ops[i].Of })
-	if err := e.w.submit(&command{s: parts[0].s, group: parts}); err != nil {
+	if err := e.w.submit(&command{s: parts[0].s, group: parts, deferred: def}); err != nil {
 		return nil, err
 	}
 	return ids, nil

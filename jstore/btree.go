@@ -755,12 +755,41 @@ func walkPage(f *os.File, no uint32, lo, hi []byte, fn func([]byte) bool) (bool,
 	return true, nil
 }
 
+// btView es lo que recorre una consulta: la versión actual de un árbol (*btree) o una versión fija (*btRoot, la que
+// retiene una foto).
+type btView interface {
+	scan(lo, hi []byte, fn func([]byte) bool) error
+	scanReverse(lo, hi []byte, fn func([]byte) bool) error
+	total() uint64
+}
+
+// scan recorre en orden las claves de esta versión desde lo (incluida) hasta hi (excluida).
+func (v *btRoot) scan(lo, hi []byte, fn func([]byte) bool) error {
+	return walk(v.f, v.root, lo, hi, fn)
+}
+
+// scanReverse recorre las claves de esta versión de la última a la primera.
+func (v *btRoot) scanReverse(lo, hi []byte, fn func([]byte) bool) error {
+	_, err := walkBack(v.f, v.root, lo, hi, fn)
+	return err
+}
+
+// total da las claves de esta versión, sin recorrer.
+func (v *btRoot) total() uint64 {
+	return v.count
+}
+
 /**
 * find da los ids de las claves entre q.lo y q.hi después del cursor q.after, en orden.
 * @param q query
 * @return []ID, []byte, error: el cursor de la página siguiente (nil = no hay más)
 **/
 func (t *btree) find(q query) ([]ID, []byte, error) {
+	return findIn(t, q)
+}
+
+// findIn es find sobre una versión: la actual o la de una foto.
+func findIn(t btView, q query) ([]ID, []byte, error) {
 	lo := q.lo
 	if q.after != nil && (lo == nil || bytes.Compare(q.after, lo) >= 0) {
 		lo = append(bytes.Clone(q.after), 0) // la menor clave mayor que el cursor
@@ -781,6 +810,11 @@ func (t *btree) find(q query) ([]ID, []byte, error) {
 
 // count cuenta las claves entre q.lo y q.hi.
 func (t *btree) countOf(q query) (int, error) {
+	return countIn(t, q)
+}
+
+// countIn es countOf sobre una versión: la actual o la de una foto.
+func countIn(t btView, q query) (int, error) {
 	n := 0
 	err := t.scan(q.lo, q.hi, func([]byte) bool { n++; return true })
 	return n, err

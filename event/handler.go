@@ -53,7 +53,7 @@ func Load() error {
 	}
 
 	var err error
-	conn, err = New(Params{
+	conn, err = LoadTo(Params{
 		Host:     envar.GetStr("NATS_HOST", ""),
 		User:     envar.GetStr("NATS_USER", ""),
 		Password: envar.GetStr("NATS_PASSWORD", ""),

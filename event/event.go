@@ -66,7 +66,7 @@ func init() {
 * New: Opens the NATS connection from NATS_HOST, NATS_USER and NATS_PASSWORD.
 * @return *Conn, error
 **/
-func New(params Params) (*Conn, error) {
+func LoadTo(params Params) (*Conn, error) {
 	if !slices.Contains([]string{"linux", "darwin", "windows"}, oS) {
 		return nil, logs.Alertf(MSG_UNSUPPORTED_OS, oS)
 	}

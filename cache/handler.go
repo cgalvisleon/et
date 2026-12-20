@@ -49,7 +49,7 @@ func Load() error {
 	}
 
 	var err error
-	conn, err = New(Params{
+	conn, err = LoadTo(Params{
 		Host:       envar.GetStr("REDIS_HOST", ""),
 		Dbname:     envar.GetInt("REDIS_DB", 0),
 		Password:   envar.GetStr("REDIS_PASSWORD", ""),

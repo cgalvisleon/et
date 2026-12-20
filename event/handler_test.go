@@ -219,7 +219,7 @@ func TestOwnConnection(t *testing.T) {
 		t.Skip("NATS_HOST no definido")
 	}
 
-	own, err := New(Params{Host: host})
+	own, err := LoadTo(Params{Host: host})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -47,7 +47,7 @@ type Params struct {
 * New: Opens the Redis connection from REDIS_HOST, REDIS_PASSWORD and REDIS_DB and pings it.
 * @return *Conn, error
 **/
-func New(params Params) (*Conn, error) {
+func LoadTo(params Params) (*Conn, error) {
 	if !slices.Contains([]string{"linux", "darwin", "windows"}, os) {
 		return nil, logs.Alertf(MSG_UNSUPPORTED_OS, os)
 	}

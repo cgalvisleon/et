@@ -17,6 +17,11 @@
 // Batch), Engine.BatchDeferred(ops) y Txn.CommitDeferred() publican y responden sin esperar el fsync; WaitDurable(),
 // WaitOp(op) y DurableOp() de Store y Engine esperan o dan lo durable. Ver «Escrituras diferidas».
 //
+// El Op de un comando: Store.BatchOps, DeferredWriter.BatchOps, Engine.BatchOps, Engine.BatchDeferredOps,
+// Txn.CommitOps y Txn.CommitDeferredOps son las mismas llamadas que además dan Ops{First, Last}: el Op de la primera
+// op y el de la última (cada op toma uno, en orden, también las de IndexRaw; en una Txn, los documentos en el orden
+// en que los tocó primero y después las ops de IndexRaw). WaitOp(Last) asegura solo ese comando.
+//
 // Índices: CreateIndex(IndexDef{Name, Fields, Kind, Unique}), DropIndex(name), Indexes(), Find(name, value, limit),
 // Range(name, from, to, limit, after) y Count(name, value). Dos tipos detrás de una misma interfaz privada (method:
 // add, remove, admit, commit, find, countOf, holder, build, ready, sync, shrink): el ordenado (IndexSorted, B+tree
@@ -567,18 +572,22 @@
 // fsync de su .wal; su Op queda pendiente. Se eligió un escritor aparte (como el Writer diferido de josefina) en lugar
 // de una opción por comando: la API normal no cambia y un vistazo a la llamada dice qué durabilidad tiene.
 //
-// .wal de marcos: un lote del líder que solo trae comandos diferidos (y esperas) escribe cada tramo como un marco al
-// final del .wal abierto de los diferidos, sin fsync: «JDEF» (4), Length (4), CRC-32C de Length (4) y el tramo tal
-// cual («JWL2» o «JEWL»). El archivo se llama como el lote de su primer marco. Un fsync de ese archivo (y de la
-// carpeta) asegura todos sus marcos: lo hace syncDeferred, que después lo cierra (el siguiente tramo diferido abre
-// otro). Lo llaman WaitDurable y WaitOp (entran a la cola como un comando sin datos: los que esperan a la vez caen en
-// el mismo lote y comparten el fsync), cualquier lote con una escritura normal (antes de su .wal: lo durable es un
-// prefijo), cada 1.024 marcos o 64 MB (deferEvery, deferBytes), el settle (cada 32 .wal) y Close. Un lote mixto
-// (diferidos y normales) se escribe como uno normal. DurableOp() da el último Op durable (en un motor, el del motor):
+// .wal de marcos: un lote del líder que solo trae comandos diferidos escribe cada tramo como un marco al final del
+// .wal abierto de los diferidos, en un pwrite y sin fsync: «JDEF» (4), Length (4), CRC-32C de Length (4) y el tramo
+// tal cual («JWL2» o «JEWL»). El archivo se llama como el lote de su primer marco. Un fsync de ese archivo asegura
+// todos sus marcos (la carpeta se asegura una vez, con el primero). WaitDurable y WaitOp lo hacen fuera del turno de
+// escritura (2026-12-20, F-65 tarea 11): toman el candado del fsync (fmu), leen hasta qué Op hay marcos escritos y
+// hacen el fsync mientras el líder sigue publicando marcos en el mismo archivo; quienes llegan durante uno lo esperan
+// y casi siempre ya están cubiertos (group commit), y una espera no cierra el .wal. Lo cierran (fsync bajo el turno)
+// cualquier lote con una escritura normal (antes de su .wal: lo durable es un prefijo), cada 1.024 marcos o 64 MB
+// (deferEvery, deferBytes), el settle (cada 32 .wal) y Close. Un lote mixto (diferidos y normales) se escribe como uno
+// normal. Los .wal de un tramo normal también van en un solo pwrite (memAt), y los registros de un tramo que caen
+// seguidos en un mismo .segment o .recycle, en otro (applyEntries): en macOS un F_FULLFSYNC detiene los pwrite de
+// todo el volumen mientras dura, así que el líder escribe lo menos posibles veces. DurableOp() da el último Op durable (en un motor, el del motor):
 // una réplica no debería mandar los Op que pasan de él, porque ReadOps y las fotos sí entregan lo publicado no durable.
 //
 // Delete diferido: la copia va al .recycle como siempre, pero el Status del registro eliminado en el .segment (byte
-// 38) se marca cuando su tramo es durable (syncDeferred); así un Status marcado siempre es de un Delete durable.
+// 38) se marca cuando su tramo es durable (el líder lo hace en su siguiente lote o al cerrar el .wal); así un Status marcado siempre es de un Delete durable.
 //
 // Qué se pierde en una caída: si cae el proceso, nada (todo lo publicado ya está en su .wal y se rehace). Si cae la
 // máquina (o la luz), los tramos diferidos cuyo .wal no alcanzó su fsync. Garantías: lo que queda es un prefijo en orden

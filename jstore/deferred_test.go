@@ -221,18 +221,26 @@ func TestDeferredWaitMany(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := range rounds {
-				id, err := s.Deferred().Insert(fmt.Sprintf("w%d-%d", w, i))
+				ids, ops, err := s.Deferred().BatchOps([]BatchOp{{Kind: KindInsert, Data: fmt.Sprintf("w%d-%d", w, i)}})
 				if err != nil {
 					errs <- err
 					return
 				}
-				r, err := s.Read(id)
+				r, err := s.Read(ids[0])
 				if err != nil {
 					errs <- err
+					return
+				}
+				if r.Op != ops.Last {
+					errs <- fmt.Errorf("BatchOps dio %d, el registro tiene %d", ops.Last, r.Op)
 					return
 				}
 				before := s.DurableOp()
-				if err := s.WaitDurable(); err != nil {
+				wait := s.WaitDurable
+				if w%2 == 0 { // la mitad espera solo lo suyo
+					wait = func() error { return s.WaitOp(ops.Last) }
+				}
+				if err := wait(); err != nil {
 					errs <- err
 					return
 				}
@@ -256,7 +264,7 @@ func TestDeferredWaitMany(t *testing.T) {
 	if int(s.Len()) != writers*rounds {
 		t.Fatalf("Len %d", s.Len())
 	}
-	// cada espera que hizo falta pidió un fsync del .wal; agrupadas, los .wal de marcos son muchos menos
+	// las esperas no abren .wal: los marcos siguen en el mismo hasta rotar
 	t.Logf("%d esperas que necesitaron fsync; %d lotes", syncs, s.st.Batch)
 }
 
@@ -369,37 +377,168 @@ func TestDeferredCrash(t *testing.T) {
 	}
 }
 
-// TestDeferredCrashTwoWals: un WaitDurable entre dos tandas de lotes diferidos; el corte pierde el segundo .wal
-// entero (su nombre nunca llegó al directorio) con los datos de sus lotes escritos.
-func TestDeferredCrashTwoWals(t *testing.T) {
+// TestDeferredCrashAfterWait: un WaitDurable entre dos tandas de lotes diferidos no abre otro .wal (los marcos siguen
+// en el mismo); el corte pierde los marcos de después de la espera, con o sin los datos que escribieron.
+func TestDeferredCrashAfterWait(t *testing.T) {
+	for _, lose := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sin_datos_%v", lose), func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTest(t, dir, 0)
+			pics := lotsSolo(t, s, 3)
+			if err := s.WaitDurable(); err != nil {
+				t.Fatal(err)
+			}
+			if s.w.dlog.Load() == nil {
+				t.Fatal("WaitDurable cerró el .wal diferido")
+			}
+			durable := pics[3]
+			d := s.Deferred()
+			for i := range 3 {
+				if _, err := d.Insert(doc(fmt.Sprintf("tarde%d", i), 5, i, "active")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := d.Delete(ID(0)); err != nil {
+				t.Fatal(err)
+			}
+			walDirPath := s.paths.dir(walDir)
+			soloCrash(s)
+			wals := framedWals(t, walDirPath)
+			if len(wals) != 1 {
+				t.Fatalf("%d .wal de marcos, quería 1", len(wals))
+			}
+			if n := len(frameStarts(t, wals[0])); n != 7 {
+				t.Fatalf("%d marcos, quería 7", n)
+			}
+			cutFrames(t, wals[0], 3)
+			if lose {
+				loseData(t, dir, "m")
+			}
+			s = openTest(t, dir, 0)
+			defer s.Close()
+			durable.check(t, s)
+		})
+	}
+}
+
+// TestBatchOps: BatchOps, BatchDeferredOps, CommitOps y CommitDeferredOps dan los Op que tomó el comando: uno por op,
+// seguidos, el de cada registro el que queda en su Record.Op.
+func TestBatchOps(t *testing.T) {
 	dir := t.TempDir()
 	s := openTest(t, dir, 0)
-	pics := lotsSolo(t, s, 3)
-	if err := s.WaitDurable(); err != nil {
-		t.Fatal(err)
-	}
-	durable := pics[3]
-	d := s.Deferred()
-	for i := range 3 {
-		if _, err := d.Insert(doc(fmt.Sprintf("tarde%d", i), 5, i, "active")); err != nil {
-			t.Fatal(err)
+	createRaw(t, s, "pk", true)
+	check := func(name string, ids []ID, ops Ops, n int) {
+		t.Helper()
+		if ops.First == 0 || ops.Last != ops.First+uint64(n-1) {
+			t.Fatalf("%s: Ops %+v para %d ops", name, ops, n)
+		}
+		if ops.Last != s.w.published.Load() {
+			t.Fatalf("%s: Last %d, publicado %d", name, ops.Last, s.w.published.Load())
+		}
+		for k, id := range ids {
+			if r, err := s.Read(id); err != nil || r.Op != ops.First+uint64(2*k) {
+				t.Fatalf("%s: el registro %d tiene Op %d, quería %d", name, id, r.Op, ops.First+uint64(2*k))
+			}
 		}
 	}
-	if err := d.Delete(ID(0)); err != nil {
+	ops := []BatchOp{
+		{Kind: KindInsert, Data: "a"},
+		{Kind: KindIndexPut, Index: "pk", Key: []byte("a"), Of: 1},
+		{Kind: KindInsert, Data: "b"},
+		{Kind: KindIndexPut, Index: "pk", Key: []byte("b"), Of: 3},
+	}
+	ids, got, err := s.BatchOps(ops)
+	if err != nil {
 		t.Fatal(err)
 	}
-	walDirPath := s.paths.dir(walDir)
-	soloCrash(s)
-	wals := framedWals(t, walDirPath)
-	if len(wals) != 2 {
-		t.Fatalf("%d .wal de marcos, quería 2", len(wals))
+	check("BatchOps", ids, got, 4)
+	if s.DurableOp() < got.Last {
+		t.Fatalf("BatchOps no es durable: %d < %d", s.DurableOp(), got.Last)
 	}
-	if err := os.Remove(wals[1]); err != nil {
+	ops[1].Key, ops[3].Key = []byte("c"), []byte("d")
+	ids, got, err = s.Deferred().BatchOps(ops)
+	if err != nil {
 		t.Fatal(err)
 	}
-	s = openTest(t, dir, 0)
-	defer s.Close()
-	durable.check(t, s)
+	check("Deferred().BatchOps", ids, got, 4)
+	if err := s.WaitOp(got.Last); err != nil || s.DurableOp() < got.Last {
+		t.Fatalf("WaitOp: %v, DurableOp %d < %d", err, s.DurableOp(), got.Last)
+	}
+	if _, got, err = s.BatchOps(nil); err != nil || got != (Ops{}) {
+		t.Fatalf("vacío: %+v %v", got, err)
+	}
+	ops[1].Key = []byte("a") // duplicado: falla y no da Op
+	if _, got, err = s.BatchOps(ops); err == nil || got != (Ops{}) {
+		t.Fatalf("duplicado: %+v %v", got, err)
+	}
+	s.Close()
+
+	e, stores := openEngineTest(t, t.TempDir(), 0)
+	defer e.Close()
+	eops := []EngineOp{
+		{Store: stores[0], Kind: KindInsert, Data: "x"},
+		{Store: stores[1], Kind: KindInsert, Data: "y"},
+		{Store: stores[2], Kind: KindInsert, Data: "z"},
+	}
+	for _, def := range []bool{false, true} {
+		var ids []ID
+		var got Ops
+		var err error
+		if def {
+			ids, got, err = e.BatchDeferredOps(eops)
+		} else {
+			ids, got, err = e.BatchOps(eops)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Last != got.First+2 || got.Last != e.w.published.Load() {
+			t.Fatalf("motor %v: Ops %+v", def, got)
+		}
+		for k, id := range ids {
+			if r, err := stores[k].Read(id); err != nil || r.Op != got.First+uint64(k) {
+				t.Fatalf("motor %v: %d tiene Op %d (%v)", def, id, r.Op, err)
+			}
+		}
+		if err := e.WaitOp(got.Last); err != nil || e.DurableOp() < got.Last {
+			t.Fatalf("motor %v: WaitOp %v", def, err)
+		}
+	}
+	for _, def := range []bool{false, true} {
+		tx, err := e.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := tx.Insert(stores[1], "t1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Update(stores[0], ID(0), "x2"); err != nil {
+			t.Fatal(err)
+		}
+		var got Ops
+		if def {
+			_, got, err = tx.CommitDeferredOps()
+		} else {
+			_, got, err = tx.CommitOps()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Last != got.First+1 {
+			t.Fatalf("Txn %v: Ops %+v", def, got)
+		}
+		if r, _ := stores[1].Read(id); r.Op != got.First {
+			t.Fatalf("Txn %v: el Insert tiene Op %d, quería %d", def, r.Op, got.First)
+		}
+		if r, _ := stores[0].Read(ID(0)); r.Op != got.Last {
+			t.Fatalf("Txn %v: el Update tiene Op %d, quería %d", def, r.Op, got.Last)
+		}
+	}
+	tx, _ := e.Begin()
+	if _, got, err := tx.CommitOps(); err != nil || got != (Ops{}) {
+		t.Fatalf("Txn vacía: %+v %v", got, err)
+	}
 }
 
 // TestDeferredMixed: una escritura normal asegura antes los diferidos anteriores.
@@ -414,7 +553,7 @@ func TestDeferredMixed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.DurableOp() != s.w.published.Load() || s.w.dlog != nil {
+	if s.DurableOp() != s.w.published.Load() || s.w.dlog.Load() != nil {
 		t.Fatalf("tras una escritura normal DurableOp %d, publicado %d", s.DurableOp(), s.w.published.Load())
 	}
 	want := pics[5]
@@ -570,26 +709,27 @@ func TestDeferredBench(t *testing.T) {
 		t.Skip("JSTORE_BENCH=1 para medir")
 	}
 	data := bytes.Repeat([]byte("j"), 256)
-	for _, writers := range []int{1, 16, 256} {
-		for _, deferred := range []bool{false, true} {
+	for _, writers := range []int{1, 16, 64, 256} {
+		for _, mode := range []string{"normal", "diferido", "diferido+espera"} {
 			s := openTest(t, t.TempDir(), 0)
 			rate := benchLoop(t, writers, func(int) error {
 				var err error
-				if deferred {
-					_, err = s.Deferred().Insert(data)
-				} else {
+				switch mode {
+				case "normal":
 					_, err = s.Insert(data)
+				case "diferido":
+					_, err = s.Deferred().Insert(data)
+				default: // el patrón de quien confirma diferido y espera lo durable (josefina)
+					if _, err = s.Deferred().Insert(data); err == nil {
+						err = s.WaitDurable()
+					}
 				}
 				return err
 			})
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
 			}
-			mode := "normal  "
-			if deferred {
-				mode = "diferido"
-			}
-			t.Logf("%3d escritores, %s: %9.0f Insert/s", writers, mode, rate)
+			t.Logf("%3d escritores, %-15s: %9.0f Insert/s", writers, mode, rate)
 		}
 	}
 	e, stores := openEngineTest(t, t.TempDir(), 0)

@@ -163,6 +163,13 @@ func uniqueWithin(parts []*command, values [][][]byte) error {
 	return nil
 }
 
+// Ops es el rango de Op que tomó un comando: First..Last, seguidos y en el orden de sus ops (cada op toma uno, también
+// las de IndexRaw). Cero si no escribió nada.
+type Ops struct {
+	First uint64
+	Last  uint64
+}
+
 // BatchOp es una op de un Batch.
 type BatchOp struct {
 	Kind  uint8  // KindInsert, KindUpdate, KindDelete, KindIndexPut o KindIndexDel
@@ -190,14 +197,15 @@ func checkOf(of int, kindAt func(int) uint8, n int) error {
 * único choque (contra lo guardado, otro comando del lote u otra op del Batch).
 * @param ops []BatchOp: a lo más MaxCount, cada id de Update o Delete una sola vez
 * @param def bool: diferido (no espera el fsync)
-* @return []ID, error: los ids de los Insert en el orden de ops; *OpError con la posición de la op que falló
+* @return []ID, Ops, error: los ids de los Insert en el orden de ops, los Op que tomó; *OpError con la posición de la
+* op que falló
 **/
-func (s *Store) batch(ops []BatchOp, def bool) ([]ID, error) {
+func (s *Store) batch(ops []BatchOp, def bool) ([]ID, Ops, error) {
 	if len(ops) == 0 {
-		return nil, nil
+		return nil, Ops{}, nil
 	}
 	if len(ops) > MaxCount {
-		return nil, ErrCount
+		return nil, Ops{}, ErrCount
 	}
 	parts := make([]*command, len(ops))
 	values := make([][][]byte, len(ops))
@@ -212,7 +220,7 @@ func (s *Store) batch(ops []BatchOp, def bool) ([]ID, error) {
 			err = checkOf(op.Of, kindAt, len(ops))
 		}
 		if err != nil {
-			return nil, &OpError{Index: i, Err: err}
+			return nil, Ops{}, &OpError{Index: i, Err: err}
 		}
 		if isRaw(op.Kind) {
 			parts[i] = part
@@ -221,24 +229,24 @@ func (s *Store) batch(ops []BatchOp, def bool) ([]ID, error) {
 		if op.Kind == KindInsert {
 			inserts++
 		} else if seen[op.ID] {
-			return nil, &OpError{Index: i, Err: ErrRepeated}
+			return nil, Ops{}, &OpError{Index: i, Err: ErrRepeated}
 		} else {
 			seen[op.ID] = true
 		}
 		if op.Kind != KindDelete {
 			if total += size(part.data); total > s.segSize {
-				return nil, &OpError{Index: i, Err: ErrTooLarge}
+				return nil, Ops{}, &OpError{Index: i, Err: ErrTooLarge}
 			}
 		}
 		parts[i], values[i] = part, vals
 	}
 	if s.closed.Load() {
-		return nil, ErrClosed
+		return nil, Ops{}, ErrClosed
 	}
 	n := uint64(inserts)
 	first := ID(s.st.NextID.Add(n) - n)
 	if first+ID(n) > maxID {
-		return nil, ErrID
+		return nil, Ops{}, ErrID
 	}
 	ids := make([]ID, 0, inserts)
 	for i, part := range parts {
@@ -251,10 +259,11 @@ func (s *Store) batch(ops []BatchOp, def bool) ([]ID, error) {
 		}
 	}
 	resolveOf(parts, func(i int) int { return ops[i].Of })
-	if err := s.submit(&command{group: parts}, def); err != nil {
-		return nil, err
+	group := &command{group: parts}
+	if err := s.submit(group, def); err != nil {
+		return nil, Ops{}, err
 	}
-	return ids, nil
+	return ids, group.ops, nil
 }
 
 // resolveOf da a cada op de IndexRaw con Of el id del Insert al que apunta (ya con su id).

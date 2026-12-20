@@ -3,15 +3,21 @@ package jstore
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
+	"sync/atomic"
 )
 
 // Escrituras diferidas: el comando se publica (lo ven las lecturas) y responde sin esperar el fsync de su .wal; su Op
 // queda pendiente de durabilidad hasta un WaitDurable, una escritura normal, el settle o Close.
 //
 // Los tramos diferidos van uno tras otro en un mismo .wal, en marcos «JDEF», sin fsync; asegurarlos es un fsync de ese
-// archivo para todos. Al abrir, los .wal se rehacen en orden de lote hasta el primer tramo roto o que falta: lo
-// durable es un prefijo en orden de Op y un tramo entra entero o no entra. Como los Ref y los datos de un tramo
+// archivo para todos. Una espera (WaitDurable, WaitOp) hace ese fsync fuera del turno de escritura (group commit): el
+// líder sigue escribiendo marcos en el mismo .wal mientras tanto, el fsync cubre los marcos escritos cuando empezó, y
+// quienes llegan durante uno esperan el candado del fsync (fmu) y casi siempre salen sin otro. El .wal no se cierra
+// por una espera: solo al rotar (deferEvery marcos o deferBytes), ante una escritura normal, en el settle y en Close;
+// la carpeta se asegura una vez por .wal, en su primer fsync. Al abrir, los .wal se rehacen en orden de lote hasta el
+// primer tramo roto o que falta: lo durable es un prefijo en orden de Op y un tramo entra entero o no entra. Como los Ref y los datos de un tramo
 // diferido llegan a sus archivos antes de su fsync, un corte de luz puede dejar en ellos parte de un tramo perdido:
 // el Tail del .state dice desde dónde, y al abrir se corta todo lo que pase de ahí y no rehizo ningún .wal (cutTail).
 
@@ -24,16 +30,31 @@ const (
 	deferBytes = 64 << 20
 )
 
-// flip es un Status por marcar: el del registro que eliminó un Delete diferido.
+// flip es un Status por marcar: el del registro que eliminó un Delete diferido, con el Op del Delete.
 type flip struct {
 	s   *Store
 	ref Ref
+	op  uint64
 }
 
-// lazyLot dice si un lote es solo de comandos diferidos (y esperas): sus tramos no esperan el fsync.
+/**
+* deferLog es el .wal abierto de los tramos diferidos. El líder le agrega cada marco en un pwrite (queda en el caché del
+* sistema: sobrevive a la muerte del proceso) y después sube written; una espera lo asegura con fmu tomado, sin el
+* turno de escritura, y el fsync cubre todo marco con Op <= el written que leyó antes de empezar.
+**/
+type deferLog struct {
+	f       *os.File
+	written atomic.Uint64 // el último Op con su marco en el archivo
+
+	// bajo fmu:
+	synced uint64 // el último Op con su marco asegurado
+	dirOk  bool   // su entrada en la carpeta ya se aseguró
+}
+
+// lazyLot dice si un lote es solo de comandos diferidos: sus tramos no esperan el fsync.
 func lazyLot(batch []*command) bool {
 	for _, cmd := range batch {
-		if !cmd.sync && !cmd.deferred {
+		if !cmd.deferred {
 			return false
 		}
 	}
@@ -52,15 +73,19 @@ func lazyLot(batch []*command) bool {
 * @return error
 **/
 func (w *writer) writeFrame(batch uint64, ch *chunk) error {
-	if w.dlog == nil {
+	d := w.dlog.Load()
+	if d == nil {
 		f, err := os.OpenFile(w.walPath(batch), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
 		if err != nil {
 			return err
 		}
-		w.dlog, w.dlogEnd, w.dframes = f, 0, 0
+		d = &deferLog{f: f}
+		w.dlog.Store(d)
+		w.dlogEnd, w.dframes = 0, 0
 		w.wals = append(w.wals, batch)
 	}
-	end, err := w.writeWalAt(w.dlog, w.dlogEnd+frameHeader, batch, ch)
+	buf := memAt{base: w.dlogEnd}
+	end, err := w.writeWalAt(&buf, w.dlogEnd+frameHeader, batch, ch)
 	if err != nil {
 		return err
 	}
@@ -68,9 +93,11 @@ func (w *writer) writeFrame(batch uint64, ch *chunk) error {
 	copy(hdr[0:4], "JDEF")
 	binary.BigEndian.PutUint32(hdr[4:], uint32(end-w.dlogEnd-frameHeader))
 	binary.BigEndian.PutUint32(hdr[8:], checksum(hdr[4:8]))
-	if _, err := w.dlog.WriteAt(hdr[:], w.dlogEnd); err != nil {
+	buf.WriteAt(hdr[:], w.dlogEnd)
+	if _, err := d.f.WriteAt(buf.b, w.dlogEnd); err != nil {
 		return err
 	}
+	d.written.Store(lastOp(ch.entries, ch.raws))
 	w.dlogEnd = end
 	w.dframes++
 	return nil
@@ -79,7 +106,7 @@ func (w *writer) writeFrame(batch uint64, ch *chunk) error {
 // rotate asegura el .wal de los tramos diferidos si ya tiene deferEvery marcos o deferBytes, y hace el settle cada
 // syncEvery .wal.
 func (w *writer) rotate() error {
-	if w.dlog != nil && (w.dframes >= deferEvery || w.dlogEnd >= deferBytes) {
+	if w.dlog.Load() != nil && (w.dframes >= deferEvery || w.dlogEnd >= deferBytes) {
 		if err := w.syncDeferred(); err != nil {
 			return err
 		}
@@ -91,41 +118,86 @@ func (w *writer) rotate() error {
 }
 
 /**
-* syncDeferred asegura los tramos diferidos: un fsync del .wal abierto y de su carpeta, que cierra; después marca los
-* Status de sus Delete. Todo lo publicado queda durable.
+* syncDeferred asegura los tramos diferidos y cierra su .wal (bajo el turno de escritura, con fmu: espera a una espera
+* que esté en su fsync): un fsync del .wal abierto (y de su carpeta si aún no), salvo que una espera ya haya asegurado
+* todo lo publicado; después marca los Status de sus Delete. Todo lo publicado queda durable.
 * @return error
 **/
 func (w *writer) syncDeferred() error {
-	if w.dlog == nil {
+	d := w.dlog.Load()
+	if d == nil {
 		return nil
 	}
-	if err := w.dlog.Sync(); err != nil {
+	w.fmu.Lock()
+	defer w.fmu.Unlock()
+	if err := w.syncLog(d); err != nil {
 		return err
 	}
-	if err := w.walDirSync(); err != nil {
-		return err
-	}
-	w.dlog.Close()
-	w.dlog = nil
-	for _, f := range w.flips {
-		if err := f.s.markDeleted(f.ref); err != nil && !errors.Is(err, os.ErrNotExist) {
+	w.advance(w.published.Load()) // bajo el turno: todo lo publicado tiene su marco en d o ya era durable
+	d.f.Close()
+	w.dlog.Store(nil)
+	return w.applyFlips()
+}
+
+/**
+* syncLog asegura el .wal diferido d (con fmu): su carpeta la primera vez y el fsync si hay marcos sin asegurar;
+* después sube DurableOp hasta lo asegurado que ya está publicado.
+* @param d *deferLog
+* @return error
+**/
+func (w *writer) syncLog(d *deferLog) error {
+	written := d.written.Load()
+	if !d.dirOk {
+		if err := w.walDirSync(); err != nil {
 			return err
 		}
+		d.dirOk = true
 	}
-	w.flips = w.flips[:0]
-	w.durable.Store(w.published.Load())
+	if d.synced < written {
+		if err := d.f.Sync(); err != nil {
+			return err
+		}
+		d.synced = written
+	}
+	w.advance(min(d.synced, w.published.Load()))
 	return nil
 }
 
-// waited atiende las esperas de un lote (WaitDurable, WaitOp): un fsync para todas.
-func (w *writer) waited(batch []*command) {
-	err := w.failed
-	if err == nil {
-		err = w.syncDeferred()
+// advance sube DurableOp a op si es mayor (lo suben el líder y las esperas).
+func (w *writer) advance(op uint64) {
+	for {
+		cur := w.durable.Load()
+		if cur >= op || w.durable.CompareAndSwap(cur, op) {
+			return
+		}
 	}
-	if err != nil {
-		w.fail(batch, err)
+}
+
+// applyFlips marca (bajo el turno de escritura) los Status de los Delete diferidos que ya son durables.
+func (w *writer) applyFlips() error {
+	durable := w.durable.Load()
+	n := 0
+	for _, f := range w.flips {
+		if f.op > durable {
+			break
+		}
+		if err := f.s.markDeleted(f.ref); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		n++
 	}
+	if n > 0 {
+		w.flips = append(w.flips[:0], w.flips[n:]...)
+	}
+	return nil
+}
+
+// checkSync pasa al writer (bajo el turno de escritura) el error del fsync de una espera.
+func (w *writer) checkSync() error {
+	if p := w.syncErr.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // markTails anota en el .state de cada store del tramo que aún no lo tiene dónde empiezan sus escrituras diferidas,
@@ -401,12 +473,43 @@ func frameAt(buf []byte, at int) ([]byte, int, bool) {
 // Esperar lo durable
 // ---------------------------------------------------------------------------------------------------------------
 
-// waitOp espera a que op sea durable; varios que esperan a la vez comparten un fsync (entran al mismo lote).
+/**
+* waitOp espera a que op sea durable, sin el turno de escritura (group commit): toma fmu y, si op aún no es durable,
+* asegura el .wal diferido abierto hasta lo publicado en ese momento; los que esperan durante ese fsync lo toman
+* después y casi siempre ya están cubiertos. Si no hay .wal diferido abierto, lo que falta lo asegura el líder en
+* curso (un tramo normal o un cierre): espera su turno.
+* @param op uint64: un Op ya publicado (uno mayor se toma como el último publicado)
+* @return error: ErrFailed si un fsync falló
+**/
 func (w *writer) waitOp(op uint64) error {
-	if w.durable.Load() >= op {
-		return nil
+	for {
+		op = min(op, w.published.Load())
+		if w.durable.Load() >= op {
+			return nil
+		}
+		if p := w.syncErr.Load(); p != nil {
+			return fmt.Errorf("%w: %v", ErrFailed, *p)
+		}
+		w.fmu.Lock()
+		d := w.dlog.Load()
+		if w.durable.Load() >= op || d == nil {
+			w.fmu.Unlock()
+			if d == nil && w.durable.Load() < op {
+				w.mu.Lock() // el líder en curso termina su tramo (normal o cierre del .wal diferido)
+				err := w.failed
+				w.mu.Unlock()
+				if err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		err := w.syncLog(d)
+		if err != nil {
+			w.syncErr.CompareAndSwap(nil, &err)
+		}
+		w.fmu.Unlock()
 	}
-	return w.submit(&command{sync: true})
 }
 
 // waitDurable espera a que todo lo publicado hasta ahora sea durable.

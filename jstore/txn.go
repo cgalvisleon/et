@@ -424,37 +424,37 @@ func (t *Txn) rawOf(s *Store, name string) *ownRaw {
 * ningún Op, revisa que cada id actualizado o eliminado siga activo con Op <= el de la foto (y su IfOp, si lo trajo) y,
 * con CheckReads, que lo leído siga igual. Todo o nada, también tras una caída. Termina la Txn.
 * @param def bool: diferido (no espera el fsync)
-* @return []ID, error: los ids de los Insert que quedaron, en el orden en que se hicieron; ErrConflict; *OpError con la
-* posición en el búfer (Mark) de la op que falló
+* @return []ID, Ops, error: los ids de los Insert que quedaron, en el orden en que se hicieron, y los Op que tomó;
+* ErrConflict; *OpError con la posición en el búfer (Mark) de la op que falló
 **/
-func (t *Txn) commit(def bool) ([]ID, error) {
+func (t *Txn) commit(def bool) ([]ID, Ops, error) {
 	if err := t.live(); err != nil {
-		return nil, err
+		return nil, Ops{}, err
 	}
 	defer t.end()
 	op := t.snap.c.op
 	parts, ats, ids, err := t.parts(op)
 	if err != nil {
-		return nil, err
+		return nil, Ops{}, err
 	}
 	if len(parts) == 0 {
-		return ids, nil
+		return ids, Ops{}, nil
 	}
 	if len(parts) > MaxCount {
-		return nil, ErrCount
+		return nil, Ops{}, ErrCount
 	}
 	if t.e.closed.Load() {
-		return nil, ErrClosed
+		return nil, Ops{}, ErrClosed
 	}
 	group := &command{s: parts[0].s, group: parts, checks: t.checks(), maxOp: op, deferred: def}
 	if err := t.e.w.submit(group); err != nil {
 		var oe *OpError
 		if errors.As(err, &oe) && oe.Index >= 0 && oe.Index < len(ats) {
-			return nil, &OpError{Index: ats[oe.Index], Err: oe.Err}
+			return nil, Ops{}, &OpError{Index: ats[oe.Index], Err: oe.Err}
 		}
-		return nil, err
+		return nil, Ops{}, err
 	}
-	return ids, nil
+	return ids, group.ops, nil
 }
 
 /**

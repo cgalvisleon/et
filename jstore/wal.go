@@ -3,7 +3,9 @@ package jstore
 import (
 	"encoding/binary"
 	"errors"
+	"io"
 	"os"
+	"slices"
 )
 
 // command es un Insert, Update o Delete en curso: vive lo que dura la llamada. Un InsertMany o un Batch es un comando
@@ -21,7 +23,7 @@ type command struct {
 	err    error
 
 	deferred bool          // responde sin esperar el fsync de su .wal (deferred.go)
-	sync     bool          // no escribe: espera a que lo publicado sea durable (WaitDurable)
+	ops      Ops           // los Op que tomó (los deja el líder)
 	done     chan struct{} // se cierra cuando el lote del comando quedó escrito
 	promote  chan struct{} // el líder anterior le pasa el turno: escribe el siguiente lote
 
@@ -285,7 +287,7 @@ func grouped(chunk []entry) bool {
 
 // writeWalAt escribe el .wal «JWL2» del tramo en f desde base, sin búfer: un pwrite por encabezado y otro por datos,
 // y las colas «JOLD» y «JRAW». Da dónde termina; el fsync es de quien llama.
-func (s *Store) writeWalAt(f *os.File, base int64, head walHead, chunk, raws []entry) (int64, error) {
+func (s *Store) writeWalAt(f io.WriterAt, base int64, head walHead, chunk, raws []entry) (int64, error) {
 	if _, err := f.WriteAt(head.encode(), base); err != nil {
 		return 0, err
 	}
@@ -351,8 +353,25 @@ func readTrailer(buf []byte, at int64, count int) []Ref {
 	return out
 }
 
+// memAt junta en memoria lo que se escribe de un .wal desde base, para pasarlo al archivo en un pwrite en vez de uno
+// por encabezado, registro y cola.
+type memAt struct {
+	base int64
+	b    []byte
+}
+
+// WriteAt copia p en la posición off del archivo (off >= base).
+func (m *memAt) WriteAt(p []byte, off int64) (int, error) {
+	at := int(off - m.base)
+	if need := at + len(p); need > len(m.b) {
+		m.b = slices.Grow(m.b, need-len(m.b))[:need]
+	}
+	copy(m.b[at:], p)
+	return len(p), nil
+}
+
 // writeRecord escribe encabezado y datos en at.
-func writeRecord(f *os.File, at int64, hdr, data []byte) error {
+func writeRecord(f io.WriterAt, at int64, hdr, data []byte) error {
 	if _, err := f.WriteAt(hdr, at); err != nil {
 		return err
 	}
@@ -363,25 +382,64 @@ func writeRecord(f *os.File, at int64, hdr, data []byte) error {
 	return err
 }
 
-// applyEntry escribe el registro en su archivo; Delete además marca el Status del registro eliminado.
+// applyEntry escribe un registro en su archivo (rehacer un .wal); Delete además marca el Status del eliminado.
 func (s *Store) applyEntry(e entry) error {
-	var hdr [recordHeader]byte
-	encodeHeader(hdr[:], e.rec, e.data)
-	path := s.pathOf(e.ref)
-	f, err := s.file(path, true)
-	if err != nil {
-		return err
-	}
-	if err := writeRecord(f, int64(e.ref.Offset), hdr[:], e.data); err != nil {
-		return err
-	}
-	s.markDirty(path)
-	if e.rec.Kind == KindDelete && e.old.File == FileSegment {
-		if e.cmd != nil && s.w.lazy { // diferido: el Status se marca cuando el tramo es durable (syncDeferred)
-			s.w.flips = append(s.w.flips, flip{s, e.old})
+	return s.applyEntries([]entry{e})
+}
+
+/**
+* applyEntries escribe los registros de la parte de un store en un tramo: los que van seguidos en un mismo archivo,
+* en un solo pwrite (mientras otro hace F_FULLFSYNC cada pwrite tarda decenas de µs, así que el líder escribe lo menos
+* posibles veces). Cada Delete además marca el Status del registro eliminado; uno diferido lo deja para cuando su
+* tramo sea durable (syncDeferred).
+* @param part []entry: en orden de Op
+* @return error
+**/
+func (s *Store) applyEntries(part []entry) error {
+	var run []byte
+	var runPath string
+	var runAt int64
+	write := func() error {
+		if len(run) == 0 {
 			return nil
 		}
-		return s.markDeleted(e.old)
+		f, err := s.file(runPath, true)
+		if err != nil {
+			return err
+		}
+		if _, err := f.WriteAt(run, runAt); err != nil {
+			return err
+		}
+		s.markDirty(runPath)
+		run = run[:0]
+		return nil
+	}
+	for _, e := range part {
+		path, at := s.pathOf(e.ref), int64(e.ref.Offset)
+		if path != runPath || at != runAt+int64(len(run)) {
+			if err := write(); err != nil {
+				return err
+			}
+			runPath, runAt = path, at
+		}
+		var hdr [recordHeader]byte
+		encodeHeader(hdr[:], e.rec, e.data)
+		run = append(append(run, hdr[:]...), e.data...)
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	for _, e := range part {
+		if e.rec.Kind != KindDelete || e.old.File != FileSegment {
+			continue
+		}
+		if e.cmd != nil && s.w.lazy { // diferido: el Status se marca cuando el tramo es durable (syncDeferred)
+			s.w.flips = append(s.w.flips, flip{s, e.old, e.rec.Op})
+			continue
+		}
+		if err := s.markDeleted(e.old); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -104,6 +104,18 @@ func (s *Store) DeleteIf(id ID, op uint64) error {
 * ErrCount, ErrClosed, ErrFailed
 **/
 func (s *Store) Batch(ops []BatchOp) ([]ID, error) {
+	ids, _, err := s.batch(ops, false)
+	return ids, err
+}
+
+/**
+* BatchOps es Batch que además da los Op que tomó el comando: First es el de ops[0] y cada op siguiente toma el
+* siguiente (también IndexPut e IndexDel), hasta Last. Sirve para esperar lo propio con WaitOp(Last) o para anotar el
+* Op de cada cambio sin leerlo después.
+* @param ops []BatchOp
+* @return []ID, Ops, error: como Batch; Ops cero si ops está vacío o falló
+**/
+func (s *Store) BatchOps(ops []BatchOp) ([]ID, Ops, error) {
 	return s.batch(ops, false)
 }
 
@@ -155,12 +167,18 @@ func (d DeferredWriter) DeleteIf(id ID, op uint64) error {
 
 // Batch es Store.Batch sin esperar el fsync: todo o nada, también tras un corte.
 func (d DeferredWriter) Batch(ops []BatchOp) ([]ID, error) {
+	ids, _, err := d.s.batch(ops, true)
+	return ids, err
+}
+
+// BatchOps es Store.BatchOps sin esperar el fsync: WaitOp(Ops.Last) asegura el comando.
+func (d DeferredWriter) BatchOps(ops []BatchOp) ([]ID, Ops, error) {
 	return d.s.batch(ops, true)
 }
 
 /**
 * WaitDurable espera a que todo lo publicado hasta ahora (en un motor, en todos sus stores) sea durable. Los que
-* esperan a la vez comparten un fsync.
+* esperan a la vez comparten un fsync, que no toma el turno de escritura: los comandos siguientes se publican mientras.
 * @return error: ErrFailed si el fsync falló
 **/
 func (s *Store) WaitDurable() error {
@@ -527,6 +545,16 @@ func (e *Engine) Close() error {
 * el store de una op no es de este motor
 **/
 func (e *Engine) Batch(ops []EngineOp) ([]ID, error) {
+	ids, _, err := e.batch(ops, false)
+	return ids, err
+}
+
+/**
+* BatchOps es Batch que además da los Op que tomó (First el de ops[0], uno por op en orden, hasta Last).
+* @param ops []EngineOp
+* @return []ID, Ops, error: como Batch
+**/
+func (e *Engine) BatchOps(ops []EngineOp) ([]ID, Ops, error) {
 	return e.batch(ops, false)
 }
 
@@ -537,6 +565,16 @@ func (e *Engine) Batch(ops []EngineOp) ([]ID, error) {
 * @return []ID, error: como Batch
 **/
 func (e *Engine) BatchDeferred(ops []EngineOp) ([]ID, error) {
+	ids, _, err := e.batch(ops, true)
+	return ids, err
+}
+
+/**
+* BatchDeferredOps es BatchDeferred que además da los Op que tomó; WaitOp(Ops.Last) lo asegura.
+* @param ops []EngineOp
+* @return []ID, Ops, error: como Batch
+**/
+func (e *Engine) BatchDeferredOps(ops []EngineOp) ([]ID, Ops, error) {
 	return e.batch(ops, true)
 }
 
@@ -1068,6 +1106,16 @@ func (t *Txn) RawCount(s *Store, name string, ranges ...RawRange) (int, error) {
 * posición en el búfer (Mark) de la op que falló (ErrDuplicate, ErrIndexFull…); ErrTxnDone
 **/
 func (t *Txn) Commit() ([]ID, error) {
+	ids, _, err := t.commit(false)
+	return ids, err
+}
+
+/**
+* CommitOps es Commit que además da los Op que tomó: First es el de la primera op del búfer que quedó (documentos en
+* el orden en que la Txn los tocó primero, después las ops de IndexRaw) y cada una toma el siguiente, hasta Last.
+* @return []ID, Ops, error: como Commit; Ops cero si no había nada que escribir
+**/
+func (t *Txn) CommitOps() ([]ID, Ops, error) {
 	return t.commit(false)
 }
 
@@ -1077,6 +1125,15 @@ func (t *Txn) Commit() ([]ID, error) {
 * @return []ID, error: como Commit
 **/
 func (t *Txn) CommitDeferred() ([]ID, error) {
+	ids, _, err := t.commit(true)
+	return ids, err
+}
+
+/**
+* CommitDeferredOps es CommitDeferred que además da los Op que tomó (como CommitOps); WaitOp(Ops.Last) la asegura.
+* @return []ID, Ops, error: como Commit
+**/
+func (t *Txn) CommitDeferredOps() ([]ID, Ops, error) {
 	return t.commit(true)
 }
 

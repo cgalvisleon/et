@@ -3,6 +3,7 @@ package jstore
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -28,13 +29,15 @@ type writer struct {
 	published atomic.Uint64 // el último Op publicado: ReadOps del motor no pasa de aquí
 	snaps     snapRegistry  // las fotos abiertas y los Ref que el líder guarda para ellas (snap.go)
 
-	// Escrituras diferidas (deferred.go), bajo mu salvo durable:
-	lazy    bool          // el lote en curso es solo de comandos diferidos: sus tramos no esperan el fsync
-	dlog    *os.File      // el .wal abierto de los tramos diferidos: uno tras otro, en marcos «JDEF», sin fsync
-	dlogEnd int64         // dónde termina
-	dframes int           // cuántos marcos tiene
-	flips   []flip        // los Status que marcan Delete diferidos: se escriben cuando su tramo es durable
-	durable atomic.Uint64 // el último Op durable: todo lo publicado hasta aquí tiene su .wal asegurado
+	// Escrituras diferidas (deferred.go), bajo mu salvo dlog, durable y syncErr:
+	lazy    bool                     // el lote en curso es solo de comandos diferidos: sus tramos no esperan el fsync
+	dlog    atomic.Pointer[deferLog] // el .wal abierto de los tramos diferidos: lo cambia el líder; lo cierra con fmu
+	dlogEnd int64                    // dónde termina
+	dframes int                      // cuántos marcos tiene
+	flips   []flip                   // los Status que marcan Delete diferidos: se escriben cuando su tramo es durable
+	durable atomic.Uint64            // el último Op durable: todo lo publicado hasta aquí tiene su .wal asegurado
+	fmu     sync.Mutex               // el fsync del .wal diferido y su cierre (orden: mu → fmu); lo toman las esperas
+	syncErr atomic.Pointer[error]    // el error de un fsync de una espera: ya no se escribe hasta reabrir
 
 	solo   *Store  // el Store solo; nil en un motor
 	engine *Engine // el motor; nil en un Store solo
@@ -170,14 +173,17 @@ func (ch *chunk) add(e *entry) {
 func (w *writer) apply(batch []*command) {
 	w.lazy = lazyLot(batch)
 	defer func() { w.lazy = false }()
+	if err := w.checkSync(); err != nil {
+		w.fail(batch, err)
+		return
+	}
+	if err := w.applyFlips(); err != nil {
+		w.fail(batch, err)
+		return
+	}
 	lt := lot{}
 	ch := newChunk()
-	waits := false
 	for _, cmd := range batch {
-		if cmd.sync {
-			waits = true
-			continue
-		}
 		if err := cmd.s.writable(); err != nil {
 			cmd.err = err
 			continue
@@ -186,6 +192,9 @@ func (w *writer) apply(batch []*command) {
 		if err != nil {
 			cmd.err = err
 			continue
+		}
+		if n := len(entries); n > 0 {
+			cmd.ops = Ops{First: entries[0].rec.Op, Last: entries[n-1].rec.Op}
 		}
 		if full := overflow(entries); len(full) > 0 {
 			if err := w.flush(ch); err != nil {
@@ -206,10 +215,6 @@ func (w *writer) apply(batch []*command) {
 	}
 	if err := w.flush(ch); err != nil {
 		w.fail(batch, err)
-		return
-	}
-	if waits {
-		w.waited(batch)
 	}
 }
 
@@ -364,10 +369,8 @@ func (w *writer) flush(ch *chunk) error {
 		return err
 	}
 	for _, s := range ch.stores {
-		for _, e := range ch.parts[s] {
-			if err := s.applyEntry(e); err != nil {
-				return err
-			}
+		if err := s.applyEntries(ch.parts[s]); err != nil {
+			return err
 		}
 		if err := s.stageIndexes(ch.parts[s], ch.rawParts[s]); err != nil {
 			return err
@@ -390,7 +393,7 @@ func (w *writer) flush(ch *chunk) error {
 	if w.lazy {
 		return w.rotate()
 	}
-	w.durable.Store(last)
+	w.advance(last)
 	w.wals = append(w.wals, w.st.Batch)
 	if len(w.wals) < syncEvery {
 		return nil
@@ -422,7 +425,11 @@ func (w *writer) writeWal(batch uint64, ch *chunk) error {
 		return err
 	}
 	defer f.Close()
-	if _, err := w.writeWalAt(f, 0, batch, ch); err != nil {
+	var buf memAt
+	if _, err := w.writeWalAt(&buf, 0, batch, ch); err != nil {
+		return err
+	}
+	if _, err := f.WriteAt(buf.b, 0); err != nil {
 		return err
 	}
 	if err := f.Sync(); err != nil {
@@ -432,7 +439,7 @@ func (w *writer) writeWal(batch uint64, ch *chunk) error {
 }
 
 // writeWalAt escribe el .wal del tramo en f desde base y da dónde termina.
-func (w *writer) writeWalAt(f *os.File, base int64, batch uint64, ch *chunk) (int64, error) {
+func (w *writer) writeWalAt(f io.WriterAt, base int64, batch uint64, ch *chunk) (int64, error) {
 	if w.engine != nil {
 		return w.engine.writeWalAt(f, base, batch, ch)
 	}

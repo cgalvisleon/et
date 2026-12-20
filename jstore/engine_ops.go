@@ -19,15 +19,15 @@ type storeKey struct {
 * @param def bool: diferido (no espera el fsync)
 * @return []ID, error: los ids de los Insert en el orden de ops (consecutivos en cada store); *OpError
 **/
-func (e *Engine) batch(ops []EngineOp, def bool) ([]ID, error) {
+func (e *Engine) batch(ops []EngineOp, def bool) ([]ID, Ops, error) {
 	if len(ops) == 0 {
-		return nil, nil
+		return nil, Ops{}, nil
 	}
 	if len(ops) > MaxCount {
-		return nil, ErrCount
+		return nil, Ops{}, ErrCount
 	}
 	if e.closed.Load() {
-		return nil, ErrClosed
+		return nil, Ops{}, ErrClosed
 	}
 	parts := make([]*command, len(ops))
 	values := make([][][]byte, len(ops))
@@ -38,7 +38,7 @@ func (e *Engine) batch(ops []EngineOp, def bool) ([]ID, error) {
 	for i, op := range ops {
 		s := op.Store
 		if s == nil || s.engine != e {
-			return nil, &OpError{Index: i, Err: ErrEngine}
+			return nil, Ops{}, &OpError{Index: i, Err: ErrEngine}
 		}
 		if _, ok := next[s]; !ok {
 			next[s] = s.st.NextID.Load()
@@ -49,7 +49,7 @@ func (e *Engine) batch(ops []EngineOp, def bool) ([]ID, error) {
 			err = checkOf(op.Of, func(j int) uint8 { return ops[j].Kind }, len(ops))
 		}
 		if err != nil {
-			return nil, &OpError{Index: i, Err: err}
+			return nil, Ops{}, &OpError{Index: i, Err: err}
 		}
 		part.s = s
 		if isRaw(op.Kind) {
@@ -59,13 +59,13 @@ func (e *Engine) batch(ops []EngineOp, def bool) ([]ID, error) {
 		if k := (storeKey{s, op.ID}); op.Kind == KindInsert {
 			inserts[s]++
 		} else if seen[k] {
-			return nil, &OpError{Index: i, Err: ErrRepeated}
+			return nil, Ops{}, &OpError{Index: i, Err: ErrRepeated}
 		} else {
 			seen[k] = true
 		}
 		if op.Kind != KindDelete {
 			if total[s] += size(part.data); total[s] > s.segSize {
-				return nil, &OpError{Index: i, Err: ErrTooLarge}
+				return nil, Ops{}, &OpError{Index: i, Err: ErrTooLarge}
 			}
 		}
 		parts[i], values[i] = part, vals
@@ -74,7 +74,7 @@ func (e *Engine) batch(ops []EngineOp, def bool) ([]ID, error) {
 	for s, n := range inserts {
 		first[s] = ID(s.st.NextID.Add(n) - n)
 		if first[s]+ID(n) > maxID {
-			return nil, ErrID
+			return nil, Ops{}, ErrID
 		}
 	}
 	ids := []ID{}
@@ -89,10 +89,11 @@ func (e *Engine) batch(ops []EngineOp, def bool) ([]ID, error) {
 		}
 	}
 	resolveOf(parts, func(i int) int { return ops[i].Of })
-	if err := e.w.submit(&command{s: parts[0].s, group: parts, deferred: def}); err != nil {
-		return nil, err
+	group := &command{s: parts[0].s, group: parts, deferred: def}
+	if err := e.w.submit(group); err != nil {
+		return nil, Ops{}, err
 	}
-	return ids, nil
+	return ids, group.ops, nil
 }
 
 /**

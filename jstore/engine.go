@@ -611,7 +611,7 @@ func encodeEngineHead(batch uint64, ch *chunk) ([]byte, map[*Store]uint16) {
 // writeWalAt escribe el .wal del motor de un tramo en f desde base, sin búfer (un pwrite por encabezado, otro por
 // registro con su prefijo y otro por sus datos), y las colas «JOLD» y «JRAW». Da dónde termina; el fsync es de quien
 // llama.
-func (e *Engine) writeWalAt(f *os.File, base int64, batch uint64, ch *chunk) (int64, error) {
+func (e *Engine) writeWalAt(f io.WriterAt, base int64, batch uint64, ch *chunk) (int64, error) {
 	head, row := encodeEngineHead(batch, ch)
 	if _, err := f.WriteAt(head, base); err != nil {
 		return 0, err

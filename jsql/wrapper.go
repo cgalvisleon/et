@@ -794,6 +794,7 @@ func wrapQuery(q *Query) map[string]any {
 		"detail":       func(fields ...string) map[string]any { return chain(q.Detail(fields...)) },
 		"master":       func(fields ...string) map[string]any { return chain(q.Master(fields...)) },
 		"hidden":       func(fields ...string) map[string]any { return chain(q.Hidden(fields...)) },
+		"auth":         func(auth map[string]any) map[string]any { return chain(q.Auth(et.Json(auth))) },
 		"addCondition": func(cond *et.Condition) map[string]any { return chain(q.AddCondition(cond)) },
 		"where":        func(cond any) map[string]any { return chain(q.WhereByJson(et.ToWhere(cond))) },
 		"groupBy":      func(fields ...string) map[string]any { return chain(q.GroupBy(fields...)) },

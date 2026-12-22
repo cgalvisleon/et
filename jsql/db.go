@@ -533,6 +533,9 @@ func (s *DB) define(define Define) (*Model, error) {
 		if def.TypeData == "" {
 			return nil, fmt.Errorf(MSG_TYPE_DATA_REQUIRED, "type_data")
 		}
+		if def.TypeColumn == TAG {
+			return nil, fmt.Errorf(MSG_TAG_IN_DETAIL, def.Name)
+		}
 		result := model.defineColumn(def.Name, def.TypeColumn, def.TypeData, def.Default)
 		return result, defRules(model, def)
 	}
@@ -542,11 +545,16 @@ func (s *DB) define(define Define) (*Model, error) {
 		result.DefineIdxField()
 	}
 
-	// The TEMPLATE columns go last: they use the other fields, the relations included
+	// The TEMPLATE and TAG columns go last: they use the other fields, the relations included
 	templates := []Column{}
+	tags := []Column{}
 	for _, column := range define.Columns {
 		if column.TypeColumn == TEMPLATE {
 			templates = append(templates, column)
+			continue
+		}
+		if column.TypeColumn == TAG {
+			tags = append(tags, column)
 			continue
 		}
 		_, err := defColumns(result, column)
@@ -693,6 +701,18 @@ func (s *DB) define(define Define) (*Model, error) {
 
 	for _, column := range templates {
 		if _, err := result.DefineTemplate(column.Name, column.Template); err != nil {
+			return nil, err
+		}
+		if err := defRules(result, column); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, column := range tags {
+		if column.Tag == nil {
+			return nil, fmt.Errorf(MSG_TAG_CONFIG_REQUIRED, column.Name)
+		}
+		if _, err := result.DefineTag(column.Name, *column.Tag); err != nil {
 			return nil, err
 		}
 		if err := defRules(result, column); err != nil {

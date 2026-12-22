@@ -2,6 +2,10 @@
 
 Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las reglas vigentes que se desprenden de estos cambios están resumidas en `CLAUDE.md`; aquí queda el detalle de qué se arregló, cuándo y cómo se probó.
 
+## Cambios del 2026-12-22 (jsql: campos tag, F-72 tarea 38)
+
+- `jsql/tag.go`: `TypeColumn` `TAG` (`"tag"`) con `Column.Tag *TagConfig` (`method`, `url`, `params`, `headers`, `body`, `result`, `timeout`, `default`, `test`); `Model.DefineTag`, `Model.TestTag` (guarda el resultado en `Tag.Test`), `Model.TestTagConfig`, `Query.Auth`, `QueryOptions.Auth` y `.auth()` en el envoltorio (`jsql.d.ts`). `Define` en JSON y `Model.ToJson`/`UnmarshalJSON` llevan el tag entero. Se calcula solo si el select lo nombra; los consumos van en paralelo (8 a la vez) con `request.HttpWithContext`; si falla, `default`. Una plantilla ya no puede usar una tag. Mensajes `MSG_TAG_*` (es/en). Probado: `go test ./jsql -run TestTag -race` (httptest, sin red) y `drivers/test` `TestTag` en sqlite.
+
 ## Cambios del 2026-09-28 (desde core-studio)
 
 - `et.ToCondition` acepta `{"where": {campo: {op: valor}}}` como primera condición (sin conector), igual que `and`/`or`; antes `where` caía en el caso por defecto y armaba una condición sobre un campo llamado `where`.

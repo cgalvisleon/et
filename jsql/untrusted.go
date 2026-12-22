@@ -38,6 +38,7 @@ type QueryOptions struct {
 	MaxRelations     int                                 // details, masters and rollups one select resolves (0: 10)
 	MaxDepth         int                                 // levels of relations: a relation of a relation is 2 (0: 2)
 	MaxDetailRows    int                                 // rows a detail, master or rollup loads per parent; a page past them is empty (0: 100)
+	Auth             et.Json                             // the values of the {{auth.x}} of the tags it selects (the token of who asks); nil: empty
 }
 
 const (

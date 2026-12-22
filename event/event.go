@@ -63,7 +63,7 @@ func init() {
 }
 
 /**
-* New: Opens the NATS connection from NATS_HOST, NATS_USER and NATS_PASSWORD.
+* LoadTo: Opens the NATS connection from NATS_HOST, NATS_USER and NATS_PASSWORD.
 * @return *Conn, error
 **/
 func LoadTo(params Params) (*Conn, error) {

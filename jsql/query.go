@@ -152,6 +152,9 @@ type Query struct {
 	templates      []*queryTemplate         `json:"-"` // the TEMPLATE columns it returns (prepareTemplates)
 	templateKeys   []string                 `json:"-"` // the fields added only to build them
 	templateStar   bool                     `json:"-"` // it added "*" to bring the columns besides a relation
+	tags           []*queryTag              `json:"-"` // the TAG columns it returns (prepareTags)
+	tagKeys        []string                 `json:"-"` // the fields added only to build them
+	auth           et.Json                  `json:"-"` // the values of the {{auth.x}} of the tags (Auth)
 	err            error                    `json:"-"`
 	unlimited      bool                     `json:"-"`
 	fullText       *et.Condition            `json:"-"` // the search of the key "search" (setSearch), joined with AND when it runs
@@ -1069,6 +1072,9 @@ func (s *Query) allTx(tx *Tx) (et.Items, error) {
 	if err := s.prepareTemplates(); err != nil {
 		return et.Items{}, err
 	}
+	if err := s.prepareTags(); err != nil {
+		return et.Items{}, err
+	}
 	s.addRelationKeys()
 
 	sql, err := s.db.query(s)
@@ -1096,6 +1102,8 @@ func (s *Query) allTx(tx *Tx) (et.Items, error) {
 		return et.Items{}, err
 	}
 
+	s.setTags(result.Result)
+
 	runners := map[*Model]*jwf.Runner{}
 	for i, item := range result.Result {
 		for _, key := range s.relationKeys {
@@ -1107,6 +1115,7 @@ func (s *Query) allTx(tx *Tx) (et.Items, error) {
 			return et.Items{}, err
 		}
 		s.setTemplates(item)
+		s.removeTagKeys(item)
 		result.Result[i] = item
 	}
 

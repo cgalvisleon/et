@@ -565,6 +565,8 @@ interface JsqlQuery {
   detail(...fields: string[]): JsqlQuery;
   master(...fields: string[]): JsqlQuery;
   hidden(...fields: string[]): JsqlQuery;
+  /** The values the tag columns use as {{auth.x}} (e.g. { Authorization: "Bearer …" }). */
+  auth(auth: Record<string, any>): JsqlQuery;
   addCondition(cond: JsqlCondition): JsqlQuery;
   /** One condition or a list: where([{ status: { eq: "active" } }, { and: { age: { more: 18 } } }]). */
   where(cond: JsqlWhereItem | JsqlWhereItem[]): JsqlQuery;

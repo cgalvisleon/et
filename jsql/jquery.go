@@ -139,6 +139,9 @@ func (s *DB) parseQuery(tx *Tx, sql et.Json, g *guard) (et.Items, error) {
 
 	result := NewQuery(model)
 	result.guard = g
+	if g != nil {
+		result.auth = g.opts.Auth
+	}
 	if _, err := result.loadQuery(query); err != nil {
 		return et.Items{}, err
 	}

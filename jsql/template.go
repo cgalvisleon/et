@@ -117,7 +117,7 @@ func splitFormats(text string) []string {
 
 /**
 * templateOk: The fields of a template are fields of the model (a column, an attribute, a relation) and its formats
-* exist; a template cannot use another template
+* exist; a template cannot use another template nor a tag
 * @param name, template string
 * @return error
 **/
@@ -133,7 +133,7 @@ func (s *Model) templateOk(name, template string) error {
 		}
 		field := part.path[0]
 		column, ok := s.getColumn(field)
-		if !ok || field == name || column.TypeColumn == TEMPLATE {
+		if !ok || field == name || column.TypeColumn == TEMPLATE || column.TypeColumn == TAG {
 			return fmt.Errorf(MSG_TEMPLATE_FIELD_NOT_FOUND, name, field)
 		}
 		for _, format := range part.formats {

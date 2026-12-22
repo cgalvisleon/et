@@ -44,7 +44,7 @@ type Params struct {
 }
 
 /**
-* New: Opens the Redis connection from REDIS_HOST, REDIS_PASSWORD and REDIS_DB and pings it.
+* LoadTo: Opens the Redis connection from REDIS_HOST, REDIS_PASSWORD and REDIS_DB and pings it.
 * @return *Conn, error
 **/
 func LoadTo(params Params) (*Conn, error) {

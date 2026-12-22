@@ -728,6 +728,7 @@ const (
 	CALCFUNC TypeColumn = "calc_func"
 	CALC     TypeColumn = "calc"
 	TEMPLATE TypeColumn = "template"
+	TAG      TypeColumn = "tag"    // a value taken from a REST consumption built with the row (Column.Tag), not stored
 	SEARCH   TypeColumn = "search" // a search of the model (Model.Searches): only in a search condition or the order by
 )
 
@@ -789,6 +790,7 @@ type Column struct {
 	TypeData   et.TypeData `json:"type_data"`
 	Default    any         `json:"default"`
 	Template   string      `json:"template,omitempty"` // TEMPLATE: the text with {{field|format}} it builds
+	Tag        *TagConfig  `json:"tag,omitempty"`      // TAG: the REST consumption its value comes from, with its last test
 	Validate   et.Json     `json:"validate,omitempty"` // COLUMN, ATTRIB: the rules of validator.ByJson its data must meet (DefineValidate)
 	model      *Model      `json:"-"`
 }
@@ -815,6 +817,9 @@ func (s *Column) toJson() et.Json {
 	}
 	if s.Template != "" {
 		result["template"] = s.Template
+	}
+	if s.Tag != nil {
+		result["tag"] = s.Tag
 	}
 	if len(s.Validate) > 0 {
 		result["validate"] = s.Validate

@@ -505,7 +505,7 @@ func (s *Model) Stricted() {
 }
 
 // =============================================================================
-// 3. Relaciones y campos calculados (21)
+// 3. Relaciones y campos calculados (25)
 // =============================================================================
 
 /**
@@ -569,6 +569,34 @@ func (s *Model) DefineCalc(name, script string) *Model {
 **/
 func (s *Model) DefineTemplate(name, template string) (*Model, error) {
 	return s.defineTemplate(name, template)
+}
+
+/**
+* DefineTag: Defines a TAG column: a value taken from a REST consumption built with the data of the row ({{campo}},
+* {{auth.x}}), not stored in the table; computed only when a select names it. Define it after the fields it uses.
+* @param name string, config TagConfig
+* @return *Model, error
+**/
+func (s *Model) DefineTag(name string, config TagConfig) (*Model, error) {
+	return s.defineTag(name, config)
+}
+
+/**
+* TestTag: Runs the consumption of a TAG column with test values and keeps the outcome in its config (Tag.Test).
+* @param name string, values, auth et.Json
+* @return et.Json {method, url, status, ok, value, response, error}, error
+**/
+func (s *Model) TestTag(name string, values, auth et.Json) (et.Json, error) {
+	return s.testTag(name, values, auth)
+}
+
+/**
+* TestTagConfig: Runs the consumption of a tag config with test values, without keeping it (for an editor).
+* @param config TagConfig, values, auth et.Json
+* @return et.Json {method, url, status, ok, value, response, error}, error
+**/
+func (s *Model) TestTagConfig(config TagConfig, values, auth et.Json) (et.Json, error) {
+	return s.testTagConfig(config, values, auth)
 }
 
 /**
@@ -714,7 +742,7 @@ func (s *QueryDetail) GetQuery(item et.Json) *Query {
 }
 
 // =============================================================================
-// 4. Consultas (50)
+// 4. Consultas (51)
 // =============================================================================
 
 /**
@@ -846,6 +874,15 @@ func (s *Query) ToJson() et.Json {
 **/
 func (s *Query) Debug() *Query {
 	return s.debug()
+}
+
+/**
+* Auth: Sets the values the tags of the query use as {{auth.x}} (e.g. {"Authorization": "Bearer …"}).
+* @param auth et.Json
+* @return *Query
+**/
+func (s *Query) Auth(auth et.Json) *Query {
+	return s.setAuth(auth)
 }
 
 /**

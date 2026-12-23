@@ -4,11 +4,11 @@
 
 ## Instalación
 
-Requiere Go 1.25. Agrega el módulo e importa solo los paquetes que uses:
+Requiere Go 1.26. Agrega el módulo e importa solo los paquetes que uses:
 
 ```bash
 go get github.com/cgalvisleon/et@latest
-go get github.com/cgalvisleon/et@v1.0.53
+go get github.com/cgalvisleon/et@v1.0.54
 ```
 
 Para crear un servicio nuevo, corre el generador dentro de una carpeta que ya tenga su `go.mod` (`go mod init <módulo>`); pregunta qué crear (Project, Microservice, Modelo, Rpc) y al final corre `go mod tidy`:
@@ -57,6 +57,13 @@ Los paquetes de infraestructura (`cache`, `event`, `jsql`) leen su configuració
 - **Cambio de comportamiento:** el idioma por omisión de una búsqueda es `spanish` (era `simple`; `DB_SEARCH_LANG` lo cambia). Postgres construye un índice GIN por idioma declarado, los crea y borra con `CREATE/DROP INDEX CONCURRENTLY` fuera de transacción (sin bloquear escrituras), rehace uno inválido y borra los índices de búsqueda que hizo jsql y que ya no usa ninguna búsqueda; MySQL usa `ALGORITHM=INPLACE, LOCK=SHARED` (las escrituras esperan mientras se construye un `FULLTEXT`). `DB_SEARCH_INDEXES=off` lo apaga al iniciar y `db.ApplySearchIndexes(model)` los aplica a mano.
 - **Retirado:** el motor `store` (F-23), `cmd/store` y `cmd/storecheck`. El store por id denso es `jstore` (v4: `Insert`, `Update`, `Delete`, `Exists`, `Read`, `ReadFrom`, `Compact`, `Doctor`). El código que importa `github.com/cgalvisleon/et/store` (en josefina: `internal/etstore`) necesita la v1.0.53 o anterior (josefina fija la v1.0.51) o pasarse a `jstore`.
 - Seguridad de `jsql` (F-67): `db.QueryUntrusted(json, jsql.QueryOptions{...})` corre JSQL que viene de un cliente o de un agente con límites (ver «JSQL no confiable» más abajo); `db.Query` no cambia. Arreglos que mantienen el SQL de una entrada válida: MySQL escapa la barra invertida en los argumentos de `db.Sql` y en `drop`/`create`/`alter` de usuarios y bases; los valores INT/FLOAT que no son números se citan en vez de escribirse crudos; un valor agregado solo toma un campo; los nombres del DDL deben ser letras, dígitos y `_` y los defaults se citan por tipo; `ReadOnlyQuery` rechaza `query_to_xml`, `set_config`, `pg_advisory_*`, `dblink*`, `lo_*`… y acepta `ReadOnly.Role`; postgres y josefina conectan con `standard_conforming_strings=on`; `DB.ToJson()` y el `getParams()` de los scripts muestran la contraseña como `***`.
+- **Rompe compatibilidad:** `cache.New(Params)` y `event.New(Params)`, que abren una conexión propia, ahora son `cache.LoadTo(Params)` y `event.LoadTo(Params)`.
+- **Retirado:** `stores` (instancias, autorización, configuración por tenant, estado de formularios); sin reemplazo en `et`: define tus propios modelos `jsql`.
+- **Cambio de comportamiento:** `cache.Load()` devuelve un error si `REDIS_HOST` está vacío; ya no usa un almacén dentro del proceso. `event.Load()` también necesita `NATS_HOST`.
+- Campos tag de `jsql`: una columna cuyo valor sale de una llamada REST armada con la fila (ver «Campos tag» más abajo).
+- `jflow` (nuevo): flujos, pasos, scripts y ejecuciones guardados con `jsql` y ejecutados por `jwf`, con disparadores de cron, evento y webhook.
+- `frontend` (nuevo, después de v1.0.54): servidor seguro de un SPA construido que se registra solo en el gateway.
+- **Go 1.26** (después de v1.0.54): `go.mod` pide `go 1.26.0` por `excelize/v2` v2.11.1. Los proyectos y las imágenes con Go 1.25 deben pasar a un Go 1.26 al día.
 
 ## Paquetes
 
@@ -67,8 +74,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | Paquete | API pública | Ejemplo |
 | --- | --- | --- |
 | `et` | `Json` (`Str`, `Int`, `Bool`, `Num`, `Time`, `Json`, `ArrayStr`, `ArrayJson`, `ValStr`, `ValInt`, `Set`, `Put`, `Clear`, `Get`, `Update`, `Clone`, `DeepClone`, `ToString`, `ToObject`), `ToJS`/`FromJS`/`JsonOf`/`GoArg` (un `Json` en scripts de goja: un objeto sobre el mismo mapa, claves como propiedades y sus métodos con su nombre de Go), `Item`, `Items`, `List`, condiciones (`Eq`, `More`, `In`, `Between`, `ToCondition`, `AddCondition`, `EvaluateObject`, `EvaluateValue`, `Fld` (una referencia a un campo, `{field: "nombre"}` en JSON)), `From(items).Where(...).All()` | `data.ValStr("Cali", "user", "city")` |
-| `jsql` | `Load`, `LoadTo`, `ConnectTo`, `CreateDB`, `DropDB`, `TestConnection`; `DB.Define`, `DefineModel`, `Query` (JSQL, consultas y comandos en JSON: consultas, comandos, `define`, y `drop`/`truncate`/`create`/`alter` de modelos, schemas, bases y usuarios), `Sql`; `Model.Insert`, `Update`, `Upsert`, `Delete`, `Bulk`, `Select`, `Where`, `WhereByJson`, `DefineValidate`; `Query.All`, `One`, `Limit`, `Count`; `NewTx`, `DefineSeries` (`GenSerie`, `GenSerieTx`, `GenValue`, `GenValueTx`); `Bind(source, vars)` (variables `{{name}}`); `Wrapper`, `BindWrapper`, `ToJsMapWrapper` (goja) | `users.Where(jsql.Eq("id", id)).One()` |
-| `stores` | `DefineInstance` (`Set`, `Get`, `Delete`, `Query`), `DefineAuthorization` (`SetAuthor`, `Author`, `RemoveAuthor`), `DefineConfig` (`SetConfig`, `Get`), `DefineFormState` | `ok, _ := auth.Author(profileId, "GET", "/users")` |
+| `jsql` | `Load`, `LoadTo`, `ConnectTo`, `CreateDB`, `DropDB`, `TestConnection`; `DB.Define`, `DefineModel`, `Query` (JSQL, consultas y comandos en JSON: consultas, comandos, `define`, y `drop`/`truncate`/`create`/`alter` de modelos, schemas, bases y usuarios), `Sql`; `Model.Insert`, `Update`, `Upsert`, `Delete`, `Bulk`, `Select`, `Where`, `WhereByJson`, `DefineValidate`, `DefineTag`; `Query.All`, `One`, `Limit`, `Count`; `NewTx`, `DefineSeries` (`GenSerie`, `GenSerieTx`, `GenValue`, `GenValueTx`); `Bind(source, vars)` (variables `{{name}}`); `Wrapper`, `BindWrapper`, `ToJsMapWrapper` (goja) | `users.Where(jsql.Eq("id", id)).One()` |
 | `mem` | `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `Delete`, `Exists`, `Keys`, `Clear` | `mem.Set("k", "v", time.Minute)` |
 | `ephemeral` | `NewInstance(expiration)`, `Set`, `Get`, `Del` | `e := ephemeral.NewInstance(time.Minute)` |
 | `dt` | `Up(key, data)`, `Get(key).Json()`, `GetObject`, `Drop` | `dt.Up("cfg", et.Json{"a": 1})` |
@@ -80,6 +86,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | --- | --- | --- |
 | `router` | `NewApi(name, path, host, port, rpc, version)`, `Api.Public`, `Protected`, `Session`, `Item`, `Items`, `List`, `UseAuthentication`, `UseAuthorization`, `UseLimitRate` | `api.Protected("users", router.GET, "/users/{id}", "Get user", api.Item(200, getUser))` |
 | `server` | `New(name, port)` → `Ettp` (`Mount`, `HandleFunc`, `Use`, `Start`, `Close`); `NewApi` | `srv := server.New("api", 3000); srv.Start()` |
+| `frontend` | `New(Config{Name, Path, Port, Host, Dist, Proxy, Security…})` → `Server` (`Start`, `Listen`, `Close`, `Handle`, `Handler`); `MemoryLimiter`, `CacheLimiter` | `frontend.New(frontend.Config{Name: "shop-web", Path: "/app/shop", Dist: dist})` |
 | `ettp/v2` | `New(name, *Config)` → `Server` (`Public`, `Private`, `SetRouter`, `Use`, `Start`, `Save`, `Reset`) | `ettp.New("gateway", &ettp.Config{Port: 3300})` |
 | `ettp/v1` | Gateway anterior: `New(*Config)`, `SetRouter`, `SetProxy`, `SetPortForward`, `PublicRoute`, `PrivateRoute` | — |
 | `middleware` | `Authentication`, `Logger`, `Recoverer`, `RequestID`, `AllowAll`, `GetBearerToken`, `NewMetric`, `SetTelemetryOutput` | `r.Use(middleware.Logger)` |
@@ -93,8 +100,8 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 
 | Paquete | API pública | Ejemplo |
 | --- | --- | --- |
-| `cache` | `Load`, `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `GetObject`, `SetObject`, `Delete`, `DeleteByPrefix`, `Incr`, `Exists`, `Expire`, `LPush`, `LRange`, `ObjectSet`/`ObjectGet`, `CollectionPut`/`CollectionFind` | `v, ok, err := cache.Get("key", "")` |
-| `event` | `Load`, `Publish`, `Subscribe`, `Queue`, `Stack`, `Source`, `On`, `Unsubscribe`, `SubscribeWith`, `QueueWith`, `StackWith` (por clave: varios oyentes por canal), `UnsubscribeKey`, `HasKey`, `Close` | `event.Publish("user:created", data)` |
+| `cache` | `Load`, `LoadTo(Params)` (una conexión propia), `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `GetObject`, `SetObject`, `Delete`, `DeleteByPrefix`, `Incr`, `Exists`, `Expire`, `LPush`, `LRange`, `ObjectSet`/`ObjectGet`, `CollectionPut`/`CollectionFind` | `v, ok, err := cache.Get("key", "")` |
+| `event` | `Load`, `LoadTo(Params)` (una conexión propia), `Publish`, `Subscribe`, `Queue`, `Stack`, `Source`, `On`, `Unsubscribe`, `SubscribeWith`, `QueueWith`, `StackWith` (por clave: varios oyentes por canal), `UnsubscribeKey`, `HasKey`, `Close` | `event.Publish("user:created", data)` |
 | `graph` | `Load()` → `Conn` (`HealthCheck`, `Close`) | `conn, _ := graph.Load()` |
 | `queue` | `New[T](size, maxEvents, period, handler)`, `Push`, `Len`, `Close` | `q.Push(item)` |
 | `crontab` | `New(tag, store, opts...)` (instancia; `WithHandler`) o `Load` (global), `CronJob`, `ScheduleJob`, `StopJob`, `StartJob`, `RemoveJob`, `GetJob`, `Http*`; estados `pending`→`scheduled`⇄`running`→`finished`/`failed`, `paused`, `missed`, `canceled`; `LastRun`, `WithRetries`, `WithTimeout`; las réplicas con el mismo tag eligen una líder y la relevan | `crontab.CronJob(tag, owner, "0 * * * *", 0, nil, fn)` |
@@ -107,7 +114,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | --- | --- | --- |
 | `jwt` | `NewToken`, `NewAuthentication`, `NewAuthorization`, `NewAppToken`, `NewEphemeralToken`, `Validate`, `RenewToken`, `DeleteToken` | `claim, err := jwt.Validate(token)` |
 | `claim` | `NewToken`, `NewAuthenticationToken`, `ParseToken`, `Claim.ToJson` | `c, _ := claim.ParseToken(token)` |
-| `senders` | Proveedores de envío movidos de core-studio: `New(provider, params)` → `Sender` (`SendSMS`, `SendEmail`, `SendWhatsApp`) para `infobip`, `labsmobile` (SMS), `meta` (WhatsApp Cloud sobre `jwsp`, con su lector del webhook), `resend` (correo) y `mock` (anota en la caché del tenant, no envía); `TemplateManager` para las plantillas de WhatsApp | `s, _ := senders.New("infobip", params); s.SendSMS(senders.SMS{To: to, Text: text})` |
+| `senders` | Proveedores de envío movidos de core-studio: `New(provider, params)` → `Sender` (`SendSMS`, `SendEmail`, `SendWhatsApp`) para `infobip`, `labsmobile` (SMS), `meta` (WhatsApp Cloud sobre `jwsp`, con su lector del webhook), `gupshup` (WhatsApp), `resend` (correo) y `mock` (anota en la caché del tenant, no envía); `TemplateManager` para las plantillas de WhatsApp; `NewReceiver("imap", params)` lee un buzón | `s, _ := senders.New("infobip", params); s.SendSMS(senders.SMS{To: to, Text: text})` |
 | `service` | `LoadSend(tenantId, name, email)` → `Send` (`SendOTPEmail`, `SendOTPSMS`, `VerifyOTP`, `SendEmail`, `SendSMS`, `SendWhatsapp`); `LoadLocalStorage` | `ok, _ := send.VerifyOTP(key, otp)` |
 | `utility` | `Hash`/`Match` (bcrypt), `EncryptAES`/`DecryptAES`, `HashSHA256`, `GetOTP`, `ValidEmail`, `ValidPhone`, `ToBase64` | `h, _ := utility.Hash(password)` |
 
@@ -116,6 +123,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | Paquete | API pública | Ejemplo |
 | --- | --- | --- |
 | `jwf` | `New(id)` → `WorkFlow` (`NewFlow`, `Run`, `GetInstance`, `RunInstance`, `StopInstance`, `OnChange`); `Flow.Step`, `Error`, `AddStep`; `LoadFlow`, `Run` (código, bindings, lecturas → último valor y las variables leídas), `RunCode`, `RunScripts`, `Bindings` (los bindings estándar: console, fetch, cache, event, jrpc…), `Binder`, `GoValue` (un valor de Go para los scripts); `Instance.OnLog` / `Step.OnLog` (consola); `ctx`/`params` en los scripts (`set`, `put`, `view`, `omit`, `get`…) y bindings de estado (`statusActive`, `statusList()`…); `evaluateObject`/`evaluateValue` y referencias a campos (`field`, `sum`, `year`…) | `wf.Run("signup", "signup", "", "", ctx, nil, true, userId)` |
+| `jflow` | `Define(db, schema, Host)` → `Store` (`SetHooks`, `Mount`, `SeedSteps`, `NewFlow`, `UpdateFlow`, `RunFlow`, `RunFlowByTag`, `TestFlow`, `StartTriggers`, `StopTriggers`); `ValidateFlow`, `ComposeFlow` | `store.RunFlowByTag(scope, "signup", ctx)` |
 | `jia` | `New(tag, store, userId)`, `Load(id, store)` → `Ia` (`SetModelAgent`, `SetContextAgent`, `SetSkillAgent`, `Conversation`, `Embed`, `LoadRouter`); `NewApiSkill` | `conv, _ := ai.Conversation(ctx, "support", to, name, prompt)` |
 | `ia` | `Load(db, schema, Config)` → `Rag` (`IngestFile`, `IngestSQL`, `Ask`, `ListDocuments`, `DeleteDocument`, `ListMessages`, `LoadRouter`); `LoadIndex` → `IngestText`, `Search`, `DeleteDocumentsOf`, `DeleteProject` con un `Embedder` (`HttpEmbedder`); `ExtractFile`, `RowsText` | `rag.Ask(ctx, tenant, project, conv, user, "question")` |
 | `cmds` | `NewStage`, `NewStep`, `AppendCmd`, `RunOS`, `RunSSH`, `Load(file)` | `cmds.NewStep("build", "").AppendCmd("go build ./...")` |
@@ -232,6 +240,28 @@ items, _ := db.Query(et.Json{"steps": et.Json{
 ```
 
 Drivers: `postgres`, `sqlite` (sin CGO), `oracle` 19c+, `mysql` 8.0+, `mssql` 2022+ y `josefina` (protocolo Postgres de Josefina; no crea bases, y guarda los atributos de un modelo en la raíz del documento en lugar de en `_source`). El comportamiento completo está en [`jsql/spec.md`](../jsql/spec.md); la API pública está reunida en [`jsql/catalog.go`](../jsql/catalog.go).
+
+### Campos tag (`DefineTag`)
+
+Un campo tag no se guarda: su valor sale de una llamada REST armada con los datos de la fila. La url, `Params`, `Headers` y `Body` reciben `{{campo}}` (una columna o un atributo del modelo) y `{{auth.x}}` (un valor dado con `Auth`).
+
+```go
+orders.DefineTag("state", jsql.TagConfig{
+    Method:  "GET",
+    Url:     "https://billing.example.com/orders/{{id}}",
+    Headers: et.Json{"Authorization": "{{auth.Authorization}}"},
+    Result:  "result.state", // ruta del valor en la respuesta JSON
+    Timeout: 5,              // segundos: 10 por omisión, 60 como máximo
+    Default: "unknown",      // valor si la llamada falla
+})
+
+items, _ := orders.Select("id", "total", "state").
+    Auth(et.Json{"Authorization": "Bearer " + token}).
+    Where(jsql.Eq("client_id", "c1")).
+    All()
+```
+
+La llamada corre solo cuando el select nombra el campo, nunca con el select vacío ni con `*`. Una consulta hace hasta 8 llamadas a la vez; una que falla da `Default` y queda en el log, y la consulta sigue. Una tag no se puede usar en `where` ni en `orders`. `Model.TestTag(name, values, auth)` la corre con valores de prueba y guarda el resultado en la definición. Detalles en [`jsql/spec.md`](../jsql/spec.md) §7.
 
 ### JSQL no confiable (`QueryUntrusted`)
 
@@ -502,6 +532,56 @@ if _, err := tx.Commit(); errors.Is(err, jstore.ErrConflict) {
 
 `go run ./cmd/jstore` recorre toda la API en un directorio temporal (`-dir ./data` lo conserva). `go run ./cmd/jstore -assets` copia la tabla `js_assets.assets` de la base local `josephine` (conexión con los `DB_*` del `.env`) al store `js_asset` (queda en `./data/js_asset`, o bajo `-dir`) con 256 escritores concurrentes e imprime el tiempo de escritura, Insert/s, MB/s y la latencia de Insert (p50, p99, máx); `-db`, `-schema`, `-table`, `-model`, `-workers`, `-page` (bloques de disco por consulta) lo cambian, y `-many N` hace que cada escritor guarde N filas por llamada a `InsertMany`. La tabla se lee primero a memoria (`-preload`, activo por omisión) para medir solo la escritura; `-target postgres` escribe las mismas filas en PostgreSQL (tabla `public.js_asset` de la base `jstore_bench`, que se crea de nuevo en cada corrida, un `INSERT` con autocommit por fila sobre `-pgconns` conexiones) para comparar. `-export filas.jsonl.gz` escribe la tabla en un archivo (una fila JSON por línea) y `-source filas.jsonl.gz` carga desde él, para una máquina sin la base de origen (`test/linuxvm/assets.sh` corre la comparación en la VM Linux de IA). Los formatos de archivo y las reglas están en `jstore/doc.go`.
 
+### Frontend detrás del gateway (`frontend`)
+
+`frontend` sirve un SPA construido (un `go:embed all:dist`: los fragmentos de Module Federation empiezan por `_`) bajo su
+ruta base y se registra solo en el apigateway de et (`ettp/v2`) por NATS: `router.PushStatic(Path, HOST:PORT+Path,
+"proxy", "index.html")` al arrancar (se vuelve a publicar cuando el gateway se reinicia) y `RemoveApiGateway` al cerrar
+(salvo `GATEWAY_KEEP=true`). En local el valor por omisión (`false`) quita la ruta; en Kubernetes el molde
+`frontend/deploy/k8s.yaml` pone `GATEWAY_KEEP=true`: en un rolling update o con varias réplicas detrás de un Service, un
+pod que se apaga no debe quitar la ruta de los demás (el gateway la vuelve a pedir en su reset; una app retirada se
+quita a mano). Sin ingress por app: el gateway es la única entrada
+y el navegador ve un solo origen.
+
+```go
+//go:embed all:dist
+var dist embed.FS
+
+app, _ := fs.Sub(dist, "dist")
+srv, err := frontend.New(frontend.Config{
+    Name: "shop-web", Path: "/app/shop", Port: 3700, Dist: app, // Vite: base "/app/shop/"
+    Proxy: &frontend.Proxy{ // BFF opcional: el navegador nunca ve la llave del servicio
+        Upstream: "http://orders:3000/api",          // API_URL
+        Origins:  []string{"https://shop.example.com"}, // ORIGINS
+        Routes: []frontend.Route{
+            {Method: "GET", Path: "/orders/{id}", Group: "read"},
+            {Method: "POST", Path: "/payments", Group: "pay", Captcha: true},
+        },
+        Limits: map[string]frontend.Limit{"read": {Requests: 300, Window: 15 * time.Minute}, "pay": {Requests: 30, Window: 15 * time.Minute}},
+    },
+})
+if err != nil {
+    logs.Fatal(err) // sin una configuración obligatoria no arranca: upstream, llave (API_KEY), orígenes, secreto del captcha…
+}
+srv.Start() // bloquea hasta SIGINT/SIGTERM; luego readyz 503, las rutas salen del gateway y el HTTP se apaga
+```
+
+- **Archivos**: los assets con hash `Cache-Control: public, max-age=31536000, immutable`; `index.html`,
+  `mf-manifest.json`, `remoteEntry.js` (y los demás) `no-cache` con un ETag sha256; gzip cuando ahorra; una ruta sin
+  extensión recibe la página, un archivo que falta un 404 (nunca la página como script); los archivos con punto nunca se
+  sirven; `/healthz`, `/readyz`.
+- **Headers**: CSP `'self'` (+ `CSP_EXTRA` o `Security.CSPExtra`, o una `CSP` entera), `frame-ancestors 'self'`, HSTS solo
+  detrás de https, `nosniff`, `Referrer-Policy`, `Permissions-Policy`; nunca un header de CORS.
+- **Proxy**: lista de método + ruta (segmentos `{param}` validados), query reenviado, solo los headers permitidos con
+  valores válidos, `MaxBytesReader`, timeouts de servidor y cliente, errores genéricos (un 5xx del upstream → 502), la llave
+  solo del entorno y nunca en el log; límites por IP (`X-Forwarded-For` contado desde la derecha, `TRUSTED_PROXY_HOPS`) por
+  segundo y por grupo; reCAPTCHA verificado en el servidor. `Handle(method, path, h)` monta más rutas del proceso (fase 2).
+- **Configuración**: flag > variable > código > omisión: `-port`/`PORT` (3700), `-host`/`HOST`, `-path_url`/`PATH_URL`,
+  `-gateway`/`GATEWAY`; `EnvPrefix: "WEB"` lee `WEB_PORT`… (una carpeta cuyo `.env` es de otro servicio).
+- **Despliegue**: `frontend/deploy/` trae el Dockerfile (npm ci → Go + govulncheck → scratch sin root), su dockerignore
+  y un manifiesto de Kubernetes (Deployment + Service ClusterIP, `secretKeyRef`, sin Ingress, `GATEWAY_KEEP=true`).
+  `--build-arg GOVULNCHECK=off` salta govulncheck (sin red, o un fallo aún sin corrección).
+
 ### Workflows con `jwf`
 
 `jwf.New` llama a `cache.Load()` y `event.Load()`. El primer paso es el trigger; los siguientes se encadenan en orden. Persiste los flujos mediante `OnChange`.
@@ -522,6 +602,26 @@ instance, _ := wf.GetInstance("signup", "signup", "", "", et.Json{}, userId)
 instance.OnLog(func(line et.Json) { logs.Info(line.ToString()) })
 result, err := wf.RunInstance(instance, et.Json{"email": "ana@x.com"}, et.Json{}, true, userId)
 ```
+
+### Flujos guardados con `jflow`
+
+`jflow` guarda flujos, pasos, scripts y ejecuciones en cuatro modelos de `jsql` y los ejecuta con `jwf`. El proyecto implementa `jflow.Host`: quién hace una petición (`ScopeOf`), el siguiente código de una serie (`Code`) y lo que pueden usar sus scripts (`Bindings`).
+
+```go
+store, err := jflow.Define(db, "flows", host) // host: jflow.Host (ScopeOf, Code, Bindings)
+if err != nil {
+    logs.Fatal(err)
+}
+store.SeedSteps(steps)      // crea los pasos de tu catálogo que falten y actualiza los más viejos
+store.Mount(api)            // /flows, /steps y /hooks, todas con sesión
+store.StartTriggers()       // disparadores de cron, programados, de evento y webhook
+defer store.StopTriggers()
+
+scope := jflow.Scope{TenantId: tenantId, UserId: userId}
+result, err := store.RunFlowByTag(scope, "signup", et.Json{"email": "ana@x.com"})
+```
+
+`RunFlow` y `RunFlowByTag` ejecutan solo flujos activos; `TestFlow` también ejecuta un borrador. Un script llama a otro flujo con `flows.run(key, ctx)`, hasta `FLOW_CALL_DEPTH` flujos en cadena. `SetHooks` agrega las reglas propias del proyecto al guardar un flujo. Los disparadores necesitan NATS (`event.Load()`) y su estado es de cada réplica.
 
 ### Crontab
 
@@ -570,21 +670,27 @@ hits, _ := index.Search(ctx, tenantId, projectId, "reset the router", 5, 0.3, em
 | Paquete | Variables |
 | --- | --- |
 | `jsql` | `DB_DRIVER` (`postgres`), `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_RECORD_LIMIT` (1000), `DB_IS_DEBUG`, `DB_APP_NAME`; postgres `DB_SSLMODE`; oracle `DB_SSL`, `DB_SSL_VERIFY`; toda conexión `DB_POOL_MAX_OPEN`, `DB_POOL_MAX_IDLE`, `DB_POOL_LIFETIME`, `DB_POOL_IDLE_TIME`; búsqueda `DB_SEARCH_LANG` (`spanish`), `DB_SEARCH_INDEXES` (`on`); `DB_DEBUG_VALUES` (`true`); mysql `DB_MULTI_STATEMENTS` (`true`) |
-| `cache` | `REDIS_HOST`, `REDIS_PASSWORD`, `REDIS_DB` |
-| `event` | `NATS_HOST`, `NATS_USER`, `NATS_PASSWORD` |
+| `cache` | `REDIS_HOST` (obligatorio para `Load`), `REDIS_PASSWORD`, `REDIS_DB`, `REDIS_MAX_RETRIES` (1000) |
+| `event` | `NATS_HOST` (obligatorio para `Load`), `NATS_USER`, `NATS_PASSWORD` |
 | `graph` | `NEO4J_HOST`, `NEO4J_USER`, `NEO4J_PASSWORD` |
-| `claim` | `SECRET` (por defecto `"1977"`) |
+| `claim` | `SECRET` (obligatorio: sin él el proceso termina) |
 | `jia`, `ia` | `OPENAI_API_KEY` (`ia.LoadIndex` no la necesita); `ia` además `IA_EMBEDDING_MODEL`, `IA_CHAT_MODEL`, `IA_CHUNK_SIZE`, `IA_CHUNK_OVERLAP`, `IA_TOP_K` |
 | `dt` | `PRODUCTION` (`true` guarda en Redis) |
 | `jwf`, `jsql` | `MAX_AUDIT_LOG` (1000) |
 | `validator` | `LANG` |
 | `middleware` | `TELEMETRY_FORMAT` (`text` en una terminal, `json` en otro caso, `off`), `TELEMETRY_LOG` (`all`, `errors`), `LATENCY_LIMIT` (1000 ms, `WARN` por encima), `REQUESTS_LIMIT` (400 por segundo por método y ruta) |
+| `router` | `TENANT_ID` (con valor = la instancia dedicada de ese tenant), `RPC_HOST`, `MCP_ORIGINS` |
+| `crontab` | `CRONTAB_HEARTBEAT` (1s), `CRONTAB_RUN_TIMEOUT` (1h), `CRONTAB_CATCH_UP` (1h) |
+| `jflow` | `FLOW_CALL_DEPTH` (5) |
+| `jwt`, `reg` | `JWT_EPHEMERAL_DURATION` (15 minutos); `SID_NODE` (0..1023; sin valor = al azar) |
+| `frontend` | `PORT` (3700), `HOST` (`http://localhost`), `PATH_URL`, `GATEWAY` (`true`), `GATEWAY_KEEP` (`false`), `SHUTDOWN_DELAY`, `CSP`, `CSP_EXTRA`, `HSTS_MAX_AGE` (un año); con proxy `API_URL`, `API_KEY`, `ORIGINS`, `API_LIMIT_RATE_PER_SECOND`, `TRUSTED_PROXY_HOPS`, `RECAPTCHA_SECRET`. `EnvPrefix` va antes de todas menos `API_KEY` y `RECAPTCHA_SECRET` |
+| `cmd/apigateway` | `GATEWAY_PORT` (4040), `GATEWAY_RPC_PORT` (4400), `GATEWAY_PARENT` (`/api`) |
 
 ## Binarios CLI
 
 ```bash
 go run ./cmd/create      # scaffolding: proyecto, microservicio, modelo, rpc
-go run ./cmd/apigateway  # API gateway (ettp)
+go run ./cmd/apigateway  # API gateway (ettp/v2): NATS_HOST obligatorio, REDIS_HOST opcional; -port/GATEWAY_PORT 4040
 go run ./cmd/server      # nodo TCP (puerto 1377); ./cmd/client se conecta a él
 go run ./cmd/ia          # API HTTP de RAG (PORT, por defecto 3300)
 go run ./cmd/jstore      # ejemplo de jstore con et.Json: Insert, InsertMany, Update, Delete, Batch, UpdateIf, Exists, Len, Empty, Read, ReadMany, ReadFrom, índices, ReadOps, Retain, Compact, Doctor, Engine

@@ -4,7 +4,7 @@
 >
 > Se omiten `cmd/` y `create/`.
 
-Generado: 2026-10-10; regenerado entero desde `go doc` el 2026-10-27 (funciones y métodos de cada paquete; se quitaron `jtcp` y `jws`, que ya no existen); `jstore` agregado el 2026-11-29.
+Generado: 2026-10-10; regenerado entero desde `go doc` el 2026-12-23 (interfaces, funciones y métodos de cada paquete; se agregaron `frontend`, `jflow`, `senders`, `tcp`, `websocket` y el driver `josefina`, `jstore` pasó a la v4 y se quitó `stores`).
 
 ## `aws`
 
@@ -16,6 +16,9 @@ Funciones y métodos:
 func NewS3AWS(params Params) (*S3AWS, error)
 func (s *S3AWS) Delete(bucket, filePath string) (et.Item, error)
 func (s *S3AWS) Download(bucket, filePath string) (et.Item, error)
+func (s *S3AWS) List(bucket, prefix string) ([]string, error)
+func (s *S3AWS) Open(bucket, key string) (io.ReadCloser, error)
+func (s *S3AWS) UploadStream(bucket, key, contentType string, r io.Reader) (et.Item, error)
 func (s *S3AWS) Uploader(bucket, filename, contentType string, contentFile []byte) (et.Item, error)
 func (s *S3AWS) UploaderB64(bucket, b64, fileName, contentType string) (et.Item, error)
 func (s *S3AWS) UploaderFile(r *http.Request, bucket, folder, fileName string) (et.Item, error)
@@ -42,7 +45,7 @@ func SendWhatsappTransactional(contactNumbers []string, templateId string, param
 
 ## `cache`
 
-Redis. `Get*` devuelven `(valor, existe, error)`; clave inexistente = `def, false, nil`.
+Redis. `Get*` devuelven `(valor, existe, error)`; clave inexistente = `def, false, nil`. `Load` exige `REDIS_HOST`; `LoadTo(Params)` abre una conexión propia.
 
 Interfaces:
 
@@ -130,7 +133,8 @@ func SetVerify(device, key, val string, expiration time.Duration) interface{}
 func SetW(key string, val interface{}, expiration int) interface{}
 func SetWithDuration(key string, val interface{}, expiration time.Duration) interface{}
 func SetY(key string, val interface{}, expiration int) interface{}
-func New() (*Conn, error)
+func TextOf(val interface{}) (string, bool)
+func LoadTo(params Params) (*Conn, error)
 func (s *Conn) Close()
 func (s *Conn) HealthCheck() bool
 func (s *Conn) Pub(channel string, message []byte) error
@@ -210,19 +214,41 @@ type Store interface {
 Funciones y métodos:
 
 ```go
+func GetJob(tag string) (et.Json, bool)
 func HttpRemoveJob(w http.ResponseWriter, r *http.Request)
 func HttpStartJob(w http.ResponseWriter, r *http.Request)
 func HttpStopJob(w http.ResponseWriter, r *http.Request)
-func Load(tag string, store Store) error
+func Load(tag string, store Store, opts ...Option) error
 func NextOf(spec string, from time.Time) (time.Time, error)
 func ParseSpec(spec string) (string, error)
 func RemoveJob(tag string) error
-func New(tag string, store Store) (*Crontab, error)
+func StartJob(tag string) error
+func StopJob(tag string) error
+func Default() *Crontab
+func New(tag string, store Store, opts ...Option) (*Crontab, error)
+func (s *Crontab) Close() error
+func (s *Crontab) CronJob(tag, ownerId, spec string, repetitions int, params et.Json, fn func(params et.Json) error, opts ...JobOption) (*Job, error)
 func (s *Crontab) Debug() *Crontab
-func CronJob(tag, ownerId, spec string, repetitions int, params et.Json, fn func(params et.Json) error) (*Job, error)
-func ScheduleJob(tag, ownerId string, at time.Time, params et.Json, fn func(params et.Json) error) (*Job, error)
+func (s *Crontab) GetJob(tag string) (et.Json, bool)
+func (s *Crontab) HttpRemoveJob(w http.ResponseWriter, r *http.Request)
+func (s *Crontab) HttpStartJob(w http.ResponseWriter, r *http.Request)
+func (s *Crontab) HttpStopJob(w http.ResponseWriter, r *http.Request)
+func (s *Crontab) IsLeader() bool
+func (s *Crontab) Jobs() []et.Json
+func (s *Crontab) RemoveJob(tag string) error
+func (s *Crontab) ScheduleJob(tag, ownerId string, at time.Time, params et.Json, fn func(params et.Json) error, opts ...JobOption) (*Job, error)
+func (s *Crontab) SetRunTimeout(d time.Duration) *Crontab
+func (s *Crontab) StartJob(tag string) error
+func (s *Crontab) StopJob(tag string) error
+func CronJob(tag, ownerId, spec string, repetitions int, params et.Json, fn func(params et.Json) error, opts ...JobOption) (*Job, error)
+func ScheduleJob(tag, ownerId string, at time.Time, params et.Json, fn func(params et.Json) error, opts ...JobOption) (*Job, error)
 func (s *Job) ToJson() et.Json
 func (s *Job) ToString() string
+func WithPaused() JobOption
+func WithRetries(n int, delay time.Duration) JobOption
+func WithTimeout(d time.Duration) JobOption
+func (s JobStatus) IsFinal() bool
+func WithHandler(fn func(params et.Json) error) Option
 ```
 
 ## `csv`
@@ -362,14 +388,19 @@ func EvaluateObjectWrapper() func(obj Json, where []Json) (bool, error)
 func EvaluateValue(value any, conditions []*Condition) bool
 func EvaluateValueWrapper() func(value any, where []Json, obj ...Json) (bool, error)
 func FieldWrapper() map[string]any
+func FoldText(text string) string
 func FromJS(value goja.Value) any
 func GoArg(vm *goja.Runtime, arg goja.Value, tp reflect.Type) reflect.Value
 func IsTypeValue(v string) bool
 func JsonPrototype(vm *goja.Runtime) *goja.Object
 func MatchLike(value, pattern string) bool
+func MatchSearch(val any, text string) bool
+func SearchPattern(term SearchTerm) string
+func SearchValue(val any) (string, string, bool)
 func Serialize(src any) ([]byte, error)
 func Time(val any) *time.Time
 func ToJS(vm *goja.Runtime, value any) goja.Value
+func ToSearch(text string) [][]SearchTerm
 func ToString(vals interface{}) string
 func Avg(value any) Aggregate
 func Day(value any) Aggregate
@@ -404,6 +435,7 @@ func NotIn(field string, value []interface{}) *Condition
 func NotNull(field string) *Condition
 func Null(field string) *Condition
 func Or(field interface{}, operator Operator, value interface{}) *Condition
+func Search(field, value interface{}) *Condition
 func ToCondition(params Json) (*Condition, error)
 func ToConditions(params []Json) ([]*Condition, error)
 func Where(field, value interface{}) *Condition
@@ -541,6 +573,7 @@ func (s Json) MapFloat(atrib string) map[string]float64
 func (s Json) MapInt(atrib string) map[string]int
 func (s Json) MapStr(atrib string) map[string]string
 func (s Json) Num(atribs ...string) float64
+func (s Json) Omit(keys ...string) Json
 func (s Json) Put(val Json) Json
 func (s Json) Query(condition *Condition) bool
 func (s Json) Remove(keys ...string)
@@ -716,9 +749,12 @@ Funciones y métodos:
 
 ```go
 func CorsAllowAll(allowedOrigins []string) *cors.Cors
+func P95(buckets []int64, maxMs float64) float64
 func (s *Codec) ReadRequestBody(body interface{}) error
 func (s *Codec) ReadRequestHeader(r *rpc.Request) error
 func (s *Codec) WriteResponse(r *rpc.Response, body interface{}) error
+func (m *Metrics) Reset()
+func (m *Metrics) ToJson() et.Json
 func (s *Package) ToJson() (et.Json, error)
 func (r *Resolver) ToJson() et.Json
 func (s *Router) ToJson() et.Json
@@ -727,12 +763,18 @@ func (s *Server) Close()
 func (s *Server) FindResolver(r *http.Request) (*Resolver, error)
 func (s *Server) HTTPError(resolver *Resolver, metric *middleware.Metrics, w http.ResponseWriter, r *http.Request, status int, message string)
 func (s *Server) HTTPSuccess(resolver *Resolver, metric *middleware.Metrics, rw *middleware.ResponseWriterWrapper)
+func (s *Server) OnMinute(fn func(MinuteUsage))
 func (s *Server) Private(method, path string, handlerFn http.HandlerFunc, packageName string) (*Solver, error)
 func (s *Server) Public(method, path string, handlerFn http.HandlerFunc, packageName string) (*Solver, error)
+func (s *Server) Refresh()
 func (s *Server) RemoveRouterById(id string, save bool) error
+func (s *Server) RemoveSharedRouter(id string, saved bool) error
+func (s *Server) RemoveTenantRouter(id, tenant string, saved bool) error
 func (s *Server) Reset()
 func (s *Server) Save() error
 func (s *Server) SetRouter(method, path, resolve string, typeHeader int, header et.Json, excludeHeader []string, version int, packageName string, saved bool) (*Solver, error)
+func (s *Server) SetStatic(path, resolve, mode, fallback string, version int, packageName string, saved bool) (*Solver, error)
+func (s *Server) SetTenantRouter(tenant, method, path, resolve string, typeHeader int, header et.Json, excludeHeader []string, version int, packageName string, saved bool) (*Solver, error)
 func (s *Server) Start()
 func (s *Server) ToJson() et.Json
 func (s *Server) ToString() string
@@ -747,7 +789,7 @@ func (t TypeRouter) String() string
 
 ## `event`
 
-Pub/Sub sobre NATS.
+Pub/Sub sobre NATS. `Load` exige `NATS_HOST`; `LoadTo(Params)` abre una conexión propia.
 
 Interfaces:
 
@@ -766,6 +808,7 @@ func Error(data et.Json)
 func ErrorContext(tenantId, workflowId, nodeId, customerId string, ctx et.Json)
 func ErrorDetails(tenantId string, statusCode int, provider, providerError, response string, attempt int)
 func ErrorMessage(tenantId, message, method, functionName string)
+func HasKey(key string) bool
 func HealthCheck() bool
 func HttpEventPublish(w http.ResponseWriter, r *http.Request)
 func IsLoad() bool
@@ -776,15 +819,25 @@ func On(channel string, handler Handler)
 func Overflow(data et.Json)
 func Publish(channel string, data et.Json) error
 func Queue(channel, queue string, f func(Message)) (err error)
+func QueueWith(key, channel, queue string, f func(Message)) error
 func Source(channel string, f func(Message)) error
 func Stack(channel string, f func(Message)) error
+func StackWith(key, channel string, f func(Message)) error
 func State(id string, status WorkStatus, data et.Json)
 func Subscribe(channel string, f func(Message)) (err error)
+func SubscribeWith(key, channel string, f func(Message)) error
 func Unsubscribe(channel string) error
+func UnsubscribeKey(key string) error
 func Work(event string, data et.Json) et.Json
-func New() (*Conn, error)
+func LoadTo(params Params) (*Conn, error)
 func (s *Conn) Close()
+func (s *Conn) HasKey(key string) bool
 func (s *Conn) HealthCheck() bool
+func (s *Conn) Pub(channel string, data et.Json) error
+func (s *Conn) QueueWith(key, channel, queue string, f func(Message)) error
+func (s *Conn) Sub(channel string, f func(Message)) error
+func (s *Conn) SubscribeWith(key, channel string, f func(Message)) error
+func (s *Conn) UnsubscribeKey(key string) error
 func DecodeMessage(data []byte) (Message, error)
 func NewEventMessage(channel string, data et.Json) Message
 func (m Message) Encode() ([]byte, error)
@@ -825,6 +878,33 @@ func (s *Watcher) OnWatching(fn OnWatching) *Watcher
 func (s *Watcher) OnWrite(fn func(FileInfo, fsnotify.Event)) *Watcher
 ```
 
+## `frontend`
+
+Servidor seguro de un SPA construido, detrás del apigateway: archivos con caché y ETag, headers de seguridad, registro por NATS y proxy BFF opcional (F-87).
+
+Interfaces:
+
+```go
+type Limiter interface {
+	Allow(key string, max int, window time.Duration) bool
+}
+```
+
+Funciones y métodos:
+
+```go
+func CacheLimiter() Limiter
+func MemoryLimiter() Limiter
+func New(cfg Config) (*Server, error)
+func (s *Server) Close()
+func (s *Server) Config() Config
+func (s *Server) Handle(method, path string, handler http.HandlerFunc) error
+func (s *Server) Handler() http.Handler
+func (s *Server) Listen() error
+func (s *Server) Origin() string
+func (s *Server) Start() error
+```
+
 ## `graph`
 
 Conexión a Neo4j (`NEO4J_*`).
@@ -851,9 +931,15 @@ type Document struct{ TenantId, ProjectId, Id, Name, Source, SourceId, Text, Use
 Funciones y métodos:
 
 ```go
-func ExtractFile(name string, data []byte) (string, string, error)
+func HasText(markdown string) bool
+func MarkdownTable(header []string, rows [][]string) string
+func PageMark(n int) string
+func PdfPageCount(data []byte) (int, error)
 func RowsText(rows []et.Json) string
+func ShiftPageMarks(markdown string, from, thru int) string
+func ConvertFile(name string, data []byte) (Converted, error)
 func HttpEmbedder(baseUrl, apiKey, model string) Embedder
+func SplitPdf(data []byte, size int) ([]PdfBlock, error)
 func Load(db *jsql.DB, schema string, cnf Config) (*Rag, error)
 func LoadIndex(db *jsql.DB, schema string, cnf Config) (*Rag, error)
 func (s *Rag) Ask(ctx context.Context, tenantId, projectId, conversationId, userId, question string) (et.Json, error)
@@ -867,6 +953,7 @@ func (s *Rag) ListDocuments(tenantId, projectId string) (et.Items, error)
 func (s *Rag) ListMessages(tenantId, projectId, conversationId string) (et.Items, error)
 func (s *Rag) LoadRouter(mux chi.Router)
 func (s *Rag) Search(ctx context.Context, tenantId, projectId, query string, topK int, minScore float64, embed Embedder) ([]et.Json, error)
+func (t Table) Markdown() string
 ```
 
 ## `infobip`
@@ -892,6 +979,87 @@ Funciones y métodos:
 func End(tag, msg string, isDebug bool) time.Duration
 func Segment(tag, msg string, isDebug bool) time.Duration
 func Start(tag string)
+```
+
+## `jflow`
+
+Flujos guardados con `jsql` y ejecutados por `jwf`: CRUD, ejecuciones, pruebas, disparadores y rutas. El proyecto implementa `Host`.
+
+Interfaces:
+
+```go
+type Host interface {
+	ScopeOf(r *http.Request) (Scope, error)
+	Code(tag string) (string, error)
+	Bindings(run Run) map[string]any
+}
+```
+
+Funciones y métodos:
+
+```go
+func ComposeFlow(data et.Json, catalog []et.Json, app AppRows) et.Json
+func ComposeNode(step, data et.Json) et.Json
+func ComposeStep(data et.Json) et.Json
+func HasDispatcher(config et.Json) bool
+func NewestStep(catalog []et.Json, tag string) et.Json
+func ValidateFlow(flow et.Json, catalog []et.Json, app Resources) et.Json
+func ValidateStep(step et.Json) et.Json
+func WithScripts(steps et.Json) et.Json
+func (s AppRows) Names() Resources
+func QueryOf(body et.Json) Query
+func Define(db *jsql.DB, schema string, host Host) (*Store, error)
+func (s *Store) CallWebhook(scope Scope, r *http.Request, path string) (int, et.Json, error)
+func (s *Store) Catalog() ([]et.Json, error)
+func (s *Store) DefaultFlows(scope Scope, query Query) (et.List, error)
+func (s *Store) DefaultSteps(scope Scope, query Query) (et.List, error)
+func (s *Store) DeleteFlow(scope Scope, id string) (et.Item, error)
+func (s *Store) DeleteScript(id string) (et.Item, error)
+func (s *Store) DeleteStep(scope Scope, id string) (et.Item, error)
+func (s *Store) FlowJobs(flowId string) (et.Items, error)
+func (s *Store) FlowListeners(flowId string) (et.Items, error)
+func (s *Store) FlowRow(id string) (et.Item, error)
+func (s *Store) FlowWebhooks(flowId string) (et.Items, error)
+func (s *Store) FlowsDefinition() et.Item
+func (s *Store) FlowsModel() *jsql.Model
+func (s *Store) GetFlow(id string) (et.Item, error)
+func (s *Store) GetFlowByTag(tag string) (et.Item, error)
+func (s *Store) GetInstance(scope Scope, id string) (et.Item, error)
+func (s *Store) GetScript(id string) (et.Item, error)
+func (s *Store) GetStep(id string) (et.Item, error)
+func (s *Store) ImportFlow(scope Scope, id string, data et.Json) (et.Item, error)
+func (s *Store) ImportStep(scope Scope, id string, data et.Json) (et.Item, error)
+func (s *Store) Models() []*jsql.Model
+func (s *Store) Mount(api *router.Api)
+func (s *Store) NewFlow(scope Scope, data et.Json) (et.Item, error)
+func (s *Store) NewScript(data et.Json) (et.Item, error)
+func (s *Store) NewStep(scope Scope, data et.Json) (et.Item, error)
+func (s *Store) PublishFlow(scope Scope, id string, public bool) (et.Item, error)
+func (s *Store) QueryFlows(scope Scope, query Query) (et.List, error)
+func (s *Store) QueryInstances(scope Scope, flowId string, body et.Json) (et.List, error)
+func (s *Store) QueryScripts(query Query) (et.List, error)
+func (s *Store) QuerySteps(scope Scope, query Query) (et.List, error)
+func (s *Store) RunFlow(scope Scope, flowId, triggerId, instanceId string, ctx, tags et.Json) (et.Json, error)
+func (s *Store) RunFlowByTag(scope Scope, tag string, ctx et.Json) (et.Json, error)
+func (s *Store) RunInstance(scope Scope, id string, ctx, tags et.Json) (et.Json, error)
+func (s *Store) SeedFlows(rows []et.Json) error
+func (s *Store) SeedSteps(entries []et.Json) error
+func (s *Store) SetFlowJob(flowId, jobId string, start bool) (et.Item, error)
+func (s *Store) SetHooks(hooks Hooks) *Store
+func (s *Store) StartTriggers() error
+func (s *Store) StatusFlow(scope Scope, id, status string) (et.Item, error)
+func (s *Store) StatusInstance(scope Scope, id, status string) (et.Item, error)
+func (s *Store) StatusStep(scope Scope, id, status string) (et.Item, error)
+func (s *Store) StepDefinition(stepId string) (et.Json, et.Json, error)
+func (s *Store) StepsDefinition() et.Item
+func (s *Store) StepsModel() *jsql.Model
+func (s *Store) StopTriggers()
+func (s *Store) TestFlow(scope Scope, flowId, triggerId, instanceId string, ctx, tags et.Json) (et.Json, error)
+func (s *Store) TestFlowStep(scope Scope, flowId, nodeId string, ctx et.Json, runId string) (et.Json, error)
+func (s *Store) TestStep(scope Scope, stepId string, ctx et.Json, runId string) (et.Json, error)
+func (s *Store) UpdateFlow(scope Scope, id string, data et.Json) (et.Item, error)
+func (s *Store) UpdateScript(id string, data et.Json) (et.Item, error)
+func (s *Store) UpdateStep(scope Scope, id string, data et.Json) (et.Item, error)
 ```
 
 ## `jia`
@@ -990,12 +1158,17 @@ func (s *Participant) ToString() string
 Funciones y métodos:
 
 ```go
+func Announce(tenantId string) error
 func Call(method string, args any) (any, error)
 func CallItem(method string, args et.Json) (et.Item, error)
 func CallItems(method string, args et.Json) (et.Items, error)
 func CallJson(method string, args et.Json) (et.Json, error)
 func Close()
 func HttpListRouters(w http.ResponseWriter, r *http.Request)
+func Methods() []et.Json
+func Release(packageName, tenantId string) error
+func SetDoc(method string, doc et.Json)
+func SetResolver(fn func(method string) (*Solver, error))
 func Start(port int) error
 func Mount(host string, port int, services any, packageName string) (*Package, error)
 func (s *Package) Add(method string, inputs []string, output []string) *Solver
@@ -1026,6 +1199,10 @@ type Connection interface {
 	SetPassword(string)
 }
 
+type Describer interface {
+	Describe(db *sql.DB, model *Model, timeout ...time.Duration) ([]DescribedColumn, error)
+}
+
 type Driver interface {
 	UseSchema() bool
 	CreateDB(connection *ConnectParams, timeout ...time.Duration) error
@@ -1036,6 +1213,22 @@ type Driver interface {
 	Drop(model *Model, timeout ...time.Duration) error
 	Query(query *Query, timeout ...time.Duration) (string, error)
 	Command(command *Command, timeout ...time.Duration) (string, error)
+}
+
+type IndexApplier interface {
+	ApplyIndexes(model *Model, timeout ...time.Duration) error
+}
+
+type Indexer interface {
+	LoadIndexes(model *Model, timeout ...time.Duration) (string, error)
+}
+
+type LikeSearch interface {
+	LikeSearch() bool
+}
+
+type RootAttribs interface {
+	RootAttribs() bool
 }
 
 type Tester interface {
@@ -1052,6 +1245,7 @@ func ArgWhitAs(arg string) ([]string, bool)
 func ArgWhitSchema(arg string) ([]string, bool)
 func ArgWithAs(arg string) ([]string, bool)
 func ArgWithSchema(arg string) ([]string, bool)
+func AttribsAtRoot(model *Model) bool
 func Between(field string, min, max any) *et.Condition
 func Bind(source, vars et.Json) et.Json
 func BindWrapper() func(source any, vars et.Json) any
@@ -1062,6 +1256,8 @@ func Eq(field string, value interface{}) *et.Condition
 func EscapeSQLString(s string) string
 func In(field string, value []interface{}) *et.Condition
 func Is(field string, value interface{}) *et.Condition
+func IsAttribPath(s string) bool
+func IsFieldRef(s string) bool
 func IsNot(field string, value interface{}) *et.Condition
 func JsonString(val any) (string, error)
 func Less(field string, value interface{}) *et.Condition
@@ -1074,6 +1270,7 @@ func NotBetween(field string, min, max any) *et.Condition
 func NotIn(field string, value []interface{}) *et.Condition
 func NotNull(field string) *et.Condition
 func Null(field string) *et.Condition
+func NumberLiteral(val any) (string, bool)
 func Or(field interface{}, operator et.Operator, value interface{}) *et.Condition
 func Probe(ctx context.Context, db *sql.DB, query string) error
 func Quoted(val any) any
@@ -1081,6 +1278,14 @@ func Register(name string, driver Driver)
 func RollupKeys(key, foreignKey string) map[string]string
 func RowsToItems(rows *sql.Rows) et.Items
 func SQLParse(sql string, args ...any) string
+func Search(field string, value interface{}) *et.Condition
+func SearchByLike(model *Model) bool
+func SearchConfig(lang string) string
+func SearchFields(getField func(string) (*Field, bool), field string) ([]*Field, *TextSearch, bool)
+func SearchIndexConfigs(search *TextSearch) []string
+func SearchLang() string
+func SearchLike(exprs []string, text string, like func(expr, pattern string) string) string
+func SearchOf(cond *et.Condition) (string, string, bool)
 func StatusList() []interface{}
 func TestConnection(ctx context.Context, connection Connection, query string) error
 func TimeoutContext(timeout ...time.Duration) (context.Context, context.CancelFunc)
@@ -1117,12 +1322,14 @@ func Load() (*DB, error)
 func LoadDb(params et.Json) (*DB, error)
 func LoadTo(dbName string, hostName ...string) (*DB, error)
 func NewDB(params ConnectParams) (*DB, error)
+func (s *DB) ApplySearchIndexes(model *Model) error
 func (s *DB) Close() error
 func (s *DB) Debug()
 func (s *DB) Define(define Define) (*Model, error)
 func (s *DB) DefineModel(schema, name string, version int, userId string) (*Model, error)
 func (s *DB) DefineProjectModel(schema, name string, version int, userId string) (*Model, error)
 func (s *DB) DefineTenantModel(schema, name string, version int, userId string) (*Model, error)
+func (s *DB) ForgetReflected(schema string) int
 func (s *DB) GetModel(schema, name string) (*Model, error)
 func (s *DB) Init() error
 func (s *DB) LoadModel(schema string, def et.Json) (*Model, error)
@@ -1130,12 +1337,17 @@ func (s *DB) NewModel(schema, name string, version int, userId string) *Model
 func (s *DB) OnAuditLog(fn func(userId string, action string) error)
 func (s *DB) Query(sql et.Json) (et.Items, error)
 func (s *DB) QueryTx(tx *Tx, sql et.Json) (et.Items, error)
+func (s *DB) QueryUntrusted(sql et.Json, opts QueryOptions) (et.Items, error)
+func (s *DB) QueryUntrustedTx(tx *Tx, sql et.Json, opts QueryOptions) (et.Items, error)
+func (s *DB) ReadOnlyQuery(query string, opts ReadOnly) (et.Items, bool, error)
 func (s *DB) RemoveModel(schema, name string) error
 func (s *DB) SetDebug(debug bool)
+func (s *DB) SetReflectTTL(ttl time.Duration)
 func (s *DB) Sql(query string, args ...any) (et.Items, error)
 func (s *DB) SqlTx(tx *Tx, query string, arg ...any) (et.Items, error)
 func (s *DB) ToJson() et.Json
 func (s *Define) UnmarshalJSON(data []byte) error
+func DescribeRows(rows *sql.Rows, err error) ([]DescribedColumn, error)
 func (s *Detail) GetQuery(item et.Json, page, rows int) *Query
 func (s *Detail) Ref() et.Json
 func (s *From) Ref() et.Json
@@ -1168,6 +1380,8 @@ func (s *Model) DefineCalcFunc(name string, calc CalcFunction) *Model
 func (s *Model) DefineColumn(name string, tp et.TypeData, defaultValue any) *Column
 func (s *Model) DefineDetail(name string, keys map[string]string, rows int, selects ...string) (*Model, error)
 func (s *Model) DefineForeignKeys(to *Model, keys map[string]string, onDeleteCascade, onUpdateCascade bool) *Detail
+func (s *Model) DefineFullText(fields ...string) (*TextSearch, error)
+func (s *Model) DefineFullTextLang(lang string, langs ...string) (*TextSearch, error)
 func (s *Model) DefineHidden(name ...string)
 func (s *Model) DefineIdxField() *Index
 func (s *Model) DefineIndex(name string, tp et.TypeData, defaultValue any) *Index
@@ -1177,7 +1391,11 @@ func (s *Model) DefineOmitUpdate(names ...string) *Model
 func (s *Model) DefinePrimaryKey(name string, tp et.TypeData, defaultValue any) *Index
 func (s *Model) DefineRequired(name string, tp et.TypeData, defaultValue any) *Index
 func (s *Model) DefineRollup(name string, to *Model, keys map[string]string, selects []string, operation RollupOperation, where ...*et.Condition) (*Rollups, error)
+func (s *Model) DefineSearch(name, lang string, fields ...string) (*TextSearch, error)
+func (s *Model) DefineSearchLangs(name, lang string, langs ...string) (*TextSearch, error)
 func (s *Model) DefineSource() *Column
+func (s *Model) DefineTag(name string, config TagConfig) (*Model, error)
+func (s *Model) DefineTemplate(name, template string) (*Model, error)
 func (s *Model) DefineUnique(name string, tp et.TypeData, defaultValue any) *Index
 func (s *Model) DefineValidate(name string, rules et.Json) error
 func (s *Model) Delete() *Command
@@ -1201,6 +1419,8 @@ func (s *Model) SetDb(db *DB)
 func (s *Model) SetTable()
 func (s *Model) SqlDB() *sql.DB
 func (s *Model) Stricted()
+func (s *Model) TestTag(name string, values, auth et.Json) (et.Json, error)
+func (s *Model) TestTagConfig(config TagConfig, values, auth et.Json) (et.Json, error)
 func (s *Model) ToJson() et.Json
 func (s *Model) UnmarshalJSON(data []byte) error
 func (s *Model) Update(data et.Json) *Command
@@ -1236,6 +1456,7 @@ func (s *Query) AddCondition(cond *et.Condition) *Query
 func (s *Query) All() (et.Items, error)
 func (s *Query) AllTx(tx *Tx) (et.Items, error)
 func (s *Query) And(cond *et.Condition) *Query
+func (s *Query) Auth(auth et.Json) *Query
 func (s *Query) Calc(fields ...string) *Query
 func (s *Query) Count() (int, error)
 func (s *Query) CountTx(tx *Tx) (int, error)
@@ -1263,6 +1484,8 @@ func (s *Query) Or(cond *et.Condition) *Query
 func (s *Query) OrderBy(field string, sorted ...bool) *Query
 func (s *Query) Page(page int) *Query
 func (s *Query) RightJoin(model *Model, as string, on []*et.Condition) *Query
+func (s *Query) Search(text string, lang ...string) *Query
+func (s *Query) SearchCondition(name string) (*et.Condition, bool)
 func (s *Query) Select(fields ...string) *Query
 func (s *Query) SourceHiddens(from *From) []string
 func (s *Query) StarFields() []string
@@ -1306,6 +1529,23 @@ func (s *Tx) Rollback() error
 func (s TypeColumn) Str() string
 ```
 
+## `jsql/drivers/josefina`
+
+Driver de `jsql` sobre el protocolo Postgres de Josefina; se registra en `init()` y se importa por efecto lateral.
+
+Funciones y métodos:
+
+```go
+func (s *Josefina) ApplyIndexes(model *jsql.Model, timeout ...time.Duration) error
+func (s *Josefina) Connect(db *jsql.DB, timeout ...time.Duration) (*sql.DB, error)
+func (s *Josefina) CreateDB(connection *jsql.ConnectParams, timeout ...time.Duration) error
+func (s *Josefina) DropDB(db *jsql.DB, timeout ...time.Duration) error
+func (s *Josefina) LikeSearch() bool
+func (s *Josefina) LoadIndexes(model *jsql.Model, timeout ...time.Duration) (string, error)
+func (s *Josefina) RootAttribs() bool
+func (s *Josefina) Test(ctx context.Context, connection jsql.Connection, query string) error
+```
+
 ## `jsql/drivers/mssql`
 
 Driver de `jsql`; se registra en `init()` y se importa por efecto lateral.
@@ -1318,6 +1558,7 @@ func QuotedAs(tp et.TypeData, val any) string
 func (s *Mssql) Command(command *jsql.Command, timeout ...time.Duration) (string, error)
 func (s *Mssql) Connect(db *jsql.DB, timeout ...time.Duration) (*sql.DB, error)
 func (s *Mssql) CreateDB(connection *jsql.ConnectParams, timeout ...time.Duration) error
+func (s *Mssql) Describe(db *sql.DB, model *jsql.Model, timeout ...time.Duration) ([]jsql.DescribedColumn, error)
 func (s *Mssql) Drop(model *jsql.Model, timeout ...time.Duration) error
 func (s *Mssql) DropDB(db *jsql.DB, timeout ...time.Duration) error
 func (s *Mssql) ExistModel(db *sql.DB, model *jsql.Model, timeout ...time.Duration) (bool, error)
@@ -1336,9 +1577,11 @@ Funciones y métodos:
 ```go
 func Quoted(v et.Value) string
 func QuotedAs(tp et.TypeData, val any) string
+func (s *Mysql) ApplyIndexes(model *jsql.Model, timeout ...time.Duration) error
 func (s *Mysql) Command(command *jsql.Command, timeout ...time.Duration) (string, error)
 func (s *Mysql) Connect(db *jsql.DB, timeout ...time.Duration) (*sql.DB, error)
 func (s *Mysql) CreateDB(connection *jsql.ConnectParams, timeout ...time.Duration) error
+func (s *Mysql) Describe(db *sql.DB, model *jsql.Model, timeout ...time.Duration) ([]jsql.DescribedColumn, error)
 func (s *Mysql) Drop(model *jsql.Model, timeout ...time.Duration) error
 func (s *Mysql) DropDB(db *jsql.DB, timeout ...time.Duration) error
 func (s *Mysql) ExistModel(db *sql.DB, model *jsql.Model, timeout ...time.Duration) (bool, error)
@@ -1360,6 +1603,7 @@ func QuotedAs(tp et.TypeData, val any) string
 func (s *Oracle) Command(command *jsql.Command, timeout ...time.Duration) (string, error)
 func (s *Oracle) Connect(db *jsql.DB, timeout ...time.Duration) (*sql.DB, error)
 func (s *Oracle) CreateDB(connection *jsql.ConnectParams, timeout ...time.Duration) error
+func (s *Oracle) Describe(db *sql.DB, model *jsql.Model, timeout ...time.Duration) ([]jsql.DescribedColumn, error)
 func (s *Oracle) Drop(model *jsql.Model, timeout ...time.Duration) error
 func (s *Oracle) DropDB(db *jsql.DB, timeout ...time.Duration) error
 func (s *Oracle) ExistModel(db *sql.DB, model *jsql.Model, timeout ...time.Duration) (bool, error)
@@ -1380,9 +1624,11 @@ func CreateDatabase(ctx context.Context, db *sql.DB, name string) error
 func DropDatabase(ctx context.Context, db *sql.DB, name string) error
 func ExistDatabase(ctx context.Context, db *sql.DB, name string) (bool, error)
 func Quoted(v et.Value) string
+func (s *Postgres) ApplyIndexes(model *jsql.Model, timeout ...time.Duration) error
 func (s *Postgres) Command(command *jsql.Command, timeout ...time.Duration) (string, error)
 func (s *Postgres) Connect(db *jsql.DB, timeout ...time.Duration) (*sql.DB, error)
 func (s *Postgres) CreateDB(connection *jsql.ConnectParams, timeout ...time.Duration) error
+func (s *Postgres) Describe(db *sql.DB, model *jsql.Model, timeout ...time.Duration) ([]jsql.DescribedColumn, error)
 func (s *Postgres) Drop(model *jsql.Model, timeout ...time.Duration) error
 func (s *Postgres) DropDB(db *jsql.DB, timeout ...time.Duration) error
 func (s *Postgres) ExistModel(db *sql.DB, model *jsql.Model, timeout ...time.Duration) (bool, error)
@@ -1403,6 +1649,7 @@ func Quoted(v et.Value) string
 func (s *Sqlite) Command(command *jsql.Command, timeout ...time.Duration) (string, error)
 func (s *Sqlite) Connect(db *jsql.DB, timeout ...time.Duration) (*sql.DB, error)
 func (s *Sqlite) CreateDB(connection *jsql.ConnectParams, timeout ...time.Duration) error
+func (s *Sqlite) Describe(db *sql.DB, model *jsql.Model, timeout ...time.Duration) ([]jsql.DescribedColumn, error)
 func (s *Sqlite) Drop(model *jsql.Model, timeout ...time.Duration) error
 func (s *Sqlite) DropDB(db *jsql.DB, timeout ...time.Duration) error
 func (s *Sqlite) ExistModel(db *sql.DB, model *jsql.Model, timeout ...time.Duration) (bool, error)
@@ -1414,25 +1661,121 @@ func (s *Sqlite) UseSchema() bool
 
 ## `jstore`
 
-Datos binarios por id denso con el índice en disco: `Put`, `Set`, `Remove`, `Restore`, `Get`, `Read`, `Compact`, `Recover` (F-64). Formatos y reglas en `jstore/doc.go`.
+Store binario por id denso, uno por modelo, con el índice en disco (F-64, v4) y su motor de varios modelos (`OpenEngine`, F-65): comandos en grupo, índices, fotos, transacciones y escrituras diferidas. API en `jstore/catalog.go`; formatos y reglas en `jstore/doc.go`.
 
 Funciones y métodos:
 
 ```go
-func OpenRefs(path string) (*Refs, error)
-func (r *Refs) Close() error
-func (r *Refs) Get(id ID, n int) ([]Entry, error)
-func (r *Refs) Put(id ID, refs ...Ref) error
+func Doctor(opts Options) error
+func DoctorEngine(opts EngineOptions, model string) error
+func (d DeferredWriter) Batch(ops []BatchOp) ([]ID, error)
+func (d DeferredWriter) BatchOps(ops []BatchOp) ([]ID, Ops, error)
+func (d DeferredWriter) Delete(id ID) error
+func (d DeferredWriter) DeleteIf(id ID, op uint64) error
+func (d DeferredWriter) Insert(data any) (ID, error)
+func (d DeferredWriter) InsertMany(datas []any) ([]ID, error)
+func (d DeferredWriter) Update(id ID, data any) error
+func (d DeferredWriter) UpdateIf(id ID, data any, op uint64) error
+func OpenEngine(opts EngineOptions) (*Engine, error)
+func (e *Engine) Batch(ops []EngineOp) ([]ID, error)
+func (e *Engine) BatchDeferred(ops []EngineOp) ([]ID, error)
+func (e *Engine) BatchDeferredOps(ops []EngineOp) ([]ID, Ops, error)
+func (e *Engine) BatchOps(ops []EngineOp) ([]ID, Ops, error)
+func (e *Engine) Begin() (*Txn, error)
+func (e *Engine) BeginWith(opts TxnOptions) (*Txn, error)
+func (e *Engine) Close() error
+func (e *Engine) DurableOp() uint64
+func (e *Engine) Gone() uint64
+func (e *Engine) Lens() map[string]uint64
+func (e *Engine) Open(model string) (*Store, error)
+func (e *Engine) ReadMany(keys []Key) ([]Record, error)
+func (e *Engine) ReadOps(from uint64, limit int) ([]Change, uint64, error)
+func (e *Engine) Retain(op uint64) error
+func (e *Engine) Snapshot() (*Snap, error)
+func (e *Engine) Stores() []string
+func (e *Engine) WaitDurable() error
+func (e *Engine) WaitOp(op uint64) error
+func (e *OpError) Error() string
+func (e *OpError) Unwrap() error
+func (sn *Snap) Close() error
+func (sn *Snap) Count(s *Store, name string, value any) (int, error)
+func (sn *Snap) Find(s *Store, name string, value any, limit int) ([]ID, error)
+func (sn *Snap) Len(s *Store) (uint64, error)
+func (sn *Snap) Op() uint64
+func (sn *Snap) Range(s *Store, name string, from, to any, limit int, after []byte) ([]ID, []byte, error)
+func (sn *Snap) RawCount(s *Store, name string, ranges ...RawRange) (int, error)
+func (sn *Snap) RawGet(s *Store, name string, key []byte, limit int) ([]RawEntry, error)
+func (sn *Snap) RawOwner(s *Store, name string, key []byte) (ID, bool, error)
+func (sn *Snap) RawValue(s *Store, name string, key []byte, id ID) ([]byte, bool, error)
+func (sn *Snap) Read(s *Store, id ID) (Record, error)
+func (sn *Snap) ReadFrom(s *Store, from ID, limit int) ([]Record, ID, error)
+func (sn *Snap) ReadMany(keys []Key) ([]Record, error)
+func (sn *Snap) ScanRaw(s *Store, name string, q RawQuery) ([]RawEntry, []byte, error)
 func Open(opts Options) (*Store, error)
+func (s *Store) Batch(ops []BatchOp) ([]ID, error)
+func (s *Store) BatchOps(ops []BatchOp) ([]ID, Ops, error)
 func (s *Store) Close() error
-func (s *Store) Compact(backup bool) error
-func (s *Store) Get(id ID, n int, status int8) ([]Record, error)
-func (s *Store) Put(data any) (ID, error)
-func (s *Store) Read(offset, rows int, stop ID) ([]Record, error)
-func (s *Store) Recover() error
-func (s *Store) Remove(id ID) error
-func (s *Store) Restore(id ID) error
-func (s *Store) Set(id ID, data any) error
+func (s *Store) Compact(prune bool) error
+func (s *Store) Count(name string, value any) (int, error)
+func (s *Store) CreateIndex(def IndexDef) error
+func (s *Store) Deferred() DeferredWriter
+func (s *Store) Delete(id ID) error
+func (s *Store) DeleteIf(id ID, op uint64) error
+func (s *Store) DropIndex(name string) error
+func (s *Store) DurableOp() uint64
+func (s *Store) Empty() bool
+func (s *Store) Exists(id ID) (bool, error)
+func (s *Store) Find(name string, value any, limit int) ([]ID, error)
+func (s *Store) Gone() uint64
+func (s *Store) IndexDel(name string, key []byte, id ID) (bool, error)
+func (s *Store) IndexPut(name string, key []byte, id ID, value []byte) error
+func (s *Store) Indexes() []IndexDef
+func (s *Store) Insert(data any) (ID, error)
+func (s *Store) InsertMany(datas []any) ([]ID, error)
+func (s *Store) Len() uint64
+func (s *Store) Range(name string, from, to any, limit int, after []byte) ([]ID, []byte, error)
+func (s *Store) RawCount(name string, ranges ...RawRange) (int, error)
+func (s *Store) RawGet(name string, key []byte, limit int) ([]RawEntry, error)
+func (s *Store) RawOwner(name string, key []byte) (ID, bool, error)
+func (s *Store) RawReady(name string) error
+func (s *Store) RawReset(name string) error
+func (s *Store) RawValue(name string, key []byte, id ID) ([]byte, bool, error)
+func (s *Store) Read(id ID) (Record, error)
+func (s *Store) ReadFrom(from ID, limit int) ([]Record, ID, error)
+func (s *Store) ReadMany(ids []ID) ([]Record, error)
+func (s *Store) ReadOps(from uint64, limit int) ([]Change, uint64, error)
+func (s *Store) Retain(op uint64) error
+func (s *Store) ScanRaw(name string, q RawQuery) ([]RawEntry, []byte, error)
+func (s *Store) Snapshot() (*Snap, error)
+func (s *Store) Update(id ID, data any) error
+func (s *Store) UpdateIf(id ID, data any, op uint64) error
+func (s *Store) WaitDurable() error
+func (s *Store) WaitOp(op uint64) error
+func (t *Txn) Batch(ops []EngineOp) ([]ID, error)
+func (t *Txn) Close() error
+func (t *Txn) Commit() ([]ID, error)
+func (t *Txn) CommitDeferred() ([]ID, error)
+func (t *Txn) CommitDeferredOps() ([]ID, Ops, error)
+func (t *Txn) CommitOps() ([]ID, Ops, error)
+func (t *Txn) Count(s *Store, name string, value any) (int, error)
+func (t *Txn) Delete(s *Store, id ID) error
+func (t *Txn) Find(s *Store, name string, value any, limit int) ([]ID, error)
+func (t *Txn) IndexDel(s *Store, name string, key []byte, id ID) error
+func (t *Txn) IndexPut(s *Store, name string, key []byte, id ID, value []byte) error
+func (t *Txn) Insert(s *Store, data any) (ID, error)
+func (t *Txn) Mark() int
+func (t *Txn) Op() uint64
+func (t *Txn) Range(s *Store, name string, from, to any, limit int, after []byte) ([]ID, []byte, error)
+func (t *Txn) RawCount(s *Store, name string, ranges ...RawRange) (int, error)
+func (t *Txn) RawGet(s *Store, name string, key []byte, limit int) ([]RawEntry, error)
+func (t *Txn) RawOwner(s *Store, name string, key []byte) (ID, bool, error)
+func (t *Txn) RawValue(s *Store, name string, key []byte, id ID) ([]byte, bool, error)
+func (t *Txn) Read(s *Store, id ID) (Record, error)
+func (t *Txn) ReadMany(keys []Key) ([]Record, error)
+func (t *Txn) Rollback() error
+func (t *Txn) RollbackTo(mark int) error
+func (t *Txn) ScanRaw(s *Store, name string, q RawQuery) ([]RawEntry, []byte, error)
+func (t *Txn) Update(s *Store, id ID, data any) error
 ```
 
 ## `jwf`
@@ -1456,10 +1799,12 @@ Funciones y métodos:
 
 ```go
 func Bindings(bindings map[string]interface{}) map[string]interface{}
+func CacheOf(conn *cache.Conn) map[string]interface{}
 func GetArgs(args []goja.Value, idx int, defaultValue any) any
 func Run(code string, bindings map[string]any, reads ...string) (any, et.Json, error)
 func RunCode(code string, ctx et.Json, bindings map[string]any) (any, error)
 func RunScripts(scripts []*Script, ctx et.Json, bindings map[string]any) (any, error)
+func SetScriptTimeout(d time.Duration)
 func GoValue(value any) Binder
 func LoadFlow(def et.Json) (*Flow, error)
 func NewFlow(tag, name, version, ownerId, userId string) *Flow
@@ -1517,51 +1862,51 @@ WhatsApp Business (Graph API de Meta).
 Funciones y métodos:
 
 ```go
-func NewSender(token, phoneNumberId string) *Whatsapp
-func (s *Whatsapp) Debug() *Whatsapp
-func (s *Whatsapp) IsTest() *Whatsapp
-func (s *Whatsapp) SendAudioMessageById(to, audioObjectID string) (et.Json, error)
-func (s *Whatsapp) SendAudioMessageByURL(to, url string) (et.Json, error)
-func (s *Whatsapp) SendCatalog(to, Text, footer, section string) (et.Json, error)
-func (s *Whatsapp) SendCatalogTemplate(to, template, parameter, section string) (et.Json, error)
-func (s *Whatsapp) SendContact(to, address, contact, email, phone, tp, url string) (et.Json, error)
-func (s *Whatsapp) SendDocumentById(to, documentObjectID, documentCaptionText, documentFilename string) (et.Json, error)
-func (s *Whatsapp) SendDocumentByURL(to, url, documentCaptionText string) (et.Json, error)
-func (s *Whatsapp) SendImageMessageById(to, imageObjectID string) (et.Json, error)
-func (s *Whatsapp) SendImageMessageByURL(to, url string) (et.Json, error)
-func (s *Whatsapp) SendList(to, text, header, footer, button, section string) (et.Json, error)
-func (s *Whatsapp) SendLocation(to, location string) (et.Json, error)
-func (s *Whatsapp) SendReplyAudioMessageById(to, audioObjectID, messageID string) (et.Json, error)
-func (s *Whatsapp) SendReplyAudioMessageByURL(to, url, messageID string) (et.Json, error)
-func (s *Whatsapp) SendReplyButton(to, text string, buttons []Button) (et.Json, error)
-func (s *Whatsapp) SendReplyContact(to, messageID, address, contact, email, phone, tp, url string) (et.Json, error)
-func (s *Whatsapp) SendReplyDocumentById(to, messageID, documentObjectID, documentCaptionText, documentFilename string) (et.Json, error)
-func (s *Whatsapp) SendReplyDocumentByURL(to, messageID, url, documentCaptionText string) (et.Json, error)
-func (s *Whatsapp) SendReplyImageMessageById(to, imageObjectID, messageID string) (et.Json, error)
-func (s *Whatsapp) SendReplyImageMessageByURL(to, url, messageID string) (et.Json, error)
-func (s *Whatsapp) SendReplyList(to, messageId, text, header, footer, button, section string) (et.Json, error)
-func (s *Whatsapp) SendReplyLocation(to, messageID, location string) (et.Json, error)
-func (s *Whatsapp) SendReplyStickerMessageById(to, mediaObjectID, messageID string) (et.Json, error)
-func (s *Whatsapp) SendReplyStickerMessageByURL(to, messageID, url string) (et.Json, error)
-func (s *Whatsapp) SendReplyTextMessage(to, message_id, text string) (et.Json, error)
-func (s *Whatsapp) SendReplyVideoMessageById(to, messageID, videoCaptionText, videoObjectID string) (et.Json, error)
-func (s *Whatsapp) SendReplyVideoMessageByURL(to, messageID, url, videoCaptionText string) (et.Json, error)
-func (s *Whatsapp) SendReplyWithReactionMessage(to, messageId, emoji string) (et.Json, error)
-func (s *Whatsapp) SendSingleProduct(to, Text, footer, section string) (et.Json, error)
-func (s *Whatsapp) SendStickerMessageById(to, mediaObjectID string) (et.Json, error)
-func (s *Whatsapp) SendStickerMessageByURL(to, url string) (et.Json, error)
-func (s *Whatsapp) SendTemplate(to, parameter, template string) (et.Json, error)
-func (s *Whatsapp) SendTemplateInteractive(to, parameter, template string) (et.Json, error)
-func (s *Whatsapp) SendTemplateMedia(to, parameter, template string) (et.Json, error)
-func (s *Whatsapp) SendTextMessage(to, text string) (et.Json, error)
-func (s *Whatsapp) SendTextMessageWithPreviewURL(to, url string) (et.Json, error)
-func (s *Whatsapp) SendVideoMessageById(to, videoCaptionText, videoObjectID string) (et.Json, error)
-func (s *Whatsapp) SendVideoMessageByURL(to, url, videoCaptionText string) (et.Json, error)
-func (s *Whatsapp) SendmultiProduct(to, Text, header, footer, section string) (et.Json, error)
-func (s *Whatsapp) SetEventHandler(fn func(et.Json)) *Whatsapp
-func (s *Whatsapp) SetEventHandlerError(fn func(error)) *Whatsapp
-func (s *Whatsapp) SetVerifyToken(verifyToken string) *Whatsapp
-func (s *Whatsapp) Webhooks(w http.ResponseWriter, r *http.Request)
+func Bool(value bool) *bool
+func Handler(verifyToken, appSecret string, fn func([]Event)) http.HandlerFunc
+func ParseEvents(raw []byte) ([]Event, error)
+func ParseWebhook(r *http.Request, appSecret string) ([]Event, error)
+func ReadWebhook(r *http.Request) ([]byte, error)
+func Signature(raw []byte, appSecret string) string
+func VerifyHandler(verifyToken string) http.HandlerFunc
+func VerifySignature(raw []byte, signature, appSecret string) bool
+func VerifyTokenOk(got, want string) bool
+func New(token, phoneNumberId string) *Client
+func (s *Client) Call(ctx context.Context, method, path string, query url.Values, body any) (et.Json, error)
+func (s *Client) CreateTemplate(ctx context.Context, spec TemplateSpec) (TemplateResult, error)
+func (s *Client) DeleteMedia(ctx context.Context, id string) error
+func (s *Client) DeleteTemplate(ctx context.Context, name, id string) error
+func (s *Client) DownloadMedia(ctx context.Context, mediaUrl string) ([]byte, error)
+func (s *Client) GetMedia(ctx context.Context, id string) (MediaInfo, error)
+func (s *Client) MarkRead(ctx context.Context, messageId string, typing bool) error
+func (s *Client) Send(ctx context.Context, message Message) (SendResult, error)
+func (s *Client) SubscribeApp(ctx context.Context) (et.Json, error)
+func (s *Client) Template(ctx context.Context, name, language string) (TemplateInfo, bool, error)
+func (s *Client) Templates(ctx context.Context, query TemplateQuery) (TemplatePage, error)
+func (s *Client) URL() string
+func (s *Client) UpdateTemplate(ctx context.Context, id string, update TemplateUpdate) error
+func (s *Client) UploadMedia(ctx context.Context, filename, mimeType string, content io.Reader) (string, error)
+func BodyComponent(values ...string) Component
+func CopyCodeComponent(index int, code string) Component
+func HeaderComponent(value string) Component
+func HeaderMediaComponent(kind string, media Media) Component
+func OtpComponents(code string) []Component
+func QuickReplyComponent(index int, payload string) Component
+func UrlButtonComponent(index int, value string) Component
+func AsError(err error) (*Error, bool)
+func (s *Error) Error() string
+func (s *Error) IsRateLimit() bool
+func (s *Error) IsReengagement() bool
+func (s *Error) IsTemporary() bool
+func (s *Error) Text() string
+func ButtonsMessage(to, body string, buttons ...Button) Message
+func ListMessage(to, body, button string, sections ...Section) Message
+func TemplateMessage(to, name, language string, components ...Component) Message
+func TextMessage(to, body string) Message
+func UrlButtonMessage(to, body, text, link string) Message
+func TextParams(values ...string) []Parameter
+func (s Template) MarshalJSON() ([]byte, error)
+func AuthComponents(security bool, minutes int, otpType, text string) []TemplateComponent
 ```
 
 ## `jwt`
@@ -1579,6 +1924,7 @@ func GetToken(key string) (string, bool, error)
 func NewAppToken(app, device string, duration time.Duration) (string, error)
 func NewAuthentication(app, device, userId, name string, duration time.Duration) (string, error)
 func NewAuthorization(app, device, userId, name, tenantId, roleId string, duration time.Duration) (string, error)
+func NewAuthorizationWith(app, device, userId, name, tenantId, roleId string, payload et.Json, duration time.Duration) (string, error)
 func NewEphemeralToken(app, device, userId, name string, duration time.Duration) (string, error)
 func NewToken(app, device, userId, name string, payload et.Json, duration time.Duration) (string, error)
 func RenewToken(token string, duration time.Duration) (string, error)
@@ -1716,19 +2062,9 @@ type LoggerInterface interface {
 
 type WrapResponseWriter interface {
 	http.ResponseWriter
-	// Status returns the HTTP status of the request, or 0 if one has not
-	// yet been sent.
 	Status() int
-	// BytesWritten returns the total number of bytes sent to the client.
 	BytesWritten() int
-	// Tee causes the response body to be written to the given io.Writer in
-	// addition to proxying the writes through. Only one io.Writer can be
-	// tee'd to at once: setting a second one will overwrite the first.
-	// Writes will be sent to the proxy before being written to this
-	// io.Writer. It is illegal for the tee'd writer to be modified
-	// concurrently with writes.
 	Tee(io.Writer)
-	// Unwrap returns the original proxied target.
 	Unwrap() http.ResponseWriter
 }
 ```
@@ -1790,7 +2126,7 @@ Cola genérica por lotes: despacha al juntar `maxEvents` o al pasar `period`.
 Funciones y métodos:
 
 ```go
-func New[T any](
+func New[T any](queueSize int, maxEvents int, period time.Duration, handler func(context.Context, []T) error, ) *Queue[T]
 func (q *Queue[T]) Close()
 func (q *Queue[T]) Len() int
 func (q *Queue[T]) Push(item T)
@@ -1831,23 +2167,37 @@ IDs: UUID, ULID, XID, Snowflake.
 Funciones y métodos:
 
 ```go
+func DecodeSID(s string) (int64, error)
+func EncodeSID(id int64) string
 func GenHashKey(args ...interface{}) string
 func GenIndex() int64
 func GenKey(args ...interface{}) string
+func GenSID(tag string) string
 func GenSnowflake() string
 func GenULID(tag string) string
 func GenUUID(tag string) string
 func GenUUId(tag string) string
 func GenXID(tag string) string
+func GetSID(id string) string
 func GetULID(id string) string
 func GetUUID(id string) string
 func GetXID(id string) string
+func SID() string
+func SIDInt() int64
+func SIDNode() int64
+func SIDParts(id int64) (time.Time, int64, int64)
+func SetSIDNode(node int64) error
+func TagSID(tag, id string) string
 func TagULID(tag, id string) string
 func TagUUID(tag, id string) string
 func TagXID(tag, id string) string
 func ULID() string
 func UUID() string
 func XID() string
+func NewSIDGenerator(node int64) (*SIDGenerator, error)
+func (g *SIDGenerator) NewString() string
+func (g *SIDGenerator) Next() int64
+func (g *SIDGenerator) Node() int64
 ```
 
 ## `request`
@@ -1876,6 +2226,7 @@ func Http(method, uRL string, header, body et.Json, tlsConfig *tls.Config) (*Bod
 func HttpCtxWithTimeout(ctx context.Context, method, uRL string, header, body et.Json, tlsConfig *tls.Config, timeout time.Duration, defaultValue []byte) (*Body, Status)
 func HttpWithContext(ctx context.Context, method, uRL string, header, body et.Json, tlsConfig *tls.Config, timeout time.Duration, defaultValue []byte) (*Body, Status)
 func HttpWithTimeout(method, uRL string, header, body et.Json, tlsConfig *tls.Config, timeout time.Duration, defaultValue []byte) (*Body, Status)
+func IsMultipart(r *http.Request) bool
 func IsStatusOk(status int) bool
 func Name(r *http.Request) string
 func NewTlsConfig(caFile, certFile, keyFile string) (*tls.Config, error)
@@ -1906,8 +2257,11 @@ func SetPayload(ctx context.Context, payload et.Json) context.Context
 func SetRoleID(ctx context.Context, roleId string) context.Context
 func SetServiceId(ctx context.Context, serviceId string) context.Context
 func SetTenantID(ctx context.Context, tenantId string) context.Context
+func SetToken(ctx context.Context, token string) context.Context
 func SetUserID(ctx context.Context, userId string) context.Context
+func TeamID(r *http.Request) string
 func TenantID(r *http.Request) string
+func Token(r *http.Request) string
 func UserID(r *http.Request) string
 func ReadBody(body io.ReadCloser) (*Body, error)
 func (b Body) ToArrayJson() ([]et.Json, error)
@@ -1923,6 +2277,7 @@ func (b Body) ToTime() (time.Time, error)
 func (s ContextKey) Duration(ctx context.Context, def time.Duration) time.Duration
 func (s ContextKey) Json(ctx context.Context, def et.Json) et.Json
 func (s ContextKey) String(ctx context.Context, def string) string
+func GetFile(r *http.Request, field string, maxBytes int64) (File, error)
 func (s Status) ToJson() et.Json
 func (s Status) ToString() string
 func Query(r *http.Request, key string) *Value
@@ -1994,8 +2349,13 @@ Router `chi` con catálogo de endpoints: `NewApi` + `Public`/`Protected`/`Sessio
 Interfaces:
 
 ```go
+type MCPSource interface {
+	MCPTools(r *http.Request) ([]MCPToolDef, error)
+	MCPCall(req *http.Request) (int, []byte, error)
+}
+
 type Router interface {
-	UseAutentication(fn func(http.Handler) http.Handler)
+	UseAuthentication(fn func(http.Handler) http.Handler)
 	Protect(method, path string, handler func(http.ResponseWriter, *http.Request))
 	Public(method, path string, handler func(http.ResponseWriter, *http.Request))
 	With(method, path string, middlewares []func(http.Handler) http.Handler, handler func(http.ResponseWriter, *http.Request))
@@ -2005,35 +2365,158 @@ type Router interface {
 Funciones y métodos:
 
 ```go
+func Any(description ...string) et.Json
+func Array(items et.Json, description ...string) et.Json
+func Boolean(description ...string) et.Json
+func Dedicated(packageName string) ([]string, error)
+func Describe(schema et.Json, description string) et.Json
+func Enum(description string, values ...string) et.Json
 func GetRoutes() map[string]et.Json
 func HttpDelete(w http.ResponseWriter, r *http.Request)
 func HttpGet(w http.ResponseWriter, r *http.Request)
 func HttpSet(w http.ResponseWriter, r *http.Request)
+func Integer(description ...string) et.Json
+func MCPRequest(r *http.Request, def MCPToolDef, args et.Json) (*http.Request, error)
+func MCPToolJson(def MCPToolDef) et.Json
+func MCPToolName(endpoint Endpoint, base string) string
+func Number(description ...string) et.Json
+func Object(properties et.Json, required ...string) et.Json
+func OnDedicated(fn func(packageName, tenant string, dedicated bool)) error
 func OnDelete(f DeleteFn)
 func OnGet(f GetFn)
 func OnSet(f SetFn)
+func OriginAllowed(origins []string, origin string) bool
+func PathParams(path string) []string
 func Publish(r *chi.Mux, route Route) *chi.Mux
 func PushApiGateway(method, path, resolve string, tpHeader TpHeader, header et.Json, excludeHeader []string, params, body et.Json, version int, packageName string)
+func PushStatic(path, origin, mode, fallback string, version int, packageName string) string
+func ReleaseDedicated(packageName, tenant string) error
 func RemoveApiGateway(id string)
+func ServiceName() string
+func StaticId(path string) string
+func String(description ...string) et.Json
+func TenantId() string
+func ValidateSchema(schema et.Json, value any, name string) []string
 func With(r *chi.Mux, route Route, middlewares []func(http.Handler) http.Handler) *chi.Mux
 func NewApi(name, path, host string, port, rpc int, version int) *Api
+func (s *Api) AddErrorStatusConflict(statuses ...string)
+func (s *Api) AddErrorStatusForbidden(statuses ...string)
 func (s *Api) AddErrorStatusNotFound(statuses ...string)
+func (s *Api) DocRpc(method string, doc Doc)
+func (s *Api) Endpoints() []Endpoint
 func (s *Api) Item(status int, fn func(r *http.Request, body et.Json) (et.Item, error)) http.HandlerFunc
 func (s *Api) Items(fn func(r *http.Request, body et.Json) (et.Items, error)) http.HandlerFunc
 func (s *Api) List(fn func(r *http.Request) (et.List, error)) http.HandlerFunc
-func (s *Api) Protected(group, method, path, name string, handler http.HandlerFunc)
-func (s *Api) Public(group, method, path, name string, handler http.HandlerFunc)
+func (s *Api) ListEndpoints(r *http.Request, body et.Json) (et.Items, error)
+func (s *Api) ListRpcs(r *http.Request, body et.Json) (et.Items, error)
+func (s *Api) MCPTools() []et.Json
+func (s *Api) MountMCP(config ...MCPConfig)
+func (s *Api) MountMCPWith(path string, config MCPConfig, source MCPSource)
+func (s *Api) MountRpc(services any) error
+func (s *Api) Protected(group, method, path, name string, handler http.HandlerFunc, docs ...Doc)
+func (s *Api) Public(group, method, path, name string, handler http.HandlerFunc, docs ...Doc)
 func (s *Api) RegisterEndpoint(packageName, group, method, path, name string) error
-func (s *Api) Session(group, method, path, name string, handler http.HandlerFunc)
+func (s *Api) Session(group, method, path, name string, handler http.HandlerFunc, docs ...Doc)
 func (s *Api) UseAuthentication(middlewares ...func(http.Handler) http.Handler)
 func (s *Api) UseAuthorization(authorization func(method, path string) func(http.Handler) http.Handler)
 func (s *Api) UseIdempotency(middlewares ...func(http.Handler) http.Handler)
 func (s *Api) UseIdenpotency(middlewares ...func(http.Handler) http.Handler)
 func (s *Api) UseLimitRate(limitRate int64)
-func (s *Api) UseRegisterEndpoint(registerEndpoint func(packageName, group, method, path, name string) error)
+func (s *Api) UseRegisterEndpoint(registerEndpoint func(packageName, group, method, path, name, appId string) error)
+func (s *Doc) ToJson() et.Json
+func (s *Endpoint) ToJson() et.Json
 func IntToTpHeader(tp int) TpHeader
 func ToTpHeader(tp int) TpHeader
 func (t TpHeader) String() string
+```
+
+## `senders`
+
+Proveedores de envío (`New`: infobip, labsmobile, meta, gupshup, resend, mock), plantillas de WhatsApp (`TemplateManager`) y recepción de correo (`NewReceiver("imap", …)`).
+
+Interfaces:
+
+```go
+type Receiver interface {
+	Check(ctx context.Context) (MailboxState, error)
+	ReadEmails(ctx context.Context, cursor EmailCursor) ([]InboundEmail, EmailCursor, error)
+	MarkRead(ctx context.Context, uids ...uint32) error
+	Wait(ctx context.Context, interval time.Duration) error
+	Close() error
+}
+
+type Sender interface {
+	SendSMS(message SMS) (et.Json, error)
+	SendEmail(message Email) (et.Json, error)
+	SendWhatsApp(message WhatsApp) (et.Json, error)
+}
+
+type TemplateManager interface {
+	PublishWhatsAppTemplate(sender string, template WhatsAppTemplate) (TemplateState, error)
+	WhatsAppTemplateState(sender, name, language string) (TemplateState, bool, error)
+	DeleteWhatsAppTemplate(sender, name string) error
+}
+```
+
+Funciones y métodos:
+
+```go
+func ClearMockMessages(tenantId string) error
+func MetaSignature(raw []byte, appSecret string) string
+func MetaSignatureOk(raw []byte, signature, appSecret string) bool
+func MetaVerifyTokenOk(got, want string) bool
+func MockMessages(tenantId string) ([]et.Json, error)
+func (s *Gupshup) DeleteWhatsAppTemplate(sender, name string) error
+func (s *Gupshup) PublishWhatsAppTemplate(sender string, template WhatsAppTemplate) (TemplateState, error)
+func (s *Gupshup) SendEmail(message Email) (et.Json, error)
+func (s *Gupshup) SendSMS(message SMS) (et.Json, error)
+func (s *Gupshup) SendWhatsApp(message WhatsApp) (et.Json, error)
+func (s *Gupshup) WhatsAppTemplateState(sender, name, language string) (TemplateState, bool, error)
+func (s *Imap) Check(ctx context.Context) (MailboxState, error)
+func (s *Imap) Close() error
+func (s *Imap) MarkRead(ctx context.Context, uids ...uint32) error
+func (s *Imap) ReadEmails(ctx context.Context, cursor EmailCursor) ([]InboundEmail, EmailCursor, error)
+func (s *Imap) Wait(ctx context.Context, interval time.Duration) error
+func ParseEmail(raw []byte) (InboundEmail, error)
+func (s *Infobip) DeleteWhatsAppTemplate(sender, name string) error
+func (s *Infobip) PublishWhatsAppTemplate(sender string, template WhatsAppTemplate) (TemplateState, error)
+func (s *Infobip) SendEmail(message Email) (et.Json, error)
+func (s *Infobip) SendSMS(message SMS) (et.Json, error)
+func (s *Infobip) SendWhatsApp(message WhatsApp) (et.Json, error)
+func (s *Infobip) WhatsAppTemplateState(sender, name, language string) (TemplateState, bool, error)
+func (s *LabsMobile) SendEmail(message Email) (et.Json, error)
+func (s *LabsMobile) SendSMS(message SMS) (et.Json, error)
+func (s *LabsMobile) SendWhatsApp(message WhatsApp) (et.Json, error)
+func (s MailboxState) ToJson() et.Json
+func (s *Meta) DeleteWhatsAppTemplate(sender, name string) error
+func (s *Meta) PublishWhatsAppTemplate(sender string, template WhatsAppTemplate) (TemplateState, error)
+func (s *Meta) SendEmail(message Email) (et.Json, error)
+func (s *Meta) SendSMS(message SMS) (et.Json, error)
+func (s *Meta) SendWhatsApp(message WhatsApp) (et.Json, error)
+func (s *Meta) SubscribeApp(callbackUri, verifyToken string) (et.Json, error)
+func (s *Meta) WhatsAppTemplateState(sender, name, language string) (TemplateState, bool, error)
+func ParseGupshupInbound(raw []byte) ([]MetaEvent, error)
+func ParseInfobipInbound(raw []byte) ([]MetaEvent, error)
+func ParseMetaWebhook(raw []byte) ([]MetaEvent, error)
+func (s *Mock) DeleteWhatsAppTemplate(sender, name string) error
+func (s *Mock) PublishWhatsAppTemplate(sender string, template WhatsAppTemplate) (TemplateState, error)
+func (s *Mock) SendEmail(message Email) (et.Json, error)
+func (s *Mock) SendSMS(message SMS) (et.Json, error)
+func (s *Mock) SendWhatsApp(message WhatsApp) (et.Json, error)
+func (s *Mock) WhatsAppTemplateState(sender, name, language string) (TemplateState, bool, error)
+func NewImap(params et.Json) (Receiver, error)
+func NewReceiver(provider string, params et.Json) (Receiver, error)
+func (s *Resend) SendEmail(message Email) (et.Json, error)
+func (s *Resend) SendSMS(message SMS) (et.Json, error)
+func (s *Resend) SendWhatsApp(message WhatsApp) (et.Json, error)
+func New(provider string, params et.Json) (Sender, error)
+func NewGupshup(params et.Json) (Sender, error)
+func NewInfobip(params et.Json) (Sender, error)
+func NewLabsMobile(params et.Json) (Sender, error)
+func NewMeta(params et.Json) (Sender, error)
+func NewMock(params et.Json) (Sender, error)
+func NewResend(params et.Json) (Sender, error)
+func (s TemplateState) ToJson() et.Json
 ```
 
 ## `server`
@@ -2140,32 +2623,6 @@ func SetStdout(v Stdout)
 func Traces(kind, color string, err error) error
 ```
 
-## `stores`
-
-Stores sobre `jsql`: instancias, autorización (ACL), config por tenant, estado de formularios.
-
-Funciones y métodos:
-
-```go
-func DefineAuthorization(db *DB, tenantId, schema string) (*Authorization, error)
-func (s *Authorization) Author(profileId, method, path string) (bool, error)
-func (s *Authorization) Query(query et.Json) (et.Items, error)
-func (s *Authorization) RemoveAuthor(profileId, method, path string) error
-func (s *Authorization) SetAuthor(profileId, method, path string) error
-func (s *Authorization) SetPath(method, path string) error
-func DefineDbs(db *DB, schema string) (*Dbs, error)
-func DefineFormState(db *DB, tenantId, schema string) (*FormState, error)
-func (s *FormState) Delete(id string) error
-func (s *FormState) Get(id string, dest et.Json) (bool, error)
-func (s *FormState) Query(query et.Json) (et.Items, error)
-func (s *FormState) Set(id, tag, ownerId string, data et.Json) error
-func DefineInstance(db *DB, tenantId, schema string) (*Instance, error)
-func (s *Instance) Delete(id string) error
-func (s *Instance) Get(id string, dest any) (bool, error)
-func (s *Instance) Query(query et.Json) (et.Items, error)
-func (s *Instance) Set(tag, id, ownerId string, obj any) error
-```
-
 ## `strs`
 
 Utilidades de texto.
@@ -2206,6 +2663,85 @@ func StrToTime(val string) (time.Time, error)
 func Titlecase(str string) string
 func Trim(str string) string
 func Uppcase(s string) string
+```
+
+## `tcp`
+
+Cliente y servidor TCP con streams, y `Hub` para un clúster. Reglas en `tcp/spec.md`.
+
+Funciones y métodos:
+
+```go
+func NewTLS(certFile, keyFile, caFile string) (*tls.Config, *tls.Config, error)
+func NewClient(id, name string) (*Client, error)
+func (s *Client) Close() error
+func (s *Client) ConnectTo(addr string) error
+func (s *Client) ID() string
+func (s *Client) Name() string
+func (s *Client) OnConnect(fn func(conn *Client))
+func (s *Client) OnDisconnect(fn func(conn *Client, err error))
+func (s *Client) OnReceiveStream(fn func(conn *Client, message []byte, out *StreamWriter) error)
+func (s *Client) OnRequest(fn func(conn *Client, message []byte) ([]byte, error))
+func (s *Client) OnRequestStream(fn func(conn *Client, in *StreamReader) ([]byte, error))
+func (s *Client) OnSend(fn func(conn *Client, message []byte))
+func (s *Client) OnSendStream(fn func(conn *Client, in *StreamReader))
+func (s *Client) ReceiveStream(message []byte) (*StreamReader, error)
+func (s *Client) Request(message []byte) ([]byte, error)
+func (s *Client) RequestStream() (*StreamWriter, error)
+func (s *Client) Send(message []byte) error
+func (s *Client) SendStream() (*StreamWriter, error)
+func (s *Client) ServerID() string
+func (s *Client) ServerName() string
+func (s *Client) SetSecurity(cfg Security)
+func (s *Client) SetTimeout(timeout time.Duration) error
+func (s *Client) To() string
+func (s *Client) ToJson() et.Json
+func NewHub(id, name string) *Hub
+func (h *Hub) Clients() []*Client
+func (h *Hub) Close() error
+func (h *Hub) ConnectTo(addr string) (*Client, error)
+func (h *Hub) Disconnect(addr string) error
+func (h *Hub) DownServer(port int) error
+func (h *Hub) Heartbeat(interval time.Duration)
+func (h *Hub) ID() string
+func (h *Hub) LoadServer(port int) (*Server, error)
+func (h *Hub) Metrics(port int) (et.Json, error)
+func (h *Hub) Name() string
+func (h *Hub) OnConnect(fn func(srv *Server, conn *Client))
+func (h *Hub) OnDisconnect(fn func(srv *Server, conn *Client, err error))
+func (h *Hub) OnMessage(fn func(srv *Server, conn *Client, msg *Message))
+func (h *Hub) Send(addr string, msg *Message) error
+func (h *Hub) SendTo(port int, clientID string, msg *Message) error
+func (h *Hub) Servers() []*Server
+func (h *Hub) SetSecurity(cfg Security)
+func (h *Hub) SetTimeoutClient(timeout time.Duration) error
+func (h *Hub) SetTimeoutServer(timeout time.Duration) error
+func (h *Hub) Status() []et.Json
+func (h *Hub) ToJson() et.Json
+func NewServer(id, name string) (*Server, error)
+func (s *Server) Addr() string
+func (s *Server) Close() error
+func (s *Server) Count() int
+func (s *Server) ID() string
+func (s *Server) Listen(addr string) error
+func (s *Server) Name() string
+func (s *Server) OnConnect(fn func(conn *Client))
+func (s *Server) OnDisconnect(fn func(conn *Client, err error))
+func (s *Server) OnReceiveStream(fn func(conn *Client, message []byte, out *StreamWriter) error)
+func (s *Server) OnRequest(fn func(conn *Client, message []byte) ([]byte, error))
+func (s *Server) OnRequestStream(fn func(conn *Client, in *StreamReader) ([]byte, error))
+func (s *Server) OnSend(fn func(conn *Client, message []byte))
+func (s *Server) OnSendStream(fn func(conn *Client, in *StreamReader))
+func (s *Server) SetName(name string)
+func (s *Server) SetSecurity(cfg Security)
+func (s *Server) SetTimeout(timeout time.Duration) error
+func (s *Server) ToJson() et.Json
+func (s *StreamReader) Close()
+func (s *StreamReader) Read() ([]byte, error)
+func (s *StreamWriter) Close() error
+func (s *StreamWriter) CloseAndReceive() ([]byte, error)
+func (s *StreamWriter) CloseWithError(reason error) error
+func (s *StreamWriter) Write(data []byte) error
 ```
 
 ## `timezone`
@@ -2361,6 +2897,47 @@ func (s *Validator) Validate(value et.Json) (bool, error)
 func (s *Validator) ValidateFields(value et.Json, names ...string) (bool, error)
 ```
 
+## `websocket`
+
+Pub/sub por WebSocket: servidor y cliente en Go. Reglas en `websocket/spec.md`.
+
+Funciones y métodos:
+
+```go
+func NewClient() (*Client, error)
+func (s *Client) Close() error
+func (s *Client) Connect(url string) error
+func (s *Client) ID() string
+func (s *Client) OnConnect(fn func(c *Client))
+func (s *Client) OnDirect(fn func(c *Client, data json.RawMessage))
+func (s *Client) OnDisconnect(fn func(c *Client, err error))
+func (s *Client) OnMessage(fn func(c *Client, m Message))
+func (s *Client) Publish(channel string, data any) (int, error)
+func (s *Client) Subscribe(channel string) error
+func (s *Client) SubscribeQueue(channel, queue string) error
+func (s *Client) Subscriptions() []Subscription
+func (s *Client) Unsubscribe(channel string) error
+func (s *Conn) Close() error
+func (s *Conn) ID() string
+func (s *Conn) Request() *http.Request
+func (s *Conn) Send(data any) error
+func (s *Conn) Subscribe(channel string) error
+func (s *Conn) SubscribeQueue(channel, queue string) error
+func (s *Conn) Subscriptions() []Subscription
+func (s *Conn) Unsubscribe(channel string) error
+func NewServer() (*Server, error)
+func (s *Server) Addr() string
+func (s *Server) Close() error
+func (s *Server) Count() int
+func (s *Server) Listen(addr string) error
+func (s *Server) OnConnect(fn func(c *Conn) error)
+func (s *Server) OnDisconnect(fn func(c *Conn, err error))
+func (s *Server) OnSubscribe(fn func(c *Conn, sub Subscription) error)
+func (s *Server) OnUnsubscribe(fn func(c *Conn, sub Subscription))
+func (s *Server) Publish(channel string, data any) (int, error)
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request)
+```
+
 ## `xls`
 
 Leer y escribir hojas de cálculo / CSV.
@@ -2381,4 +2958,3 @@ func (s *XlsReader) Close() error
 func (s *XlsReader) GetRows(nameSheet string) ([][]string, error)
 func (s *XlsReader) GetSheet(nameSheet string, columns []string) ([]et.Json, error)
 ```
-

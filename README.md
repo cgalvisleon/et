@@ -4,7 +4,7 @@
 
 ## Installation
 
-Requires Go 1.25. Add the module and import only the packages you use:
+Requires Go 1.26. Add the module and import only the packages you use:
 
 ```bash
 go get github.com/cgalvisleon/et@latest
@@ -57,6 +57,13 @@ Infrastructure packages (`cache`, `event`, `jsql`) read their configuration from
 - **Behavior change:** the default lang of a search is `spanish` (it was `simple`; `DB_SEARCH_LANG` changes it). Postgres builds one GIN index per declared lang, creates and drops them with `CREATE/DROP INDEX CONCURRENTLY` outside a transaction (without blocking writes), rebuilds an invalid one and drops the search indexes jsql made that no search uses any more; MySQL uses `ALGORITHM=INPLACE, LOCK=SHARED` (writes wait while a `FULLTEXT` is built). `DB_SEARCH_INDEXES=off` turns that off at start and `db.ApplySearchIndexes(model)` applies them by hand.
 - **Removed:** the `store` engine (F-23), `cmd/store` and `cmd/storecheck`. The store by dense id is `jstore` (v4: `Insert`, `Update`, `Delete`, `Exists`, `Read`, `ReadFrom`, `Compact`, `Doctor`). Code that imports `github.com/cgalvisleon/et/store` (in josefina: `internal/etstore`) needs v1.0.53 or earlier (josefina pins v1.0.51) or a port to `jstore`.
 - `jsql` security (F-67): `db.QueryUntrusted(json, jsql.QueryOptions{...})` runs JSQL that comes from a client or an agent under limits (see "Untrusted JSQL" below); `db.Query` is unchanged. Fixes that keep the SQL of valid input: MySQL escapes the backslash in `db.Sql` arguments and in `drop`/`create`/`alter` of users and databases; INT/FLOAT values that are not numbers are quoted instead of written raw; an aggregate value only takes a field; DDL names must be letters, digits and `_` and defaults are quoted by type; `ReadOnlyQuery` refuses `query_to_xml`, `set_config`, `pg_advisory_*`, `dblink*`, `lo_*`… and takes `ReadOnly.Role`; postgres and josefina connect with `standard_conforming_strings=on`; `DB.ToJson()` and the scripts' `getParams()` show the password as `***`.
+- **Breaking:** `cache.New(Params)` and `event.New(Params)`, which open a connection of their own, are now `cache.LoadTo(Params)` and `event.LoadTo(Params)`.
+- **Removed:** `stores` (instances, authorization, per-tenant config, form state); no replacement in `et`: define your own `jsql` models.
+- **Behavior change:** `cache.Load()` returns an error when `REDIS_HOST` is empty; it no longer falls back to an in-process store. `event.Load()` also needs `NATS_HOST`.
+- `jsql` tag fields: a column whose value comes from a REST call built with the row (see "Tag fields" below).
+- `jflow` (new): flows, steps, scripts and runs stored with `jsql` and run by `jwf`, with cron, event and webhook triggers.
+- `frontend` (new, after v1.0.54): secure server of a built SPA that registers itself in the gateway.
+- **Go 1.26** (after v1.0.54): `go.mod` asks for `go 1.26.0` because of `excelize/v2` v2.11.1. Projects and images on Go 1.25 have to move to an up-to-date Go 1.26.
 
 ## Packages
 
@@ -67,8 +74,7 @@ Each table lists the main public API of every package. `go doc github.com/cgalvi
 | Package     | Public API                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Example                                            |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | `et`        | `Json` (`Str`, `Int`, `Bool`, `Num`, `Time`, `Json`, `ArrayStr`, `ArrayJson`, `ValStr`, `ValInt`, `Set`, `Put`, `Clear`, `Get`, `Update`, `Clone`, `DeepClone`, `ToString`, `ToObject`), `ToJS`/`FromJS`/`JsonOf`/`GoArg` (a `Json` in goja scripts: an object over the same map, keys as properties and its methods by their Go names), `Item`, `Items`, `List`, conditions (`Eq`, `More`, `In`, `Between`, `ToCondition`, `AddCondition`, `EvaluateObject`, `EvaluateValue`, `Fld` (a field reference, `{field: "name"}` in JSON)), `From(items).Where(...).All()`            | `data.ValStr("Cali", "user", "city")`              |
-| `jsql`      | `Load`, `LoadTo`, `ConnectTo`, `CreateDB`, `DropDB`, `TestConnection`; `DB.Define`, `DefineModel`, `Query` (JSQL, queries and commands in JSON: queries, commands, `define`, and `drop`/`truncate`/`create`/`alter` of models, schemas, databases and users), `Sql`; `Model.Insert`, `Update`, `Upsert`, `Delete`, `Bulk`, `Select`, `Where`, `WhereByJson`, `DefineValidate`; `Query.All`, `One`, `Limit`, `Count`; `NewTx`, `DefineSeries` (`GenSerie`, `GenSerieTx`, `GenValue`, `GenValueTx`); `Bind(source, vars)` (`{{name}}` variables); `Wrapper`, `BindWrapper`, `ToJsMapWrapper` (goja) | `users.Where(jsql.Eq("id", id)).One()`             |
-| `stores`    | `DefineInstance` (`Set`, `Get`, `Delete`, `Query`), `DefineAuthorization` (`SetAuthor`, `Author`, `RemoveAuthor`), `DefineConfig` (`SetConfig`, `Get`), `DefineFormState`                                                                                                                                                                                                                                                                                                                                                                                                       | `ok, _ := auth.Author(profileId, "GET", "/users")` |
+| `jsql`      | `Load`, `LoadTo`, `ConnectTo`, `CreateDB`, `DropDB`, `TestConnection`; `DB.Define`, `DefineModel`, `Query` (JSQL, queries and commands in JSON: queries, commands, `define`, and `drop`/`truncate`/`create`/`alter` of models, schemas, databases and users), `Sql`; `Model.Insert`, `Update`, `Upsert`, `Delete`, `Bulk`, `Select`, `Where`, `WhereByJson`, `DefineValidate`, `DefineTag`; `Query.All`, `One`, `Limit`, `Count`; `NewTx`, `DefineSeries` (`GenSerie`, `GenSerieTx`, `GenValue`, `GenValueTx`); `Bind(source, vars)` (`{{name}}` variables); `Wrapper`, `BindWrapper`, `ToJsMapWrapper` (goja) | `users.Where(jsql.Eq("id", id)).One()`             |
 | `mem`       | `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `Delete`, `Exists`, `Keys`, `Clear`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `mem.Set("k", "v", time.Minute)`                   |
 | `ephemeral` | `NewInstance(expiration)`, `Set`, `Get`, `Del`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `e := ephemeral.NewInstance(time.Minute)`          |
 | `dt`        | `Up(key, data)`, `Get(key).Json()`, `GetObject`, `Drop`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `dt.Up("cfg", et.Json{"a": 1})`                    |
@@ -80,6 +86,7 @@ Each table lists the main public API of every package. `go doc github.com/cgalvi
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `router`     | `NewApi(name, path, host, port, rpc, version)`, `Api.Public`, `Protected`, `Session`, `Item`, `Items`, `List`, `UseAuthentication`, `UseAuthorization`, `UseLimitRate`                                    | `api.Protected("users", router.GET, "/users/{id}", "Get user", api.Item(200, getUser))` |
 | `server`     | `New(name, port)` → `Ettp` (`Mount`, `HandleFunc`, `Use`, `Start`, `Close`); `NewApi`                                                                                                                     | `srv := server.New("api", 3000); srv.Start()`                                           |
+| `frontend`   | `New(Config{Name, Path, Port, Host, Dist, Proxy, Security…})` → `Server` (`Start`, `Listen`, `Close`, `Handle`, `Handler`); `MemoryLimiter`, `CacheLimiter` | `frontend.New(frontend.Config{Name: "shop-web", Path: "/app/shop", Dist: dist})`         |
 | `ettp/v2`    | `New(name, *Config)` → `Server` (`Public`, `Private`, `SetRouter`, `Use`, `Start`, `Save`, `Reset`)                                                                                                       | `ettp.New("gateway", &ettp.Config{Port: 3300})`                                         |
 | `ettp/v1`    | Older gateway: `New(*Config)`, `SetRouter`, `SetProxy`, `SetPortForward`, `PublicRoute`, `PrivateRoute`                                                                                                   | —                                                                                       |
 | `middleware` | `Authentication`, `Logger`, `Recoverer`, `RequestID`, `AllowAll`, `GetBearerToken`, `NewMetric`, `SetTelemetryOutput`                                                                                     | `r.Use(middleware.Logger)`                                                              |
@@ -93,8 +100,8 @@ Each table lists the main public API of every package. `go doc github.com/cgalvi
 
 | Package      | Public API                                                                                                                                                                                                                                                                                                                     | Example                                                                    |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| `cache`      | `Load`, `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `GetObject`, `SetObject`, `Delete`, `DeleteByPrefix`, `Incr`, `Exists`, `Expire`, `LPush`, `LRange`, `ObjectSet`/`ObjectGet`, `CollectionPut`/`CollectionFind`                                                                                                            | `v, ok, err := cache.Get("key", "")`                                       |
-| `event`      | `Load`, `Publish`, `Subscribe`, `Queue`, `Stack`, `Source`, `On`, `Unsubscribe`, `SubscribeWith`, `QueueWith`, `StackWith` (by key: several listeners per channel), `UnsubscribeKey`, `HasKey`, `Close`                                                                                                                        | `event.Publish("user:created", data)`                                      |
+| `cache`      | `Load`, `LoadTo(Params)` (a connection of its own), `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `GetObject`, `SetObject`, `Delete`, `DeleteByPrefix`, `Incr`, `Exists`, `Expire`, `LPush`, `LRange`, `ObjectSet`/`ObjectGet`, `CollectionPut`/`CollectionFind`                                                                                                            | `v, ok, err := cache.Get("key", "")`                                       |
+| `event`      | `Load`, `LoadTo(Params)` (a connection of its own), `Publish`, `Subscribe`, `Queue`, `Stack`, `Source`, `On`, `Unsubscribe`, `SubscribeWith`, `QueueWith`, `StackWith` (by key: several listeners per channel), `UnsubscribeKey`, `HasKey`, `Close`                                                                                                                        | `event.Publish("user:created", data)`                                      |
 | `graph`      | `Load()` → `Conn` (`HealthCheck`, `Close`)                                                                                                                                                                                                                                                                                     | `conn, _ := graph.Load()`                                                  |
 | `queue`      | `New[T](size, maxEvents, period, handler)`, `Push`, `Len`, `Close`                                                                                                                                                                                                                                                             | `q.Push(item)`                                                             |
 | `crontab`    | `New(tag, store, opts...)` (instance; `WithHandler`) or `Load` (global), `CronJob`, `ScheduleJob`, `StopJob`, `StartJob`, `RemoveJob`, `GetJob`, `Http*`; states `pending`→`scheduled`⇄`running`→`finished`/`failed`, `paused`, `missed`, `canceled`; `LastRun`, `WithRetries`, `WithTimeout`; replicas with the same tag elect a leader and fail over | `crontab.CronJob(tag, owner, "0 * * * *", 0, nil, fn)`                     |
@@ -107,7 +114,7 @@ Each table lists the main public API of every package. `go doc github.com/cgalvi
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | `jwt`     | `NewToken`, `NewAuthentication`, `NewAuthorization`, `NewAppToken`, `NewEphemeralToken`, `Validate`, `RenewToken`, `DeleteToken`                   | `claim, err := jwt.Validate(token)` |
 | `claim`   | `NewToken`, `NewAuthenticationToken`, `ParseToken`, `Claim.ToJson`                                                                                 | `c, _ := claim.ParseToken(token)`   |
-| `senders` | Send providers moved from core-studio: `New(provider, params)` → `Sender` (`SendSMS`, `SendEmail`, `SendWhatsApp`) for `infobip`, `labsmobile` (SMS), `meta` (WhatsApp Cloud over `jwsp`, plus its webhook reader), `resend` (email) and `mock` (records in the tenant cache, sends nothing); `TemplateManager` for WhatsApp templates | `s, _ := senders.New("infobip", params); s.SendSMS(senders.SMS{To: to, Text: text})` |
+| `senders` | Send providers moved from core-studio: `New(provider, params)` → `Sender` (`SendSMS`, `SendEmail`, `SendWhatsApp`) for `infobip`, `labsmobile` (SMS), `meta` (WhatsApp Cloud over `jwsp`, plus its webhook reader), `gupshup` (WhatsApp), `resend` (email) and `mock` (records in the tenant cache, sends nothing); `TemplateManager` for WhatsApp templates; `NewReceiver("imap", params)` reads a mailbox | `s, _ := senders.New("infobip", params); s.SendSMS(senders.SMS{To: to, Text: text})` |
 | `service` | `LoadSend(tenantId, name, email)` → `Send` (`SendOTPEmail`, `SendOTPSMS`, `VerifyOTP`, `SendEmail`, `SendSMS`, `SendWhatsapp`); `LoadLocalStorage` | `ok, _ := send.VerifyOTP(key, otp)` |
 | `utility` | `Hash`/`Match` (bcrypt), `EncryptAES`/`DecryptAES`, `HashSHA256`, `GetOTP`, `ValidEmail`, `ValidPhone`, `ToBase64`                                 | `h, _ := utility.Hash(password)`    |
 
@@ -116,6 +123,7 @@ Each table lists the main public API of every package. `go doc github.com/cgalvi
 | Package | Public API                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Example                                                        |
 | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | `jwf`   | `New(id)` → `WorkFlow` (`NewFlow`, `Run`, `GetInstance`, `RunInstance`, `StopInstance`, `OnChange`); `Flow.Step`, `Error`, `AddStep`; `LoadFlow`, `Run` (code, bindings, reads → last value and the globals read back), `RunCode`, `RunScripts`, `Bindings` (the standard bindings: console, fetch, cache, event, jrpc…), `Binder`, `GoValue` (a Go value for scripts); `Instance.OnLog` / `Step.OnLog` (console); script `ctx`/`params` (`set`, `put`, `view`, `omit`, `get`…) and status bindings (`statusActive`, `statusList()`…); `evaluateObject`/`evaluateValue` and field references (`field`, `sum`, `year`…) | `wf.Run("signup", "signup", "", "", ctx, nil, true, userId)`   |
+| `jflow` | `Define(db, schema, Host)` → `Store` (`SetHooks`, `Mount`, `SeedSteps`, `NewFlow`, `UpdateFlow`, `RunFlow`, `RunFlowByTag`, `TestFlow`, `StartTriggers`, `StopTriggers`); `ValidateFlow`, `ComposeFlow` | `store.RunFlowByTag(scope, "signup", ctx)` |
 | `jia`   | `New(tag, store, userId)`, `Load(id, store)` → `Ia` (`SetModelAgent`, `SetContextAgent`, `SetSkillAgent`, `Conversation`, `Embed`, `LoadRouter`); `NewApiSkill`                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `conv, _ := ai.Conversation(ctx, "support", to, name, prompt)` |
 | `ia`    | `Load(db, schema, Config)` → `Rag` (`IngestFile`, `IngestSQL`, `Ask`, `ListDocuments`, `DeleteDocument`, `ListMessages`, `LoadRouter`); `LoadIndex` → `IngestText`, `Search`, `DeleteDocumentsOf`, `DeleteProject` with an `Embedder` (`HttpEmbedder`); `ExtractFile`, `RowsText`                                                                                                                                                                                                                                                                                                                                      | `rag.Ask(ctx, tenant, project, conv, user, "question")`        |
 | `cmds`  | `NewStage`, `NewStep`, `AppendCmd`, `RunOS`, `RunSSH`, `Load(file)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `cmds.NewStep("build", "").AppendCmd("go build ./...")`        |
@@ -232,6 +240,28 @@ items, _ := db.Query(et.Json{"steps": et.Json{
 ```
 
 Drivers: `postgres`, `sqlite` (no CGO), `oracle` 19c+, `mysql` 8.0+, `mssql` 2022+ and `josefina` (Josefina's Postgres protocol; it does not create databases, and it keeps a model's attributes at the root of the document instead of in `_source`). The full behavior is in [`jsql/spec.md`](jsql/spec.md); the public API is gathered in [`jsql/catalog.go`](jsql/catalog.go).
+
+### Tag fields (`DefineTag`)
+
+A tag field is not stored: its value comes from a REST call built with the data of the row. The url, `Params`, `Headers` and `Body` take `{{field}}` (a column or attribute of the model) and `{{auth.x}}` (a value given with `Auth`).
+
+```go
+orders.DefineTag("state", jsql.TagConfig{
+    Method:  "GET",
+    Url:     "https://billing.example.com/orders/{{id}}",
+    Headers: et.Json{"Authorization": "{{auth.Authorization}}"},
+    Result:  "result.state", // path of the value in the JSON response
+    Timeout: 5,              // seconds: 10 by default, 60 at most
+    Default: "unknown",      // value when the call fails
+})
+
+items, _ := orders.Select("id", "total", "state").
+    Auth(et.Json{"Authorization": "Bearer " + token}).
+    Where(jsql.Eq("client_id", "c1")).
+    All()
+```
+
+The call runs only when the select names the field, never with an empty select or `*`. A query makes up to 8 calls at once; one that fails gives `Default` and is logged, and the query goes on. A tag cannot be used in `where` or `orders`. `Model.TestTag(name, values, auth)` runs it with test values and keeps the outcome in the definition. Details in [`jsql/spec.md`](jsql/spec.md) §7.
 
 ### Untrusted JSQL (`QueryUntrusted`)
 
@@ -525,6 +555,54 @@ if _, err := tx.Commit(); errors.Is(err, jstore.ErrConflict) {
 
 `go run ./cmd/jstore` runs the whole API in a temporary directory (`-dir ./data` keeps it). `go run ./cmd/jstore -assets` copies the table `js_assets.assets` of the local `josephine` database (connection from `DB_*` in `.env`) into the store `js_asset` (kept in `./data/js_asset`, or under `-dir`) with 256 concurrent writers and prints the write time, Insert/s, MB/s and the Insert latency (p50, p99, max); `-db`, `-schema`, `-table`, `-model`, `-workers`, `-page` (disk blocks per query) change it, and `-many N` makes each writer store N rows per `InsertMany` call. The table is read into memory first (`-preload`, on by default) so only the writes are timed; `-target postgres` writes the same rows to PostgreSQL instead (table `public.js_asset` of the database `jstore_bench`, recreated each run, one autocommit `INSERT` per row over `-pgconns` connections) to compare. `-export rows.jsonl.gz` writes the table to a file (one JSON row per line) and `-source rows.jsonl.gz` loads from it, for a machine without the source database (`test/linuxvm/assets.sh` runs the comparison in the Linux VM on IA). The file formats and rules are in `jstore/doc.go`.
 
+### Frontend behind the gateway (`frontend`)
+
+`frontend` serves a built SPA (a `go:embed all:dist`, Module Federation chunks start with `_`) under its base path and
+registers itself in the et apigateway (`ettp/v2`) over NATS: `router.PushStatic(Path, HOST:PORT+Path, "proxy",
+"index.html")` when it starts (published again when the gateway restarts) and `RemoveApiGateway` when it closes (unless
+`GATEWAY_KEEP=true`). Locally the default (`false`) removes the route; in Kubernetes the mold `frontend/deploy/k8s.yaml`
+sets `GATEWAY_KEEP=true`: in a rolling update or with several replicas behind one Service, a pod that shuts down must
+not remove the route of the others (the gateway asks for it again on its reset; a retired app is removed by hand). No ingress per app: the gateway is the only entry and the
+browser sees one origin.
+
+```go
+//go:embed all:dist
+var dist embed.FS
+
+app, _ := fs.Sub(dist, "dist")
+srv, err := frontend.New(frontend.Config{
+    Name: "shop-web", Path: "/app/shop", Port: 3700, Dist: app, // Vite: base "/app/shop/"
+    Proxy: &frontend.Proxy{ // optional BFF: the browser never sees the service key
+        Upstream: "http://orders:3000/api",          // API_URL
+        Origins:  []string{"https://shop.example.com"}, // ORIGINS
+        Routes: []frontend.Route{
+            {Method: "GET", Path: "/orders/{id}", Group: "read"},
+            {Method: "POST", Path: "/payments", Group: "pay", Captcha: true},
+        },
+        Limits: map[string]frontend.Limit{"read": {Requests: 300, Window: 15 * time.Minute}, "pay": {Requests: 30, Window: 15 * time.Minute}},
+    },
+})
+if err != nil {
+    logs.Fatal(err) // a missing or invalid setting stops it: no upstream, key (API_KEY), origins, captcha secret…
+}
+srv.Start() // blocks until SIGINT/SIGTERM; then readyz 503, routes out of the gateway, HTTP shutdown
+```
+
+- **Files**: hashed assets `Cache-Control: public, max-age=31536000, immutable`; `index.html`, `mf-manifest.json`,
+  `remoteEntry.js` (and the rest) `no-cache` with a sha256 ETag; gzip when it pays; a route without extension gets the
+  page, a missing file a 404 (never the page as a script); dot files are never served; `/healthz`, `/readyz`.
+- **Headers**: CSP `'self'` (+ `CSP_EXTRA` or `Security.CSPExtra`, or a whole `CSP`), `frame-ancestors 'self'`, HSTS only
+  behind https, `nosniff`, `Referrer-Policy`, `Permissions-Policy`; never a CORS header.
+- **Proxy**: list of method + route (`{param}` segments validated), query forwarded, only allowed headers with valid
+  values, `MaxBytesReader`, server and client timeouts, generic errors (5xx of the upstream → 502), the key only from the
+  environment, never logged; limits per IP (`X-Forwarded-For` counted from the right, `TRUSTED_PROXY_HOPS`) per second and
+  per group; reCAPTCHA verified on the server. `Handle(method, path, h)` mounts more routes of the process (phase 2).
+- **Config**: flag > variable > code > default: `-port`/`PORT` (3700), `-host`/`HOST`, `-path_url`/`PATH_URL`,
+  `-gateway`/`GATEWAY`; `EnvPrefix: "WEB"` reads `WEB_PORT`… (a folder whose `.env` belongs to another service).
+- **Deploy**: `frontend/deploy/` has the Dockerfile (npm ci → Go + govulncheck → scratch, non-root), its dockerignore
+  and a Kubernetes manifest (Deployment + ClusterIP Service, `secretKeyRef`, no Ingress, `GATEWAY_KEEP=true`).
+  `--build-arg GOVULNCHECK=off` skips govulncheck (offline, or a finding with no fix yet).
+
 ### Workflows with `jwf`
 
 `jwf.New` calls `cache.Load()` and `event.Load()`. The first step is the trigger; the next ones chain in order. Persist flows through `OnChange`.
@@ -545,6 +623,26 @@ instance, _ := wf.GetInstance("signup", "signup", "", "", et.Json{}, userId)
 instance.OnLog(func(line et.Json) { logs.Info(line.ToString()) })
 result, err := wf.RunInstance(instance, et.Json{"email": "ana@x.com"}, et.Json{}, true, userId)
 ```
+
+### Stored flows with `jflow`
+
+`jflow` stores flows, steps, scripts and runs in four `jsql` models and runs them with `jwf`. The project implements `jflow.Host`: who makes a request (`ScopeOf`), the next code of a series (`Code`) and what its scripts can use (`Bindings`).
+
+```go
+store, err := jflow.Define(db, "flows", host) // host: jflow.Host (ScopeOf, Code, Bindings)
+if err != nil {
+    logs.Fatal(err)
+}
+store.SeedSteps(steps)      // creates the missing steps of your catalog and updates the older ones
+store.Mount(api)            // /flows, /steps and /hooks, all with session
+store.StartTriggers()       // cron, scheduled, event and webhook triggers
+defer store.StopTriggers()
+
+scope := jflow.Scope{TenantId: tenantId, UserId: userId}
+result, err := store.RunFlowByTag(scope, "signup", et.Json{"email": "ana@x.com"})
+```
+
+`RunFlow` and `RunFlowByTag` run only active flows; `TestFlow` also runs a draft. A script calls another flow with `flows.run(key, ctx)`, up to `FLOW_CALL_DEPTH` flows in a chain. `SetHooks` adds the project's own rules to saving a flow. The triggers need NATS (`event.Load()`) and their state belongs to each replica.
 
 ### Crontab
 
@@ -593,21 +691,27 @@ hits, _ := index.Search(ctx, tenantId, projectId, "reset the router", 5, 0.3, em
 | Package       | Variables                                                                                                                                                                                                                                                                                                                                                               |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `jsql`        | `DB_DRIVER` (`postgres`), `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_RECORD_LIMIT` (1000), `DB_IS_DEBUG`, `DB_APP_NAME`; postgres `DB_SSLMODE`; oracle `DB_SSL`, `DB_SSL_VERIFY`; every connection `DB_POOL_MAX_OPEN`, `DB_POOL_MAX_IDLE`, `DB_POOL_LIFETIME`, `DB_POOL_IDLE_TIME`; search `DB_SEARCH_LANG` (`spanish`), `DB_SEARCH_INDEXES` (`on`); `DB_DEBUG_VALUES` (`true`); mysql `DB_MULTI_STATEMENTS` (`true`) |
-| `cache`       | `REDIS_HOST`, `REDIS_PASSWORD`, `REDIS_DB`                                                                                                                                                                                                                                                                                                                              |
-| `event`       | `NATS_HOST`, `NATS_USER`, `NATS_PASSWORD`                                                                                                                                                                                                                                                                                                                               |
+| `cache`       | `REDIS_HOST` (required by `Load`), `REDIS_PASSWORD`, `REDIS_DB`, `REDIS_MAX_RETRIES` (1000)                                                                                                                                                                                                                                                                                                                              |
+| `event`       | `NATS_HOST` (required by `Load`), `NATS_USER`, `NATS_PASSWORD`                                                                                                                                                                                                                                                                                                                               |
 | `graph`       | `NEO4J_HOST`, `NEO4J_USER`, `NEO4J_PASSWORD`                                                                                                                                                                                                                                                                                                                            |
-| `claim`       | `SECRET` (default `"1977"`)                                                                                                                                                                                                                                                                                                                                             |
+| `claim`       | `SECRET` (required: the process stops without it)                                                                                                                                                                                                                                                                                                                                             |
 | `jia`, `ia`   | `OPENAI_API_KEY` (not needed by `ia.LoadIndex`); `ia` also `IA_EMBEDDING_MODEL`, `IA_CHAT_MODEL`, `IA_CHUNK_SIZE`, `IA_CHUNK_OVERLAP`, `IA_TOP_K`                                                                                                                                                                                                                       |
 | `dt`          | `PRODUCTION` (`true` stores in Redis)                                                                                                                                                                                                                                                                                                                                   |
 | `jwf`, `jsql` | `MAX_AUDIT_LOG` (1000)                                                                                                                                                                                                                                                                                                                                                  |
 | `validator`   | `LANG`                                                                                                                                                                                                                                                                                                                                                                  |
 | `middleware`  | `TELEMETRY_FORMAT` (`text` on a terminal, `json` elsewhere, `off`), `TELEMETRY_LOG` (`all`, `errors`), `LATENCY_LIMIT` (1000 ms, `WARN` above it), `REQUESTS_LIMIT` (400 per second per method and path)                                                                                                                                                                |
+| `router` | `TENANT_ID` (set = the dedicated instance of that tenant), `RPC_HOST`, `MCP_ORIGINS` |
+| `crontab` | `CRONTAB_HEARTBEAT` (1s), `CRONTAB_RUN_TIMEOUT` (1h), `CRONTAB_CATCH_UP` (1h) |
+| `jflow` | `FLOW_CALL_DEPTH` (5) |
+| `jwt`, `reg` | `JWT_EPHEMERAL_DURATION` (15 minutes); `SID_NODE` (0..1023; unset = random) |
+| `frontend` | `PORT` (3700), `HOST` (`http://localhost`), `PATH_URL`, `GATEWAY` (`true`), `GATEWAY_KEEP` (`false`), `SHUTDOWN_DELAY`, `CSP`, `CSP_EXTRA`, `HSTS_MAX_AGE` (a year); with a proxy `API_URL`, `API_KEY`, `ORIGINS`, `API_LIMIT_RATE_PER_SECOND`, `TRUSTED_PROXY_HOPS`, `RECAPTCHA_SECRET`. `EnvPrefix` goes before all but `API_KEY` and `RECAPTCHA_SECRET` |
+| `cmd/apigateway` | `GATEWAY_PORT` (4040), `GATEWAY_RPC_PORT` (4400), `GATEWAY_PARENT` (`/api`) |
 
 ## CLI binaries
 
 ```bash
 go run ./cmd/create      # scaffolding: project, microservice, model, rpc
-go run ./cmd/apigateway  # API gateway (ettp)
+go run ./cmd/apigateway  # API gateway (ettp/v2): NATS_HOST required, REDIS_HOST optional; -port/GATEWAY_PORT 4040
 go run ./cmd/server      # TCP node (port 1377); ./cmd/client connects to it
 go run ./cmd/ia          # RAG HTTP API (PORT, default 3300)
 go run ./cmd/jstore      # jstore example with et.Json: Insert, InsertMany, Update, Delete, Batch, UpdateIf, Exists, Len, Empty, Read, ReadMany, ReadFrom, indexes, ReadOps, Retain, Compact, Doctor, Engine

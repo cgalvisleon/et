@@ -1,0 +1,74 @@
+# Molde de despliegue de un frontend de et/frontend (F-87): un Deployment y un Service interno, sin Ingress. El
+# apigateway (ettp/v2) es la única entrada: el frontend se registra solo en él por NATS (router.PushStatic, modo proxy) con
+# HOST:PORT = el Service. Cambia <app>, la imagen, el namespace y los Secrets; los valores secretos nunca van aquí.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: <app>-web
+  labels: { app: <app>-web }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: <app>-web }
+  template:
+    metadata:
+      labels: { app: <app>-web }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: web
+          image: <registro>/<app>-web:<versión>
+          ports:
+            - { name: http, containerPort: 3700 }
+          env:
+            - { name: PORT, value: "3700" }
+            # Como lo alcanza el gateway: el Service (sin puerto; et/frontend agrega PORT)
+            - { name: HOST, value: "http://<app>-web" }
+            - { name: PATH_URL, value: "/app/<app>" }
+            # Conservar la ruta al cerrar (F-87, pregunta quitar-al-cerrar): la ruta apunta al Service, no al pod; en un
+            # rolling update o con varias réplicas, el pod que se apaga no debe quitarla a los demás (el gateway la vuelve a
+            # pedir en su reset). En local el código la quita (false por omisión). Con EnvPrefix lleva el prefijo
+            # (WEB_GATEWAY_KEEP en ilumina). Una app retirada se quita a mano del gateway.
+            - { name: GATEWAY_KEEP, value: "true" }
+            - { name: SHUTDOWN_DELAY, value: "5s" }
+            # El ingress delante del gateway agrega la IP del cliente a X-Forwarded-For; el gateway no
+            - { name: TRUSTED_PROXY_HOPS, value: "1" }
+            # Orígenes extra de la CSP ('self' por omisión), p. ej. el NATS por websocket
+            - { name: CSP_EXTRA, value: "connect-src wss://nats.<dominio>" }
+            - { name: NATS_HOST, valueFrom: { secretKeyRef: { name: <app>-web, key: NATS_HOST } } }
+            - { name: NATS_USER, valueFrom: { secretKeyRef: { name: <app>-web, key: NATS_USER } } }
+            - { name: NATS_PASSWORD, valueFrom: { secretKeyRef: { name: <app>-web, key: NATS_PASSWORD } } }
+            # Solo con el proxy del BFF (Config.Proxy): el upstream, la llave del servicio, los orígenes y reCAPTCHA
+            - { name: API_URL, value: "http://<api>:<puerto>/api" }
+            - { name: ORIGINS, value: "https://<dominio>" }
+            - { name: API_KEY, valueFrom: { secretKeyRef: { name: <app>-web, key: API_KEY } } }
+            - { name: RECAPTCHA_SECRET, valueFrom: { secretKeyRef: { name: <app>-web, key: RECAPTCHA_SECRET, optional: true } } }
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: <app>-web
+spec:
+  type: ClusterIP
+  selector: { app: <app>-web }
+  ports:
+    - { name: http, port: 3700, targetPort: http }

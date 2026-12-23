@@ -1,16 +1,16 @@
 # ARCHITECTURE_SUMMARY.md
 
-> Arquitectura de `github.com/cgalvisleon/et`, verificada contra el código el 2026-10-27. La API exacta está en `COMPONENT_CATALOG.md` (generado desde `go doc`); las reglas para asistentes de IA, en `AI_USAGE_GUIDE.md`.
+> Arquitectura de `github.com/cgalvisleon/et`, verificada contra el código el 2026-10-27; revisada el 2026-12-23 (capas, `jflow`, `frontend`, `cache`/`event`; `stores` retirado). La API exacta está en `COMPONENT_CATALOG.md` (generado desde `go doc`); las reglas para asistentes de IA, en `AI_USAGE_GUIDE.md`.
 
 ## 1. Capas
 
 `et` es un conjunto de paquetes independientes. Ninguno es punto de entrada; cada servicio importa solo lo que usa.
 
 ```
-Aplicación     router · server · ettp/v2 · ettp/v1 · jrpc · tcp · websocket
-Orquestación   jwf · jia · ia · crontab · resilience · queue · service
-Persistencia   jsql (+ drivers) · store · stores · cache · dt · mem · ephemeral · graph
-Mensajería     event (NATS) · aws · brevo · infobip · jwsp
+Aplicación     router · server · frontend · ettp/v2 · ettp/v1 · jrpc · tcp · websocket
+Orquestación   jflow · jwf · jia · ia · crontab · resilience · queue · service
+Persistencia   jsql (+ drivers) · jstore · cache · dt · mem · ephemeral · graph
+Mensajería     event (NATS) · senders · aws · brevo · infobip · jwsp
 Base           et · envar · logs · stdrout · reg · strs · utility · timezone · validator · msg
 ```
 
@@ -23,7 +23,8 @@ Calculadas con `go list -f '{{.Imports}}'`. La flecha indica "importa".
 | `jsql` | `et`, `envar`, `jwf`, `logs`, `reg`, `strs`, `timezone`, `utility` |
 | `jwf` | `cache`, `event`, `resilience`, `jrpc`, `request`, `et`, `envar`, `reg`, `timezone` |
 | `ia` | `jsql`, `csv`, `request`, `response`, `et` |
-| `stores` | `jsql`, `dt`, `event`, `et` |
+| `jflow` | `jsql`, `jwf`, `crontab`, `event`, `router`, `request`, `response`, `reg`, `envar`, `logs`, `timezone`, `et` |
+| `frontend` | `router`, `event`, `cache`, `response`, `envar`, `logs`, `et` |
 | `router` | `cache`, `event`, `middleware`, `request`, `response`, `et` |
 | `ettp/v2` | `ettp/v1`, `router`, `middleware`, `jwt`, `jrpc`, `cache`, `event`, `et` |
 | `middleware` | `jwt`, `cache`, `event`, `request`, `response`, `et` |
@@ -37,7 +38,7 @@ Consecuencia: importar `jsql` arrastra `jwf` (triggers y campos calculados en Ja
 
 ### 3.1 `Load()` idempotente
 
-`cache.Load()`, `event.Load()` y `jsql.Load()` leen el entorno con `envar`, conectan una vez y las llamadas siguientes no hacen nada. `ettp/v2.New` **no** los llama: el servicio debe hacerlo al arrancar.
+`cache.Load()`, `event.Load()` y `jsql.Load()` leen el entorno con `envar`, conectan una vez y las llamadas siguientes no hacen nada. `cache.Load` y `event.Load` devuelven un error sin `REDIS_HOST` / `NATS_HOST`; `cache.LoadTo(Params)` y `event.LoadTo(Params)` abren una conexión propia, aparte de la del paquete. `ettp/v2.New` **no** los llama: el servicio debe hacerlo al arrancar.
 
 Los constructores que sí los llaman: `jwf.New` (`cache` + `event`), `jia.New`, `crontab.Load` y `resilience.New` (solo `event`).
 
@@ -50,7 +51,7 @@ Cada paquete de orquestación define su propia interfaz `Store` y el llamador la
 | `crontab`, `jia` | `Set(collection, id, ownerId, obj)`, `Get(collection, id, dest)`, `Delete(collection, id)`, `Query(query)` |
 | `envar` | `Get(name, def) (any, bool)`, `Set(name, value)` |
 
-`jwf` ya no tiene `Store`: los flujos viven en memoria y se persisten desde fuera con `WorkFlow.OnChange` / `Flow.OnChange`. `stores.Instance.Get(id, dest)` tiene una sola clave, así que no cumple ninguna de estas interfaces sin un adaptador.
+`jwf` ya no tiene `Store`: los flujos viven en memoria y se persisten desde fuera con `WorkFlow.OnChange` / `Flow.OnChange`. `jflow` los guarda en modelos de `jsql`.
 
 ### 3.3 Drivers auto-registrados (`jsql`)
 
@@ -71,6 +72,8 @@ Una sola evaluación (`evaluate` en `et/evaluate.go`) sirve a `EvaluateObject`, 
 `router.NewApi(name, path, host, port, rpc, version)` monta un `chi.Mux`. `Public`, `Session` y `Protected` reciben `(group, method, path, name, handler)`, anteponen el `Path` del Api y publican la ruta en el catálogo (`RegisterEndpoint`). `Api.Item`, `Items` y `List` envuelven funciones de negocio en handlers HTTP.
 
 ### 3.6 Gateway sincronizado (`ettp/v2`)
+
+Un SPA servido con `frontend` se registra igual que un servicio: `router.PushStatic` al arrancar y `RemoveApiGateway` al cerrar (salvo `GATEWAY_KEEP=true`).
 
 Las rutas se guardan en Redis y se propagan entre réplicas por NATS (`EVENT_SET_ROUTER`, `REMOVE`, `RESET`). `Save` serializa los solvers bajo un mutex.
 
@@ -94,6 +97,8 @@ Las rutas se guardan en Redis y se propagan entre réplicas por NATS (`EVENT_SET
 | Componente | Problema |
 | --- | --- |
 | `cmds.Step.RunSSH` | Ejecuta el comando localmente, igual que `RunOS` (en desuso desde el 2026-10-27). |
+| `cache` sin `REDIS_HOST` | `Load` falla en lugar de usar la memoria del proceso; por eso fallan ocho pruebas de `cache` y `TestMockTemplates` de `senders` (2026-12-23). |
+| `jstore`, escrituras diferidas con índices raw | `TestReproLongDeferredRaw` falla: tras una caída simulada faltan claves de un índice raw (2026-12-23, sin corregir). |
 | `dt` con `PRODUCTION=false` | El objeto no se persiste: vive solo en memoria. |
 | `et` en memoria | `neg`, `not_in` e `is_not` con un valor nil dan `true` (en SQL, `NULL <> x` no es verdadero). |
 

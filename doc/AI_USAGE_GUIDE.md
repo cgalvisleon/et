@@ -1,6 +1,6 @@
 # AI_USAGE_GUIDE.md
 
-> Guía de bolsillo para asistentes de IA que escriben código sobre `github.com/cgalvisleon/et`. Verificada contra el código el 2026-10-27. Firmas exactas en `COMPONENT_CATALOG.md`; arquitectura en `ARCHITECTURE_SUMMARY.md`; contexto general en `LIBRARY_CONTEXT.md`.
+> Guía de bolsillo para asistentes de IA que escriben código sobre `github.com/cgalvisleon/et`. Verificada contra el código el 2026-10-27; revisada el 2026-12-23. Firmas exactas en `COMPONENT_CATALOG.md`; arquitectura en `ARCHITECTURE_SUMMARY.md`; contexto general en `LIBRARY_CONTEXT.md`.
 
 ## 1. Orden de decisión
 
@@ -26,11 +26,13 @@ Si terminas en 4 o 5, dilo en la respuesta: «No usé `et` para X porque Y».
 | Definir una tabla | `jsql` | `db.Define(jsql.Define{...})` o `db.DefineModel(schema, name, version, userId)` |
 | Consultar | `jsql` | `model.Where(jsql.Eq(...)).And(...).Limit(page, rows)` |
 | Consulta descrita en JSON | `jsql` | `db.Query(et.Json{"select": ..., "from": ...})` |
+| Campo que sale de una API REST | `jsql` | `model.DefineTag(name, jsql.TagConfig{...})`; el select debe nombrarlo y el token va en `Query.Auth(...)` |
 | Transacción | `jsql` | `tx := jsql.NewTx()` + `ExecTx(tx)` + `tx.Commit()` |
 | Consecutivos | `jsql` | `jsql.DefineSeries(db, schema)` + `GenSerie(tag)` |
 | API HTTP de un servicio | `router` | `router.NewApi(...)` + `Protected(group, method, path, name, handler)` |
 | Servidor HTTP mínimo | `server` | `server.New(name, port)` |
 | API gateway | `ettp/v2` | `ettp.New(name, &ettp.Config{...})` (llama tú `cache.Load`/`event.Load`) |
+| Servir un SPA detrás del gateway | `frontend` | `frontend.New(frontend.Config{Name, Path, Dist})` + `Start()` |
 | Leer el request | `request` | `request.GetBody(r)`, `request.URLParam(r, "id").Str()` |
 | Responder | `response` | `response.ITEM/ITEMS/LIST/HTTPError(w, r, status, ...)` |
 | Llamar otra API | `request` | `request.Fetch(method, url, header, body, timeout, def)` |
@@ -45,12 +47,14 @@ Si terminas en 4 o 5, dilo en la respuesta: «No usé `et` para X porque Y».
 | Cron | `crontab` | `crontab.Load(tag, store)` + `CronJob` / `ScheduleJob` |
 | Reintentos | `resilience` | `resilience.New()` + `LoadInstance(Params{...})` + `Run()` |
 | Workflow | `jwf` | `jwf.New(id)` + `NewFlow(...).Step(...)` + `wf.Run(...)` |
+| Flujos guardados, con disparadores y rutas | `jflow` | `jflow.Define(db, schema, host)` + `Mount(api)` + `StartTriggers()` |
 | Script JavaScript | `jwf` | `jwf.Run(code, bindings, reads...)`, `jwf.RunCode(code, ctx, bindings)` (el resultado es el último valor del script; un binding `jwf.Binder` se arma con el runtime) |
 | Leer o cambiar `ctx`/`params` en un script | `jwf` | `ctx.user.name`, `ctx.total = 5`, `JSON.stringify(ctx)`, `ctx.set({...})`; lo anidado se cambia reasignando la clave de primer nivel |
 | Ver la consola de un script | `jwf` | `instance.OnLog(fn)` o `step.OnLog(fn)`: cada `console.*` llega como `{level, message, at, step_id}` |
 | RAG sobre documentos | `ia` | `ia.Load(db, schema, ia.Config{})` + `IngestFile` + `Ask` |
 | Agentes OpenAI | `jia` | `jia.New(tag, store, userId)` |
-| Email/SMS/WhatsApp | `brevo`, `infobip`, `aws`, `jwsp`, `service` | ver `COMPONENT_CATALOG.md` |
+| Email/SMS/WhatsApp por proveedor | `senders` | `senders.New(provider, params)`; buzón IMAP: `senders.NewReceiver("imap", params)` |
+| Email/SMS/WhatsApp, clientes sueltos | `brevo`, `infobip`, `aws`, `jwsp`, `service` | ver `COMPONENT_CATALOG.md` |
 | Excel / CSV | `xls`, `csv` | `ReadXls*`, `NewCsv(data).ToHttp(w, name)` |
 
 ## 3. Trampas verificadas
@@ -66,8 +70,9 @@ Si terminas en 4 o 5, dilo en la respuesta: «No usé `et` para X porque Y».
 - **`jsql` exige esquema** (`MSG_SCHEMA_REQUIRED`); en sqlite las tablas son `schema_nombre` desde v1.0.36.
 - **`jsql.LoadTo(dbName, hostName...)`**, no `LoadTo(name)` a secas.
 - **`jsql.Define`** es el struct de definición (no `jsql.Def`).
-- **No existen** `jval/`, `config/`, `jsql.Store`, `stores.Catalog`, `ws/`, `wsp/`, `jtcp/`, `jws/`, `jrex/`, `jcli/`, `workflow/`, `instances/`.
-- **`stores.Instance.Get(id, dest)`** tiene una sola clave: no cumple los `Store` de `crontab` ni `jia`.
+- **No existen** `jval/`, `stores/`, `store/`, `jsql.Store`, `ws/`, `wsp/`, `jtcp/`, `jws/`, `jrex/`, `jcli/`, `workflow/`, `instances/`.
+- **`cache.Load()` / `event.Load()`** fallan sin `REDIS_HOST` / `NATS_HOST` (ya no hay caché en memoria). Una conexión propia se abre con `LoadTo(Params)`, no `New`.
+- **Un campo `tag`** no sale con el select vacío ni con `*`, y no se filtra ni se ordena por él.
 - **`dt` con `PRODUCTION=false`** no persiste nada.
 - **`cmds.RunSSH`** ejecuta localmente.
 - **`jsql.LoadDb`** reconstruye la `DB` sin conectarla: llama `Init` después.

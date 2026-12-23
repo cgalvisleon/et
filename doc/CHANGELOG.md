@@ -2,6 +2,61 @@
 
 Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las reglas vigentes que se desprenden de estos cambios están resumidas en `CLAUDE.md`; aquí queda el detalle de qué se arregló, cuándo y cómo se probó.
 
+## Cambios del 2026-12-23 (frontend, F-87 fase 1)
+
+- `go-chi/chi/v5` v5.2.1 → v5.5.0 (GO-2025-3770, corregido en v5.2.2): govulncheck de la imagen de un frontend
+  (`frontend/deploy/Dockerfile`, `ilumina/api/cmd/web/Dockerfile`) pasa; `--build-arg GOVULNCHECK=off` queda como escape.
+  govulncheck sobre todo et (Go 1.26.12) aún marca `excelize/v2` v2.11.0 (12, desde `xls`) y `golang.org/x/image`
+  v0.38.0 (GO-2026-5061, desde `ia`), que un frontend no alcanza.
+- `golang.org/x/image` v0.38.0 → v0.45.0 (indirecto, de `ia` por pdfcpu; GO-2026-5061, corregido en v0.43.0): la más
+  alta que sigue en `go 1.25.0` (desde v0.46.0 pide `go 1.26.0`) y no arrastra otras dependencias (solo `go.mod`/`go.sum`).
+  govulncheck sobre todo et (Go 1.26.12) ya no la marca: quedan los 12 de `excelize/v2` v2.11.0 (desde `xls`). La
+  versión etiquetada v2.11.1 (2026-11-02) los corrige, pero pide `go 1.26.0` y sube `x/crypto`, `x/net`, `x/text` y
+  `x/image`; no se subió (por decidir, probando `xls`). Probado: `go build ./...`, `go vet ./...`, `go test ./ia
+  ./router` pasan; `go test ./frontend` falla en `TestStatic/dot_dot_is_cleaned_by_the_mux` (307, espera 301) igual
+  con el `go.mod` de antes: no viene de esta subida.
+- `xuri/excelize/v2` v2.11.0 → **v2.11.1** (decisión del usuario, pregunta `excelize-v2-11-1` de F-87): corrige los 12
+  fallos que govulncheck marcaba desde `xls`. Pide Go 1.26, así que **la directiva `go` de et pasa de 1.25.0 a 1.26.0**
+  (sin línea `toolchain`: `go mod tidy` no la puso). Con ella suben `golang.org/x/crypto` v0.55.0 → v0.58.0, `x/net`
+  v0.58.0 → v0.62.0, `x/text` v0.41.0 → v0.43.0, `x/sys` v0.47.0 → v0.49.0, `x/term` v0.45.0 → v0.47.0,
+  `richardlehane/mscfb` v1.0.7 → v1.0.9 y `xuri/efp` v0.0.1 → v0.0.3-0.20260924042702-217b81952dec; `x/image` sigue en
+  v0.45.0. La API que usa `xls` (y `ia/loader_xlsx.go`) no cambió: sin cambios de código. Prueba nueva
+  `xls/xls_test.go` (`TestRoundTrip`: escribe un libro de dos hojas a un buffer, a un archivo y a una respuesta http y
+  lo vuelve a leer; pasa con v2.11.0 y con v2.11.1). Probado: `go build ./...`, `go vet ./...`, `gofmt -l .` limpios;
+  `go test ./xls ./ia ./frontend ./router ./jsql` pasan; `go test ./...` falla solo en `cache` (siete pruebas, «attribute
+  host is required»), `jstore` (`TestReproLongDeferredRaw`) y `senders` (`TestMockTemplates`, la misma causa que
+  `cache`), igual con el `go.mod` de antes en una copia del árbol: no vienen de esta subida. govulncheck sobre todo et
+  con Go 1.26.12: **sin vulnerabilidades alcanzadas** (quedan 7 en módulos requeridos que el código no llama: `x/net`
+  GO-2026-7051/7052, `klauspost/compress` GO-2026-5841/6865, `x/crypto` GO-2026-5932 y dos de `aws-sdk-go` sin
+  corrección). Con el Go local (go1.26.0) marca 40 de la biblioteca estándar, corregidas en go1.26.1 y siguientes: hay que
+  compilar con un Go 1.26 al día. Los consumidores (`go.mod` en `go 1.25.0` e imágenes `golang:1.25`) tienen que pasar a
+  Go 1.26 al tomar el tag de et que lleve este cambio.
+- `golang.org/x/net` v0.62.0 → **v0.64.0** (GO-2026-7051, GO-2026-7052) y `klauspost/compress` v1.18.0 → **v1.20.2**
+  (GO-2026-5841, GO-2026-6865) (decisión del usuario, pregunta `et-vulns-no-alcanzadas` de F-87); los dos son indirectos.
+  `x/net` arrastra `x/crypto` v0.58.0 → v0.60.0 (que además deja de marcar GO-2026-5932), `x/text` v0.43.0 → v0.44.0,
+  `x/sys` v0.49.0 → v0.50.0 y `x/term` v0.47.0 → v0.48.0. La directiva sigue en `go 1.26.0` y no hay cambios de código.
+  govulncheck con Go 1.26.12: 0 alcanzadas y quedan 2 en módulos requeridos que el código no llama, las dos de
+  `aws-sdk-go` v1 (GO-2022-0635, GO-2022-0646, sin corrección); con el Go local (1.26.0) siguen las 40 de la biblioteca
+  estándar. Probado: `go build` y `go vet ./...` (también con `GOWORK=off`), `gofmt -l .`, y las pruebas de todos los
+  paquetes; `jsql/drivers/test` solo corrió contra sqlite y postgres (mysql, mssql, oracle y josefina se saltaron). Con un
+  NATS desechable: `event`, `crontab/TestJobs` y 500 mensajes por websocket comprimido (el uso que `nats.go` hace de
+  `compress/flate`). Fallan, como antes de la subida, `cache` (ocho), `senders/TestMockTemplates` y
+  `jstore/TestReproLongDeferredRaw`; con `-race`, `jwf/TestInstanceError` tiene una carrera de datos, igual con el `go.mod`
+  anterior (sin `-race` pasa).
+- `frontend/deploy/k8s.yaml`: `GATEWAY_KEEP=true` con su porqué (rolling update y varias réplicas); el valor por omisión
+  del código sigue en `false` (en local la ruta se quita al cerrar).
+
+- Paquete nuevo `frontend`: servidor seguro de un SPA construido detrás del apigateway (`New`, `Listen`, `Start`, `Close`, `Handle`, `Handler`; `MemoryLimiter`, `CacheLimiter`), con registro por NATS (`router.PushStatic` en modo proxy y `PushApiGateway` para las rutas del BFF; se quitan al cerrar salvo `GATEWAY_KEEP`), headers de seguridad (CSP `'self'`), proxy BFF restringido (lista blanca, headers validados, límites por IP y grupo, reCAPTCHA en el servidor, llave solo del entorno) y molde de despliegue en `frontend/deploy/`. Toma de `pagos/cmd/ssr` la idea y `getRemoteAddr` (`remoteAddr`); cierra sus brechas (ver F-87).
+- `cmd/apigateway`: carga NATS (obligatorio) y Redis (si hay `REDIS_HOST`) y toma el puerto, el RPC y el parent por flag o variable (`GATEWAY_PORT`, `GATEWAY_RPC_PORT`, `GATEWAY_PARENT`); antes no cargaba NATS y `Start` fallaba en `initEvents`.
+- Probado: `go test ./frontend -race` (httptest, sin red); de punta a punta con un NATS en Docker y `cmd/apigateway` en puertos propios: la clientapp de ilumina (`/app/ilumina`) por el gateway (página, assets, fallback, gzip, headers), el gateway reiniciado sin rutas la recibe de nuevo por el reset, al cerrar sale del gateway (404) y una app de prueba con el proxy (lista, origen, 403, la llave fuera de los logs).
+
+## Cambios del 2026-12-23 (documentación)
+
+- `README.md` y `doc/README.es.md`: secciones nuevas «Campos tag» y «Flujos guardados con `jflow`», filas de `jflow`, `LoadTo`, `gupshup` y `NewReceiver`, variables de `frontend`, `router`, `crontab`, `jflow`, `jwt`, `reg` y `cmd/apigateway`; `SECRET` es obligatorio (decía `"1977"`); el español instala v1.0.54 (decía v1.0.53).
+- Cambios de código que no tenían entrada: `cache.New`/`event.New` se llaman `LoadTo` (2026-12-20); el paquete `stores` se quitó (2026-12-19); `jflow` es nuevo (2026-12-21/22, F-72 tarea 11); `config/` es un esqueleto vacío (2026-12-22).
+- `doc/COMPONENT_CATALOG.md` regenerado desde `go doc`; `LIBRARY_CONTEXT.md`, `AI_USAGE_GUIDE.md`, `ARCHITECTURE_SUMMARY.md` y `CLAUDE.md` revisados (sin `stores` ni la caché en memoria).
+- Sin corregir: `jstore/TestReproLongDeferredRaw` falla siempre (ciclo 2: 4.800 documentos y 2.400 claves del índice raw `grp`); `version.sh` busca `README.es.md` en la raíz y no actualiza `doc/README.es.md`.
+
 ## Cambios del 2026-12-22 (jsql: campos tag, F-72 tarea 38)
 
 - `jsql/tag.go`: `TypeColumn` `TAG` (`"tag"`) con `Column.Tag *TagConfig` (`method`, `url`, `params`, `headers`, `body`, `result`, `timeout`, `default`, `test`); `Model.DefineTag`, `Model.TestTag` (guarda el resultado en `Tag.Test`), `Model.TestTagConfig`, `Query.Auth`, `QueryOptions.Auth` y `.auth()` en el envoltorio (`jsql.d.ts`). `Define` en JSON y `Model.ToJson`/`UnmarshalJSON` llevan el tag entero. Se calcula solo si el select lo nombra; los consumos van en paralelo (8 a la vez) con `request.HttpWithContext`; si falla, `default`. Una plantilla ya no puede usar una tag. Mensajes `MSG_TAG_*` (es/en). Probado: `go test ./jsql -run TestTag -race` (httptest, sin red) y `drivers/test` `TestTag` en sqlite.

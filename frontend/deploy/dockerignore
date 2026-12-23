@@ -1,0 +1,17 @@
+# Molde de cmd/<app>-web/Dockerfile.dockerignore: solo el frontend y el módulo Go, sin dependencias instaladas, builds,
+# secretos ni binarios de depuración
+**
+!web/
+!cmd/
+!internal/
+!pkg/
+!go.mod
+!go.sum
+**/node_modules
+**/dist
+**/.git
+**/.env
+**/.env.*
+**/.npmrc
+**/*.log
+**/__debug_bin*

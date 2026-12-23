@@ -1,8 +1,8 @@
 # LIBRARY_CONTEXT.md
 
-> Contexto para asistentes de IA (Claude Code, Cursor, ChatGPT, Cline, Windsurf) en proyectos que usan **`github.com/cgalvisleon/et`** (Go 1.25, MIT). Cópialo a la raíz del proyecto consumidor.
+> Contexto para asistentes de IA (Claude Code, Cursor, ChatGPT, Cline, Windsurf) en proyectos que usan **`github.com/cgalvisleon/et`** (Go 1.26, MIT). Cópialo a la raíz del proyecto consumidor.
 >
-> Regenerado desde el código el 2026-10-10; revisado el 2026-10-27. El repo cambia rápido (commits «Backup:»): si una firma no compila, manda `go doc` y `COMPONENT_CATALOG.md`.
+> Regenerado desde el código el 2026-10-10; revisado el 2026-12-23. El repo cambia rápido (commits «Backup:»): si una firma no compila, manda `go doc` y `COMPONENT_CATALOG.md`.
 
 # Executive Summary
 
@@ -23,10 +23,10 @@ Lo consumen `core-studio/api`, `postick/api`, `tick` y otros proyectos del mismo
 # Architecture Overview
 
 ```
-Aplicación     router · server · ettp/v2 · ettp/v1 · jrpc · tcp · websocket
-Orquestación   jwf · jia · ia · crontab · resilience · queue · service
-Persistencia   jsql (+ drivers) · store · stores · cache · dt · mem · ephemeral · graph
-Mensajería     event (NATS) · aws · brevo · infobip · jwsp
+Aplicación     router · server · frontend · ettp/v2 · ettp/v1 · jrpc · tcp · websocket
+Orquestación   jflow · jwf · jia · ia · crontab · resilience · queue · service
+Persistencia   jsql (+ drivers) · jstore · cache · dt · mem · ephemeral · graph
+Mensajería     event (NATS) · senders · aws · brevo · infobip · jwsp
 Base           et · envar · logs · stdrout · reg · strs · utility · timezone · validator · msg
 ```
 
@@ -38,12 +38,14 @@ Detalle de dependencias y flujos en `ARCHITECTURE_SUMMARY.md`.
 | --- | --- |
 | `et` | `Json` con accesores tipados y rutas anidadas; `Item`, `Items`, `List`; condiciones que dan lo mismo en memoria (`EvaluateObject`, `From(...).Where(...)`) que en SQL. Reglas en `et/spec.md`. |
 | `jsql` | Modelos, DDL, consultas, comandos con `RETURNING`, triggers Go/JS, relaciones (en lotes), series. Drivers: postgres, sqlite, mysql, mssql, oracle, josefina. |
-| `jstore` | Datos binarios por id denso (`Put`, `Set`, `Remove`, `Restore`, `Get`, `Read`, `Compact`, `Recover`), con el índice en disco y escrituras concurrentes que comparten cada fsync. |
+| `jstore` | Store binario por id denso (`Insert`, `Update`, `Delete`, `Batch`, `Read`, `ReadMany`, índices, `Snapshot`, `Begin`), con el índice en disco y escrituras concurrentes que comparten cada fsync. |
 | `tcp`, `websocket` | Cliente/servidor TCP con hub, y pub/sub por WebSocket. |
-| `stores` | Instancias, ACL, configuración por tenant y estado de formularios sobre `jsql`. |
 | `router` | API HTTP por servicio con catálogo de endpoints y envoltorios `Item`/`Items`/`List`. |
 | `ettp/v2` | API gateway con rutas sincronizadas por NATS. |
-| `cache`, `event` | Redis y NATS. |
+| `frontend` | Servidor seguro de un SPA construido que se registra solo en el gateway, con proxy BFF opcional. |
+| `jflow` | Flujos, pasos, scripts y ejecuciones guardados con `jsql` y ejecutados por `jwf`, con disparadores y rutas HTTP. El proyecto implementa `jflow.Host`. |
+| `cache`, `event` | Redis y NATS: `Load()` (exige `REDIS_HOST` / `NATS_HOST`) o `LoadTo(Params)` para una conexión propia. |
+| `senders` | Envíos por proveedor (`New`), plantillas de WhatsApp y lectura de buzones IMAP (`NewReceiver`). |
 | `jwt`, `claim`, `middleware` | Tokens, claims y autenticación HTTP. |
 | `jwf` | Workflows en memoria con pasos Go o JS y reintentos. En un script, `params` y `ctx` son objetos dinámicos (`params.email`, `ctx.total = 5`, `JSON.stringify(ctx)`, y siguen `.str("x")`, `.set({...})`…); `console.*` va al log del servidor y a `OnLog` de la instancia o del paso; un paso suelto (`RunScript(nil, ctx)`) devuelve el último valor del script si es un objeto. |
 | `crontab`, `resilience`, `queue` | Tareas programadas, reintentos y lotes. |
@@ -99,8 +101,7 @@ q := queue.New[T](size, maxEvents, period, handler)
 - Escribir `json.Marshal` + `w.Write` en lugar de `response.*`.
 - Concatenar SQL a mano fuera de un driver.
 - Llamar `cache.Load()`/`event.Load()` en cada request.
-- Pasar `stores.Instance` como `Store` de `crontab`/`jia` (firma distinta).
-- Copiar ejemplos con APIs eliminadas: `jval`, `config`, `jsql.Store`, `jsql.Def`, `jwf.Load`, `jwf.Store`, `NewFloW`, `resilience.New(store)`, `cache.ErrNotFound`.
+- Copiar ejemplos con APIs eliminadas: `jval`, `stores`, `cache.New`, `event.New`, `jsql.Store`, `jsql.Def`, `jwf.Load`, `jwf.Store`, `NewFloW`, `resilience.New(store)`, `cache.ErrNotFound`.
 - Confiar en `dt` sin `PRODUCTION=true` (no persiste) o usar `jsql.LoadDb` sin llamar `Init` después (reconstruye la `DB` sin conectarla).
 - Configurar `DB_TENANT_ID` o `DB_POOL_CONN_LIFETIME`: `jsql` no los lee (las de pool son `DB_POOL_LIFETIME` / `DB_POOL_IDLE_TIME`).
 - Filtrar en memoria contando con el orden de izquierda a derecha: `a OR b AND c` es `a OR (b AND c)`, como en SQL.
@@ -113,6 +114,8 @@ q := queue.New[T](size, maxEvents, period, handler)
 | Nuevo motor SQL | `jsql.Driver` (+ `jsql.Tester` opcional) | `jsql/drivers/<nombre>`, registro en `init()` |
 | Lógica antes/después de un comando | `jsql.TriggerFunction func(tx *Tx, old, new et.Json) error` o script JS | `Model.BeforeInsert(...)`, `DefineBeforeInsert(name, code, version)` |
 | Campo calculado | `jsql.CalcFunction` o script JS | `DefineCalcFunc`, `DefineCalc` |
+| Campo que sale de una API REST | `jsql.TagConfig` | `DefineTag`, `Query.Auth`, `TestTag` |
+| Flujos guardados de un proyecto | `jflow.Host` (+ `jflow.Hooks` opcional) | `jflow.Define(db, schema, host)` |
 | Persistencia de cron / agentes / scripts | `crontab.Store`, `jia.Store` | implementación propia |
 | Persistencia de workflows | `WorkFlow.OnChange(fn)` / `Flow.OnChange(fn)` | hook |
 | Skill de agente | `jia.Skill` | `jia.NewApiSkill(...)` o propia |
@@ -158,8 +161,9 @@ q := queue.New[T](size, maxEvents, period, handler)
 | Antes | Ahora |
 | --- | --- |
 | `jval.*` | `validator.New().Field(...)...Validate(body)` |
-| `config.*` | `envar.Get*` y `stores.DefineConfig` |
-| `jsql.Store`, `jsql.DefineStore`, `stores.Catalog` | Eliminados; usa un modelo `jsql` propio o `stores.DefineInstance` |
+| `config.*` | `envar.Get*` (hoy `config/` es un esqueleto vacío) |
+| `jsql.Store`, `jsql.DefineStore`, `stores.*` | Eliminados; usa un modelo `jsql` propio |
+| `cache.New(Params)`, `event.New(Params)` | `cache.LoadTo(Params)`, `event.LoadTo(Params)` |
 | `jsql.Def{...}` | `jsql.Define{...}` |
 | `jwf.New(db, id, userId)`, `jwf.Load`, `jwf.Store` | `jwf.New(id)` + `OnChange` para persistir |
 | `wf.NewFloW(tag, title, version, userId)` | `wf.NewFlow(tag, name, version, ownerId, userId)` |

@@ -14,7 +14,7 @@ import (
 // Índice de la API pública (funciones y métodos por sección; cuenta del 2026-11-14):
 //
 //	#   Sección                         Cantidad
-//	1   Conexión y base de datos        18
+//	1   Conexión y base de datos        23
 //	2   Definición de modelos (DDL)     30
 //	3   Relaciones y campos calculados  21
 //	4   Consultas                       50
@@ -22,10 +22,10 @@ import (
 //	6   Comandos                        18
 //	7   Triggers                        22
 //	8   Transacciones                   4
-//	9   Series                          10
+//	9   Series                          16
 //	10  Auditoría                       3
 //	11  Utilidades                      30
-//	    Total                           225
+//	    Total                           236
 //
 // Exportan directo, fuera de este archivo, lo que es de su propio archivo: connection.go (los tipos de
 // conexión, ConnectionFromJson, TimeoutContext, Tester, TestConnection, Probe, RootAttribs, AttribsAtRoot), wrapper.go (Wrapper,
@@ -34,7 +34,7 @@ import (
 // INDEX_TRGM, FULL_TEXT, SEARCH_LANG_SIMPLE).
 
 // =============================================================================
-// 1. Conexión y base de datos (18)
+// 1. Conexión y base de datos (23)
 // =============================================================================
 
 /**
@@ -166,6 +166,54 @@ func (s *DB) QueryUntrusted(sql et.Json, opts QueryOptions) (et.Items, error) {
 **/
 func (s *DB) QueryUntrustedTx(tx *Tx, sql et.Json, opts QueryOptions) (et.Items, error) {
 	return s.queryUntrusted(tx, sql, opts)
+}
+
+/**
+* QueryRead: Runs a read-only descriptor from outside the service (an object or its JSON text) under policy: only a
+* query with from, select on the allowed schemas outside the denied tables, and the limits of opts.
+* @param value any, policy ReadPolicy, opts QueryOptions
+* @return et.Items, error
+**/
+func (s *DB) QueryRead(value any, policy ReadPolicy, opts QueryOptions) (et.Items, error) {
+	return s.queryRead(nil, value, policy, opts)
+}
+
+/**
+* QueryReadTx: QueryRead within the transaction tx.
+* @param tx *Tx, value any, policy ReadPolicy, opts QueryOptions
+* @return et.Items, error
+**/
+func (s *DB) QueryReadTx(tx *Tx, value any, policy ReadPolicy, opts QueryOptions) (et.Items, error) {
+	return s.queryRead(tx, value, policy, opts)
+}
+
+/**
+* ReadQuery: The descriptor of value (an object or its JSON text) when it only reads: it has from and no command key
+* (insert, update, delete, upsert, bulk, drop, truncate, create, alter, define, steps).
+* @param value any
+* @return et.Json, error
+**/
+func (p ReadPolicy) ReadQuery(value any) (et.Json, error) {
+	return p.readQuery(value)
+}
+
+/**
+* Authorize: Whether the policy lets a descriptor run op on model (QueryOptions.Authorize).
+* @param model *Model, op string
+* @return error
+**/
+func (p ReadPolicy) Authorize(model *Model, op string) error {
+	return p.authorize(model, op)
+}
+
+/**
+* Options: opts for QueryUntrusted under the policy: its schemas and Authorize, without scripts, admin, define,
+* programs nor hidden writes.
+* @param opts QueryOptions
+* @return QueryOptions
+**/
+func (p ReadPolicy) Options(opts QueryOptions) QueryOptions {
+	return p.options(opts)
 }
 
 /**
@@ -1779,7 +1827,7 @@ func (s *Tx) Query(db *sql.DB, query string, args ...any) (*sql.Rows, error) {
 }
 
 // =============================================================================
-// 9. Series (10)
+// 9. Series (16)
 // =============================================================================
 
 /**
@@ -1869,6 +1917,83 @@ func (s *Series) GenValue(tag string) (int, error) {
 **/
 func (s *Series) GenValueTx(tx *Tx, tag string) (int, error) {
 	return s.genValue(tx, tag)
+}
+
+/**
+* SyncSeries: Raises the series tag to the highest code of model with the prefix of format, so the codes that already
+* exist are not repeated (call it at start-up).
+* @param tag, format string, model *Model
+* @return error
+**/
+func (s *Series) SyncSeries(tag, format string, model *Model) error {
+	return s.syncSeries(tag, format, model)
+}
+
+/**
+* CodeOnInsert: Registers a BeforeInsert on model that sets its code from the series tag when it comes empty.
+* @param model *Model, tag string
+**/
+func (s *Series) CodeOnInsert(model *Model, tag string) {
+	s.codeOnInsert(model, tag)
+}
+
+/**
+* DefineCode: NewSeries, SyncSeries and CodeOnInsert in one call: every code of model comes from the series tag (without
+* model, only NewSeries).
+* @param tag, format string, model *Model
+* @return error
+**/
+func (s *Series) DefineCode(tag, format string, model *Model) error {
+	return s.defineCode(tag, format, model)
+}
+
+/**
+* UseSeries: Sets the series of the process behind NewSerie, GenSerie and GenSerieTx.
+* @param s *Series
+**/
+func UseSeries(s *Series) {
+	useSeries(s)
+}
+
+/**
+* NewSerie: Creates the series tag with its format in the series of the process.
+* @param tag, format string
+* @return error
+**/
+func NewSerie(tag, format string) error {
+	s, err := currentSeries()
+	if err != nil {
+		return err
+	}
+	if tag, err = tagOf(tag); err != nil {
+		return err
+	}
+	return s.newSeries(tag, format)
+}
+
+/**
+* GenSerie: The next code of tag in the series of the process.
+* @param tag string
+* @return string, error
+**/
+func GenSerie(tag string) (string, error) {
+	return GenSerieTx(nil, tag)
+}
+
+/**
+* GenSerieTx: The next code of tag in the series of the process, in tx when given.
+* @param tx *Tx, tag string
+* @return string, error
+**/
+func GenSerieTx(tx *Tx, tag string) (string, error) {
+	s, err := currentSeries()
+	if err != nil {
+		return "", err
+	}
+	if tag, err = tagOf(tag); err != nil {
+		return "", err
+	}
+	return s.genSerie(tx, tag)
 }
 
 // =============================================================================

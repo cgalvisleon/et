@@ -64,6 +64,8 @@ Infrastructure packages (`cache`, `event`, `jsql`) read their configuration from
 - `jflow` (new): flows, steps, scripts and runs stored with `jsql` and run by `jwf`, with cron, event and webhook triggers.
 - `frontend` (new, after v1.0.54): secure server of a built SPA that registers itself in the gateway.
 - **Go 1.26** (after v1.0.54): `go.mod` asks for `go 1.26.0` because of `excelize/v2` v2.11.1. Projects and images on Go 1.25 have to move to an up-to-date Go 1.26.
+- Unreleased (F-89): `report` (new: the report engine of core-studio and cstudio — contract v1, Handlebars, SVG charts and barcodes, pdf/xlsx/docx/json/csv/html, sources by interface); `crypto` (new: AES-256-GCM secrets from `SECRET`, `v1:`/`enc:` + base64, `KeyHint`); `jsql` process series (`UseSeries`, `NewSerie`, `GenSerie`, `GenSerieTx`, `Series.DefineCode`/`SyncSeries`/`CodeOnInsert`) and read policies (`QueryRead`, `ReadPolicy`); `utility` versions (`Semver`, `NextVersion`, `NextPatch`, `CompareVersion`, `ValidVersion`) and user data (`NormalizeEmail`, `NormalizePhone`, `HashPassword`, `CheckPassword`).
+- **Behavior change** (unreleased, F-89): `Series.GenSerie`/`GenValue` lock the row of the tag before incrementing it; before, concurrent calls could return the same code.
 
 ## Packages
 
@@ -116,7 +118,8 @@ Each table lists the main public API of every package. `go doc github.com/cgalvi
 | `claim`   | `NewToken`, `NewAuthenticationToken`, `ParseToken`, `Claim.ToJson`                                                                                 | `c, _ := claim.ParseToken(token)`   |
 | `senders` | Send providers moved from core-studio: `New(provider, params)` → `Sender` (`SendSMS`, `SendEmail`, `SendWhatsApp`) for `infobip`, `labsmobile` (SMS), `meta` (WhatsApp Cloud over `jwsp`, plus its webhook reader), `gupshup` (WhatsApp), `resend` (email) and `mock` (records in the tenant cache, sends nothing); `TemplateManager` for WhatsApp templates; `NewReceiver("imap", params)` reads a mailbox | `s, _ := senders.New("infobip", params); s.SendSMS(senders.SMS{To: to, Text: text})` |
 | `service` | `LoadSend(tenantId, name, email)` → `Send` (`SendOTPEmail`, `SendOTPSMS`, `VerifyOTP`, `SendEmail`, `SendSMS`, `SendWhatsapp`); `LoadLocalStorage` | `ok, _ := send.VerifyOTP(key, otp)` |
-| `utility` | `Hash`/`Match` (bcrypt), `EncryptAES`/`DecryptAES`, `HashSHA256`, `GetOTP`, `ValidEmail`, `ValidPhone`, `ToBase64`                                 | `h, _ := utility.Hash(password)`    |
+| `utility` | `Hash`/`Match` (bcrypt), `EncryptAES`/`DecryptAES`, `HashSHA256`, `GetOTP`, `ValidEmail`, `ValidPhone`, `ToBase64`; `NormalizeEmail`, `NormalizePhone`, `HashPassword`/`CheckPassword`; `Semver`, `NextVersion`, `NextPatch`, `CompareVersion` | `h, _ := utility.HashPassword(password)` |
+| `crypto`  | `New(secret, Options{Prefix, Passthrough})` / `FromEnv(opts, names...)` → `Cipher` (`Encrypt`, `Decrypt`, `IsEncrypted`); `Encrypt`/`Decrypt` (`v1:`); `KeyHint`, `Hint` | `c, _ := crypto.FromEnv(crypto.Options{}); s, _ := c.Encrypt(pwd)` |
 
 ### Scripting, workflows and AI
 
@@ -149,6 +152,7 @@ Each table lists the main public API of every package. `go doc github.com/cgalvi
 | `strs`             | `Format`, `Parse`, `Titlecase`, `Lowcase`, `RemoveAccents`, `Split`, `IsEmpty`, `HtmlToText`                                                                                                                           | `strs.Parse("Hi {{name}}", vars)`                                    |
 | `timezone`         | `Now`, `NowStr`, `Add`, `Format`, `Parse`, `Location`                                                                                                                                                                  | `t := timezone.Now()`                                                |
 | `units`            | `NewQuantity(val, unit)`, `Load`, `To`, `ToStr`                                                                                                                                                                        | `q.To(units.UnityKilometer)`                                         |
+| `report`           | `Definition(config)`, `Data`, `ParamsOf`, `RenderHtml`, `Export`/`ExportFile` (pdf, xlsx, docx, json, csv, html), `Render`, `Document`, `SimplePdf`, `HtmlPdf`, `RowsXlsx`, `RegisterSource`, `Send(…, Sender)`, `CanRun`, `Due`, `JsqlQueryOk`, `BindSql` | `report.Export(def, rep, report.Runner{}, params, "pdf")` |
 | `xls`, `csv`       | `ReadXls*` / `ReadCsv*` (`GetSheet`, `GetData`, `GetRows`); `NewXls` / `NewCsv` (`ToFile`, `ToWriter`, `ToHttp`)                                                                                                       | `csv.NewCsv(rows).ToHttp(w, "report.csv")`                           |
 | `file`             | `Load[T]`, `Save`, `LoadOrSave[T]`, `MakeFile`, `MakeFolder`, `NewWatcher` (`OnWrite`, `OnCreate`, `Load`)                                                                                                             | `file.Save("cfg.json", cfg)`                                         |
 | `iterate`          | `Start`, `Segment`, `End` (timings)                                                                                                                                                                                    | `iterate.Start("load")`                                              |
@@ -276,6 +280,20 @@ items, err := db.QueryUntrusted(body, jsql.QueryOptions{
 ```
 
 By default it refuses `before_*`/`after_*` scripts and `script` steps (`AllowScripts`), administration (`AllowAdmin`), `define` (`AllowDefine`, never over an existing model) and programs (`AllowPrograms`); never reads a system schema (`pg_*`, `information_schema`, `mysql`, `sys`…); refuses a hidden field of the model in select, where, order and group, and in the data of insert, update, upsert and bulk (also `hidden->…` and inside `_source`) unless `AllowHiddenWrite`; caps the `validate` rules of a `define` (`values` up to `MaxIn` items, `pattern` up to 1000 characters); requires a `where` in `update` and `delete`; caps `in` lists (`MaxIn`), search texts (`MaxSearch`), steps and `for` turns (`MaxSteps`) and the time of a program (`Timeout`); resolves at most `MaxRelations` details, masters and rollups per select (10), `MaxDepth` levels deep (2), loading at most `MaxDetailRows` rows per parent (100) and calling `Authorize` for their models; answers a database error as "the database could not run the request (ref …)" without table or column names (the full error goes to the log with that reference, and `errors.Unwrap` gives it to the service); and treats a table that an earlier `Query` read from the catalog as undefined. Other settings: `DB_REFLECT_TTL` (seconds, or `db.SetReflectTTL`) reads a catalog table again once older, and `db.ForgetReflected(schema)` drops those models; `create`/`alter user` on Postgres sends the SCRAM-SHA-256 verifier instead of the password, so the server log never holds it; `DB_DEBUG_VALUES=false` hides the text values in the debug log, `JWF_SCRIPT_TIMEOUT` (ms, or `jwf.SetScriptTimeout`) interrupts long scripts, `DB_MULTI_STATEMENTS=false` turns off MySQL's multi-statements (commands that return rows need them). TLS stays off by default: turn it on with `DB_SSLMODE=verify-full` (postgres, josefina) and `DB_SSL=true` with `DB_SSL_VERIFY=true` (oracle).
+
+### Read-only queries and series (`QueryRead`, `UseSeries`)
+
+```go
+// A view or a report source: only select, on the project's schemas, never its configs table
+policy := jsql.ReadPolicy{Schemas: []string{"app", "sales"}, Deny: []string{"app.configs"}}
+rows, err := db.QueryRead(definition, policy, jsql.QueryOptions{MaxRows: 1000})
+
+// Every code comes from a series: raise it to the highest code and fill it on insert
+series, _ := jsql.DefineSeries(db, "app")
+jsql.UseSeries(series)
+err = series.DefineCode("team", "TEA-%08d", teams) // teams *jsql.Model
+code, _ := jsql.GenSerie("team")                  // TEA-00000002
+```
 
 ### HTTP API with `router`
 
@@ -703,6 +721,8 @@ hits, _ := index.Search(ctx, tenantId, projectId, "reset the router", 5, 0.3, em
 | `router` | `TENANT_ID` (set = the dedicated instance of that tenant), `RPC_HOST`, `MCP_ORIGINS` |
 | `crontab` | `CRONTAB_HEARTBEAT` (1s), `CRONTAB_RUN_TIMEOUT` (1h), `CRONTAB_CATCH_UP` (1h) |
 | `jflow` | `FLOW_CALL_DEPTH` (5) |
+| `report` | `REPORT_REST_HOSTS` (`localhost,127.0.0.1`), `GOTENBERG_URL` (`http://localhost:3000`), `REPORT_PDF_FALLBACK` (`true`: the simple PDF when Gotenberg does not answer) |
+| `crypto` | `SECRET` (`FromEnv` with no names) |
 | `jwt`, `reg` | `JWT_EPHEMERAL_DURATION` (15 minutes); `SID_NODE` (0..1023; unset = random) |
 | `frontend` | `PORT` (3700), `HOST` (`http://localhost`), `PATH_URL`, `GATEWAY` (`true`), `GATEWAY_KEEP` (`false`), `SHUTDOWN_DELAY`, `CSP`, `CSP_EXTRA`, `HSTS_MAX_AGE` (a year); with a proxy `API_URL`, `API_KEY`, `ORIGINS`, `API_LIMIT_RATE_PER_SECOND`, `TRUSTED_PROXY_HOPS`, `RECAPTCHA_SECRET`. `EnvPrefix` goes before all but `API_KEY` and `RECAPTCHA_SECRET` |
 | `cmd/apigateway` | `GATEWAY_PORT` (4040), `GATEWAY_RPC_PORT` (4400), `GATEWAY_PARENT` (`/api`) |

@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -13,7 +14,8 @@ import (
 
 /**
 * Config: The frontend server; the values in code are the defaults of the program, the environment and the flags
-* change them (flag > variable > code > et's default): -port/PORT, -host/HOST, -path_url/PATH_URL, -gateway/GATEWAY;
+* change them (flag > variable > code > et's default): -port/PORT, -host/HOST, -path_url/PATH_URL, -gateway/GATEWAY,
+* -auth_mode/AUTH_MODE;
 * with EnvPrefix the variables are <EnvPrefix>_PORT… (the .env of a folder with other services does not move it)
 **/
 type Config struct {
@@ -31,6 +33,8 @@ type Config struct {
 	Timeouts      Timeouts      // of the HTTP server
 	Proxy         *Proxy        // the restricted BFF proxy under <Path><Proxy.Prefix>; nil = none
 	EnvPrefix     string        // prefix of its environment variables (WEB → WEB_PORT, WEB_HOST…); empty, none
+	Mode          string        // token (the default: the browser keeps its token) or session (the BFF of phase 2; -auth_mode/AUTH_MODE)
+	Session       *Session      // the BFF with session by cookie, used only in Mode session
 }
 
 /**
@@ -177,7 +181,56 @@ func resolve(cfg Config) (Config, error) {
 		cfg.Proxy = &proxy
 	}
 
+	mode := cfg.Mode
+	if mode == "" {
+		mode = ModeToken
+	}
+	cfg.Mode = strings.ToLower(strings.TrimSpace(envar.SetStrByArg("-auth_mode", env("AUTH_MODE"), envar.GetStr(env("AUTH_MODE"), mode))))
+	switch cfg.Mode {
+	case ModeToken:
+		// Phase 1 as it was: the session is not mounted
+		cfg.Session = nil
+	case ModeSession:
+		if cfg.Session == nil {
+			return cfg, errors.New(MSG_SESSION_REQUIRED)
+		}
+		session, err := sessionOf(*cfg.Session, env)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.Session = &session
+		if err := overlaps(cfg); err != nil {
+			return cfg, err
+		}
+	default:
+		return cfg, fmt.Errorf(MSG_MODE_INVALID, cfg.Mode)
+	}
+
 	return cfg, nil
+}
+
+/**
+* overlaps: The routes of the session, its proxy and the proxy of the key do not share a prefix
+* @param cfg Config
+* @return error
+**/
+func overlaps(cfg Config) error {
+	prefixes := []string{cfg.Session.Prefix}
+	if cfg.Session.Proxy != nil {
+		prefixes = append(prefixes, cfg.Session.Proxy.Prefix)
+	}
+	if cfg.Proxy != nil {
+		prefixes = append(prefixes, cfg.Proxy.Prefix)
+	}
+	for i, a := range prefixes {
+		for _, b := range prefixes[i+1:] {
+			if a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
+				return fmt.Errorf(MSG_SESSION_PREFIX, a, b)
+			}
+		}
+	}
+
+	return nil
 }
 
 /**

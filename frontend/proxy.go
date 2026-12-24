@@ -43,11 +43,14 @@ type Proxy struct {
 	TrustedHops int              // proxies of ours that append to X-Forwarded-For (1; TRUSTED_PROXY_HOPS, 0 never reads it)
 	Limiter     Limiter          // MemoryLimiter by default; CacheLimiter for several replicas
 	Captcha     Captcha          // the verification of the routes with Captcha
+	Deny        []string         // paths under the prefix never forwarded, before the routes (/{svc}/auth/*): 404
 }
 
 /**
-* Route: A route of the proxy: Path under the prefix with {param} segments, Target the path on the upstream (empty =
-* Path), Group the limit it counts against, Captcha a reCAPTCHA token verified on the server first
+* Route: A route of the proxy: Path under the prefix with {param} segments and, as the last one, * for the rest of the
+* path (each segment checked), Target the path on the upstream (empty = Path; the same params and *), Method one of
+* GET, POST, PUT, PATCH, DELETE or * for all of them, Group the limit it counts against, Captcha a reCAPTCHA token
+* verified on the server first
 **/
 type Route struct {
 	Method  string
@@ -87,6 +90,8 @@ var (
 	segmentRx  = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 	paramRx    = regexp.MustCompile(`^\{[A-Za-z][A-Za-z0-9_]*\}$`)
 	paramValRx = regexp.MustCompile(`^[A-Za-z0-9._~:@-]{1,128}$`)
+	restValRx  = regexp.MustCompile(`^[A-Za-z0-9._~:@,+=-]{1,256}$`)
+	methods    = []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 	headerRx   = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 	forbidden  = map[string]bool{"Authorization": true, "Cookie": true, "Host": true, "Content-Length": true,
 		"Transfer-Encoding": true, "Connection": true, "X-Forwarded-For": true, "Proxy-Authorization": true}
@@ -110,11 +115,13 @@ type proxyRoute struct {
 **/
 type compiledProxy struct {
 	Proxy
-	routes  map[string][]*proxyRoute
-	headers map[string]*regexp.Regexp
-	key     string
-	secret  string
-	client  *http.Client
+	routes   map[string][]*proxyRoute
+	deny     []*proxyRoute
+	headers  map[string]*regexp.Regexp
+	key      string
+	secret   string
+	client   *http.Client
+	sessions *sessions // phase 2: the token comes from the session of the cookie, not from the key
 }
 
 /**
@@ -163,12 +170,8 @@ func proxyOf(p Proxy, env func(string) string) (Proxy, error) {
 	if len(p.Origins) == 0 {
 		return p, fmt.Errorf(MSG_ORIGINS_REQUIRED, env("ORIGINS"))
 	}
-	for i, origin := range p.Origins {
-		u, err := url.Parse(origin)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
-			return p, fmt.Errorf(MSG_ORIGIN_INVALID, origin)
-		}
-		p.Origins[i] = u.Scheme + "://" + u.Host
+	if p.Origins, err = originsOf(p.Origins); err != nil {
+		return p, err
 	}
 
 	if len(p.Routes) == 0 {
@@ -256,9 +259,28 @@ func compileProxy(p Proxy) (*compiledProxy, error) {
 		result.headers[name] = rx
 	}
 
+	for _, path := range p.Deny {
+		compiled, err := compileRoute(Route{Method: http.MethodGet, Path: path})
+		if err != nil {
+			return nil, err
+		}
+		result.deny = append(result.deny, compiled)
+	}
+
 	captcha := false
 	seen := map[string]bool{}
+	var routes []Route
 	for _, route := range p.Routes {
+		if strings.TrimSpace(route.Method) != "*" {
+			routes = append(routes, route)
+			continue
+		}
+		for _, method := range methods {
+			route.Method = method
+			routes = append(routes, route)
+		}
+	}
+	for _, route := range routes {
 		compiled, err := compileRoute(route)
 		if err != nil {
 			return nil, err
@@ -281,7 +303,7 @@ func compileProxy(p Proxy) (*compiledProxy, error) {
 	if captcha {
 		result.secret = os.Getenv(p.Captcha.SecretEnv)
 		if result.secret == "" {
-			for _, route := range p.Routes {
+			for _, route := range routes {
 				if route.Captcha {
 					return nil, fmt.Errorf(MSG_CAPTCHA_REQUIRED, route.Method, route.Path, p.Captcha.SecretEnv)
 				}
@@ -313,8 +335,8 @@ func compileRoute(route Route) (*proxyRoute, error) {
 	if route.Target == "" {
 		route.Target = route.Path
 	}
-	_, targetParams, err := segmentsOf(route.Target)
-	if err != nil || len(targetParams) != len(params) {
+	targetSegments, targetParams, err := segmentsOf(route.Target)
+	if err != nil || len(targetParams) != len(params) || wild(segments) != wild(targetSegments) {
 		return nil, fmt.Errorf(MSG_ROUTE_INVALID, route.Method, route.Path)
 	}
 	for name := range targetParams {
@@ -325,9 +347,12 @@ func compileRoute(route Route) (*proxyRoute, error) {
 
 	parts := make([]string, len(segments))
 	for i, segment := range segments {
-		if paramRx.MatchString(segment) {
+		switch {
+		case segment == "*":
+			parts[i] = ".+"
+		case paramRx.MatchString(segment):
 			parts[i] = "[^/]+"
-		} else {
+		default:
 			parts[i] = regexp.QuoteMeta(segment)
 		}
 	}
@@ -337,6 +362,15 @@ func compileRoute(route Route) (*proxyRoute, error) {
 		segments: segments,
 		pattern:  regexp.MustCompile("^/" + strings.Join(parts, "/") + "$"),
 	}, nil
+}
+
+/**
+* wild: The route ends with * (the rest of the path)
+* @param segments []string
+* @return bool
+**/
+func wild(segments []string) bool {
+	return len(segments) > 0 && segments[len(segments)-1] == "*"
 }
 
 /**
@@ -355,8 +389,9 @@ func segmentsOf(value string) ([]string, map[string]bool, error) {
 	if len(segments) == 1 && segments[0] == "" {
 		return []string{}, params, nil
 	}
-	for _, segment := range segments {
+	for i, segment := range segments {
 		switch {
+		case segment == "*" && i == len(segments)-1:
 		case paramRx.MatchString(segment):
 			name := segment[1 : len(segment)-1]
 			if params[name] {
@@ -386,6 +421,15 @@ func (p *compiledProxy) match(method, rest string) (*proxyRoute, map[string]stri
 		params := map[string]string{}
 		ok := true
 		for i, segment := range route.segments {
+			if segment == "*" {
+				tail, valid := restOf(values[i:])
+				if !valid {
+					ok = false
+					break
+				}
+				params["*"] = tail
+				continue
+			}
 			if !paramRx.MatchString(segment) {
 				continue
 			}
@@ -402,6 +446,40 @@ func (p *compiledProxy) match(method, rest string) (*proxyRoute, map[string]stri
 	}
 
 	return nil, nil
+}
+
+/**
+* restOf: The rest of a path for a * route: each segment unescaped, never . or .., of the allowed characters, and
+* escaped again
+* @param values []string
+* @return string, bool
+**/
+func restOf(values []string) (string, bool) {
+	parts := make([]string, len(values))
+	for i, value := range values {
+		value, err := url.PathUnescape(value)
+		if err != nil || value == "." || value == ".." || !restValRx.MatchString(value) {
+			return "", false
+		}
+		parts[i] = url.PathEscape(value)
+	}
+
+	return strings.Join(parts, "/"), true
+}
+
+/**
+* denied: The path is in the Deny list
+* @param rest string
+* @return bool
+**/
+func (p *compiledProxy) denied(rest string) bool {
+	for _, route := range p.deny {
+		if route.pattern.MatchString(rest) {
+			return true
+		}
+	}
+
+	return false
 }
 
 /**
@@ -431,6 +509,10 @@ func (p *compiledProxy) originOk(r *http.Request) bool {
 **/
 func (p *compiledProxy) serve(w http.ResponseWriter, r *http.Request, rest string) {
 	start := time.Now()
+	if p.denied(rest) {
+		httpError(w, r, http.StatusNotFound, MSG_NOT_FOUND)
+		return
+	}
 	route, params := p.match(r.Method, rest)
 	if route == nil {
 		httpError(w, r, http.StatusNotFound, MSG_NOT_FOUND)
@@ -442,7 +524,17 @@ func (p *compiledProxy) serve(w http.ResponseWriter, r *http.Request, rest strin
 		httpError(w, r, status, message)
 	}
 
-	if !p.originOk(r) {
+	// Phase 2: the session of the cookie (Origin, a live session, CSRF on a write) gives the token
+	var sessionId string
+	var session *record
+	if p.sessions != nil {
+		var ok bool
+		sessionId, session, ok = p.sessions.guard(w, r)
+		if !ok {
+			logs.Logf("Frontend", "%s %s → session refused", r.Method, route.Path)
+			return
+		}
+	} else if !p.originOk(r) {
 		fail(http.StatusForbidden, MSG_FORBIDDEN, "origin")
 		return
 	}
@@ -496,6 +588,10 @@ func (p *compiledProxy) serve(w http.ResponseWriter, r *http.Request, rest strin
 
 	target := route.Target
 	for name, value := range params {
+		if name == "*" {
+			target = strings.TrimSuffix(target, "*") + value
+			continue
+		}
 		target = strings.Replace(target, name, url.PathEscape(value), 1)
 	}
 	address := p.Upstream + target
@@ -516,7 +612,11 @@ func (p *compiledProxy) serve(w http.ResponseWriter, r *http.Request, rest strin
 	}
 	req.Header = header
 	req.Header.Set("X-Forwarded-For", ip)
-	if p.key != "" {
+	token := ""
+	if session != nil {
+		token = session.Token
+		req.Header.Set("Authorization", "Bearer "+token)
+	} else if p.key != "" {
 		value := p.key
 		if p.KeyScheme != "" {
 			value = p.KeyScheme + " " + p.key
@@ -536,10 +636,31 @@ func (p *compiledProxy) serve(w http.ResponseWriter, r *http.Request, rest strin
 		return
 	}
 
+	// The platform no longer takes the token of the session (revoked, expired, a base of before): the session ends
+	if session != nil && res.StatusCode == http.StatusUnauthorized {
+		p.sessions.end(w, r, sessionId)
+		fail(http.StatusUnauthorized, MSG_UNAUTHORIZED, "upstream 401: session ended")
+		return
+	}
+
 	for _, name := range responseHeaders {
 		if value := res.Header.Get(name); value != "" {
+			if token != "" && strings.Contains(value, token) {
+				continue
+			}
 			w.Header().Set(name, value)
 		}
+	}
+	if token != "" {
+		// Nothing goes out before it is checked: the token of the session never reaches the browser
+		w.Header().Del("Content-Length")
+		w.WriteHeader(res.StatusCode)
+		if err := copyWithout(w, res.Body, []byte(token)); err != nil {
+			logs.Logf("Frontend", "%s %s → answer cut (%s)", r.Method, route.Path, err.Error())
+			panic(http.ErrAbortHandler)
+		}
+		logs.Logf("Frontend", "%s %s → %d %v", r.Method, route.Path, res.StatusCode, time.Since(start).Round(time.Millisecond))
+		return
 	}
 	w.WriteHeader(res.StatusCode)
 	if _, err := io.Copy(w, res.Body); err != nil {
@@ -590,4 +711,42 @@ func (p *compiledProxy) verifyCaptcha(ctx context.Context, token, ip string) err
 	}
 
 	return nil
+}
+
+// errTokenInAnswer: the upstream answered with the token of the session in its body
+var errTokenInAnswer = errors.New("the answer carries the token of the session")
+
+/**
+* copyWithout: Copies src to dst holding back the last len(needle)-1 bytes of each read, so no byte that starts the
+* needle goes out before the whole needle is checked; if the needle appears, it stops with errTokenInAnswer
+* @param dst io.Writer, src io.Reader, needle []byte
+* @return error
+**/
+func copyWithout(dst io.Writer, src io.Reader, needle []byte) error {
+	keep := len(needle) - 1
+	buf := make([]byte, 0, 64<<10)
+	chunk := make([]byte, 32<<10)
+	for {
+		n, err := src.Read(chunk)
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+			if bytes.Contains(buf, needle) {
+				return errTokenInAnswer
+			}
+			if len(buf) > keep {
+				out := len(buf) - keep
+				if _, werr := dst.Write(buf[:out]); werr != nil {
+					return werr
+				}
+				buf = append(buf[:0], buf[out:]...)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			_, werr := dst.Write(buf)
+			return werr
+		}
+		if err != nil {
+			return err
+		}
+	}
 }

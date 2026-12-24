@@ -2,6 +2,43 @@
 
 Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las reglas vigentes que se desprenden de estos cambios están resumidas en `CLAUDE.md`; aquí queda el detalle de qué se arregló, cuándo y cómo se probó.
 
+## Sin publicar: piezas comunes de core-studio y cstudio (2026-12-24, F-89 tareas 1 a 5)
+
+Lo genérico que estaba copiado entre `core-studio/api` e `ilumina/api` (cstudio) pasa a et. Los consumidores no se
+tocaron: siguen con sus copias hasta el tag de et (F-89 tarea 7).
+
+- **`report` (nuevo)**: el motor de reportes. Base: `ilumina/api/internal/reportkit` (PDF simple sin Gotenberg, json
+  y csv, fuentes del anfitrión con `RegisterSource`); de `core-studio/api/internal/models/reports` se sumó `HtmlPdf`,
+  los hosts permitidos por tenant (`Runner.Hosts`), los encabezados extra de las fuentes rest (`Runner.Headers`, el
+  `App-Id`), `Runner.AppId` (variable `app_id`), `JsqlQueryOk` y `BindSql` (para que core-studio registre sus fuentes
+  sql y jsql), `CanRun` (los roles de `access`), `Due` (el cron de los envíos) y `Send` con un `Sender` del consumidor.
+  `DefaultFormats` (los cinco) permite que core-studio deje sus tres. El registro de fuentes quedó con mutex. Nuevas
+  dependencias de et: `mailgun/raymond/v2` v2.0.48 (y `sirupsen/logrus` v1.8.1 indirecta) y `boombuler/barcode` v1.0.2,
+  las mismas versiones de los dos consumidores. Pruebas `report/report_test.go`: las tres de cstudio más helpers de la
+  plantilla (número, moneda, fecha, suma, SVG de gráfico, code128 y QR), fuente registrada, fuente rest (httptest:
+  token, `App-Id`, host no permitido, `Runner.Hosts`), parámetros, PDF con un Gotenberg falso y el simple al caerse,
+  `DefaultFormats`, envíos programados y `Due`, `JsqlQueryOk`, `BindSql`, `CanRun` y `Send`.
+- **`crypto` (nuevo)**: AES-256-GCM con la clave SHA-256 de `SECRET`, `prefijo + base64(nonce + cifrado)`, compatible
+  byte a byte con `v1:` de cstudio (`migration_conn.go`) y `enc:` de core-studio (`helpers/secret.go`; `Passthrough`
+  reproduce que deje igual un texto ya cifrado y devuelva tal cual uno sin prefijo); `KeyHint` (el de
+  `ias/integrations.go`) y `Hint`. Pruebas con un vector de nonce fijo hecho con el código original, descifrado de
+  textos del algoritmo copiado de los dos, clave equivocada, texto alterado y `FromEnv`.
+- **`jsql` series**: `UseSeries`, `NewSerie`, `GenSerie`, `GenSerieTx` y `Series.SyncSeries`, `CodeOnInsert`,
+  `DefineCode` (la forma de `cstudio/series.go` y `core-studio/internal/models/series`). **Arreglo**: `GenSerie` y
+  `GenValue` leían el valor y lo escribían sin bloquear la fila: 20 llamadas concurrentes en PostgreSQL dieron 10 codes
+  repetidos (`TestSeriesConcurrent`). Ahora bloquean la fila del tag en su transacción (`UPDATE … SET tag = tag`; sin
+  `tx`, una propia que confirman). La API no cambia.
+- **`jsql` políticas de lectura**: `DB.QueryRead`/`QueryReadTx`, `ReadPolicy{Schemas, Deny, Messages}` (`ReadQuery`,
+  `Authorize`, `Options`), sobre `QueryUntrusted` (el `authorizeView` y el `definitionOf` de las vistas de cstudio).
+- **`utility`**: `Semver`, `ValidVersion`, `VersionParts`, `CompareVersion`, `NextPatch`, `NextVersion`,
+  `DefaultVersion`; `NormalizeEmail`, `NormalizePhone`, `HashPassword`, `CheckPassword`, `MinPassword`. Pruebas
+  `version_test.go` y `user_test.go`.
+- Probado: `go build ./...` (también con `GOWORK=off`), `go vet` de los paquetes tocados, `gofmt -l` limpio, `go test
+  -race ./report ./crypto ./utility ./jsql`, y `jsql/drivers/test` con `TestSeriesCodes`, `TestSeriesConcurrent`
+  (`-count=5`), `TestReadPolicy`, `TestCatalog`, `TestInsertUpdate` y `TestUntrusted*` en sqlite y en un PostgreSQL 16
+  desechable (contenedor propio, borrado al terminar). Con el `go.work` de la raíz compilan `ilumina/api` y
+  `core-studio/api`.
+
 ## Cambios del 2026-12-23 (frontend, F-87 fase 1)
 
 - `go-chi/chi/v5` v5.2.1 → v5.5.0 (GO-2025-3770, corregido en v5.2.2): govulncheck de la imagen de un frontend

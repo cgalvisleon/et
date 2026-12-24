@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cgalvisleon/et/cache"
 	"github.com/cgalvisleon/et/et"
 	"github.com/cgalvisleon/et/event"
 	"github.com/cgalvisleon/et/logs"
@@ -30,6 +31,8 @@ type Server struct {
 	cfg       Config
 	assets    map[string]*asset
 	proxy     *compiledProxy
+	sessions  *sessions      // phase 2 (Mode session): the BFF routes and the session of the cookie
+	platform  *compiledProxy // the proxy of the session to the platform, with the token of the session
 	handles   []handle
 	http      *http.Server
 	routes    []string
@@ -78,6 +81,17 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 
+	if cfg.Session != nil {
+		result.sessions = newSessions(*cfg.Session, cfg.Name, cfg.Path)
+		if cfg.Session.Proxy != nil {
+			result.platform, err = compileProxy(*cfg.Session.Proxy)
+			if err != nil {
+				return nil, err
+			}
+			result.platform.sessions = result.sessions
+		}
+	}
+
 	return result, nil
 }
 
@@ -109,7 +123,7 @@ func (s *Server) Handle(method, path string, handler http.HandlerFunc) error {
 	}
 
 	route, err := compileRoute(Route{Method: method, Path: path})
-	if err != nil || handler == nil || s.underProxy(route.Path) {
+	if err != nil || handler == nil || s.underProxy(route.Path) || strings.Contains(route.Path, "*") {
 		return fmt.Errorf(MSG_HANDLE_INVALID, method, path)
 	}
 
@@ -125,11 +139,20 @@ func (s *Server) Handle(method, path string, handler http.HandlerFunc) error {
 * @return bool
 **/
 func (s *Server) underProxy(path string) bool {
-	if s.proxy == nil {
-		return false
+	under := func(prefix string) bool {
+		return path == prefix || strings.HasPrefix(path, prefix+"/")
 	}
 
-	return path == s.proxy.Prefix || strings.HasPrefix(path, s.proxy.Prefix+"/")
+	switch {
+	case s.proxy != nil && under(s.proxy.Prefix):
+		return true
+	case s.platform != nil && under(s.platform.Prefix):
+		return true
+	case s.sessions != nil && under(s.sessions.Prefix):
+		return true
+	}
+
+	return false
 }
 
 /**
@@ -148,11 +171,18 @@ func (s *Server) Handler() http.Handler {
 	}
 	s.mu.Unlock()
 
-	if s.proxy != nil {
-		prefix := s.cfg.Path + s.proxy.Prefix
+	for _, proxy := range []*compiledProxy{s.proxy, s.platform} {
+		if proxy == nil {
+			continue
+		}
+		prefix := s.cfg.Path + proxy.Prefix
 		mux.HandleFunc(prefix+"/", func(w http.ResponseWriter, r *http.Request) {
-			s.proxy.serve(w, r, strings.TrimPrefix(r.URL.Path, prefix))
+			proxy.serve(w, r, strings.TrimPrefix(r.URL.Path, prefix))
 		})
+	}
+
+	if s.sessions != nil {
+		s.sessions.mount(mux, s.cfg.Path)
 	}
 
 	base := s.cfg.Path + "/"
@@ -183,7 +213,7 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 **/
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", CacheNoCache)
-	ready := s.ready.Load() && (s.cfg.NoGateway || event.HealthCheck())
+	ready := s.ready.Load() && (s.cfg.NoGateway || event.HealthCheck()) && (s.sessions == nil || !usesCache(s.sessions.Store) || cache.HealthCheck())
 	if !ready {
 		response.JSON(w, r, http.StatusServiceUnavailable, et.Json{"status": "unavailable"})
 		return
@@ -205,6 +235,12 @@ func (s *Server) Listen() error {
 	if !s.cfg.NoGateway {
 		if err := event.Load(); err != nil {
 			return fmt.Errorf(MSG_GATEWAY, err.Error())
+		}
+	}
+
+	if s.sessions != nil && usesCache(s.sessions.Store) {
+		if err := cache.Load(); err != nil {
+			return fmt.Errorf(MSG_SESSION_STORE, err.Error())
 		}
 	}
 
@@ -296,11 +332,20 @@ func (s *Server) register() {
 		ids = append(ids, method+":"+full)
 	}
 
-	if s.proxy != nil {
-		for method, routes := range s.proxy.routes {
+	for _, proxy := range []*compiledProxy{s.proxy, s.platform} {
+		if proxy == nil {
+			continue
+		}
+		for method, routes := range proxy.routes {
 			for _, route := range routes {
-				api(method, s.proxy.Prefix+route.Path)
+				api(method, proxy.Prefix+route.Path)
 			}
+		}
+	}
+
+	if s.sessions != nil {
+		for _, route := range s.sessions.routes() {
+			api(route[0], route[1])
 		}
 	}
 
@@ -339,4 +384,22 @@ func (s *Server) unregister() {
 func httpError(w http.ResponseWriter, r *http.Request, status int, message string) {
 	w.Header().Set("Cache-Control", "no-store")
 	response.HTTPError(w, r, status, message)
+}
+
+/**
+* usesCache: The session store is the one of et/cache (Listen loads it and readyz checks it)
+* @param store SessionStore
+* @return bool
+**/
+func usesCache(store SessionStore) bool {
+	_, ok := store.(cacheStore)
+	return ok
+}
+
+/**
+* Mode: The auth mode resolved: token or session
+* @return string
+**/
+func (s *Server) Mode() string {
+	return s.cfg.Mode
 }

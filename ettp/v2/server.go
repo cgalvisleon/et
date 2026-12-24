@@ -98,6 +98,7 @@ type Server struct {
 	mux           *http.ServeMux                    `json:"-"`
 	svr           *http.Server                      `json:"-"`
 	client        *http.Client                      `json:"-"`
+	streamClient  *http.Client                      `json:"-"` // the client of the event streams: without the total Timeout
 	pipe          net.Listener                      `json:"-"`
 	middlewares   []func(http.Handler) http.Handler `json:"-"`
 	authenticator []func(http.Handler) http.Handler `json:"-"`
@@ -184,6 +185,10 @@ func New(name string, cnf *Config) (*Server, error) {
 		Timeout:   cnf.Timeout,
 		Transport: transport,
 	}
+	// An event stream lives as long as the browser keeps it: only the headers of its answer have the timeout
+	streams := transport.Clone()
+	streams.ResponseHeaderTimeout = cnf.Timeout
+	result.streamClient = &http.Client{Transport: streams}
 
 	result.mux.HandleFunc("/", result.handler)
 

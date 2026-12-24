@@ -214,6 +214,9 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", CacheNoCache)
 	ready := s.ready.Load() && (s.cfg.NoGateway || event.HealthCheck()) && (s.sessions == nil || !usesCache(s.sessions.Store) || cache.HealthCheck())
+	if ready && s.sessions != nil && s.sessions.hub != nil {
+		ready = s.sessions.hub.Broker != nil && s.sessions.hub.Broker.Ready()
+	}
 	if !ready {
 		response.JSON(w, r, http.StatusServiceUnavailable, et.Json{"status": "unavailable"})
 		return
@@ -241,6 +244,12 @@ func (s *Server) Listen() error {
 	if s.sessions != nil && usesCache(s.sessions.Store) {
 		if err := cache.Load(); err != nil {
 			return fmt.Errorf(MSG_SESSION_STORE, err.Error())
+		}
+	}
+
+	if s.sessions != nil && s.sessions.hub != nil {
+		if err := s.sessions.hub.loadBroker(); err != nil {
+			return err
 		}
 	}
 
@@ -300,6 +309,10 @@ func (s *Server) Close() {
 		signal.Stop(s.stop)
 		s.ready.Store(false)
 		s.unregister()
+		if s.sessions != nil && s.sessions.hub != nil {
+			// The streams never end on their own: they close first (the browser reconnects to another replica)
+			s.sessions.hub.closeAll()
+		}
 		if s.cfg.ShutdownDelay > 0 {
 			time.Sleep(s.cfg.ShutdownDelay)
 		}
@@ -310,6 +323,9 @@ func (s *Server) Close() {
 			if err := s.http.Shutdown(ctx); err != nil {
 				logs.Logf(packageName, "Http shutdown: %s", err)
 			}
+		}
+		if s.sessions != nil && s.sessions.hub != nil && s.sessions.hub.conn != nil {
+			s.sessions.hub.conn.Close()
 		}
 	})
 }

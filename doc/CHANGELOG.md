@@ -2,6 +2,22 @@
 
 Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las reglas vigentes que se desprenden de estos cambios están resumidas en `CLAUDE.md`; aquí queda el detalle de qué se arregló, cuándo y cómo se probó.
 
+## Sin publicar: frontend fase 2, sesión BFF (2026-12-24, F-87 tarea 9, parte 1)
+
+- `frontend`: modo `session` (`Config.Mode`, `-auth_mode`/`AUTH_MODE`; `token` por omisión, la fase 1 sin cambios) con
+  `Config.Session`: cookie firmada `HttpOnly; Secure; SameSite=Strict`, sesión cifrada (AES-256-GCM) en Redis
+  (`CacheStore`) o en memoria (`MemoryStore`), TTL deslizante, expiración absoluta, renovación del token con candado,
+  CSRF por token en la sesión, `Origin` obligatorio al escribir, límites de signin por IP y por cuenta, rutas
+  `<Path>/auth/session|signin|access|signout` y un proxy a la plataforma que agrega el token de la sesión y nunca lo
+  devuelve (headers filtrados y cuerpo cortado si lo trae). Interfaz `Authenticator` (`Signin`, `Access`, `Refresh`,
+  `Signout`), `Grant`, `AuthError`, `SessionStore`, `TokenExpiry`. `Proxy`: `Deny`, rutas comodín (`*`, `Method: "*"`)
+  y `Route.Public`. Diseño en `frontend/README.md` («Fase 2: sesión BFF»).
+- Probado: `go test -race ./frontend/` (`session_test.go`, sin red) y `TestSessionRedis` contra un Redis 7.2 en Docker
+  propio (borrado al terminar); de punta a punta con `ilumina/clientapp/cmd` en modo `session` contra un cstudio propio
+  (`docker compose -p f87`, borrado con `down -v`): signin, `/profile` por el proxy, access, lectura y escritura con
+  CSRF, 403 sin CSRF o de otro origen, `/auth/events` negada, signout y la cookie de antes en 401; ningún JWT en lo que
+  recibió el cliente ni en el log del BFF.
+
 ## Sin publicar: piezas comunes de core-studio y cstudio (2026-12-24, F-89 tareas 1 a 5)
 
 Lo genérico que estaba copiado entre `core-studio/api` e `ilumina/api` (cstudio) pasa a et. Los consumidores no se

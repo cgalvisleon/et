@@ -60,6 +60,7 @@ type Session struct {
 	Limiter       Limiter               // MemoryLimiter by default; CacheLimiter for several replicas
 	TrustedHops   int                   // as Proxy.TrustedHops (TRUSTED_PROXY_HOPS, 1)
 	Public        func(et.Json) et.Json // optional filter of what the browser sees of a Grant (after the token keys are dropped)
+	Events        *Events               // the events of NATS by SSE under <Prefix>/events (nil: none; EVENTS=false turns them off)
 }
 
 /**
@@ -158,6 +159,7 @@ type sessions struct {
 	path   string // of the cookie (the base path, / for the root)
 	cookie string // its full name (with __Host- or __Secure-)
 	keys   [][]byte
+	hub    *hub // the streams of the events (nil without Session.Events)
 }
 
 // tokenKeys: the keys of a Public that are never shown to the browser
@@ -253,6 +255,16 @@ func sessionOf(s Session, env func(string) string) (Session, error) {
 		s.Store = CacheStore()
 	}
 
+	if s.Events != nil && envar.GetBool(env("EVENTS"), true) {
+		events, err := eventsOf(*s.Events, env)
+		if err != nil {
+			return s, err
+		}
+		s.Events = &events
+	} else {
+		s.Events = nil
+	}
+
 	if s.Proxy != nil {
 		proxy := *s.Proxy
 		proxy.NoKey = true
@@ -319,6 +331,9 @@ func hashOf(value string) string {
 **/
 func newSessions(s Session, name, path string) *sessions {
 	result := &sessions{Session: s, name: name, path: path}
+	if s.Events != nil {
+		result.hub = newHub(*s.Events)
+	}
 	if result.path == "" {
 		result.path = "/"
 	}
@@ -509,6 +524,10 @@ func (m *sessions) create(ctx context.Context, w http.ResponseWriter, rec *recor
 func (m *sessions) destroy(ctx context.Context, id string) {
 	if id != "" {
 		_ = m.Store.Delete(ctx, m.storeKey(id))
+		if m.hub != nil {
+			// The streams of this replica end now; those of another one, at their next heartbeat
+			m.hub.closeSession(id)
+		}
 	}
 }
 

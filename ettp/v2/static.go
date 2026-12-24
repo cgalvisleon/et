@@ -6,6 +6,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/cgalvisleon/et/logs"
 	"github.com/cgalvisleon/et/middleware"
@@ -79,7 +80,8 @@ func cacheOf(file string, entry bool, res *http.Response) string {
 }
 
 /**
-* copyStream: Copies the body; an event stream is flushed at each read, so its events reach the browser as they come
+* copyStream: Copies the body; an event stream is flushed at each read, so its events reach the browser as they come,
+* and lives past the read and write timeouts of the server (they would cut it)
 * @param w http.ResponseWriter, res *http.Response
 * @return error
 **/
@@ -90,6 +92,10 @@ func copyStream(w http.ResponseWriter, res *http.Response) error {
 		_, err := io.Copy(w, res.Body)
 		return err
 	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
 
 	buf := make([]byte, 32*1024)
 	for {
@@ -151,7 +157,7 @@ func (s *Server) handlerStatic(w http.ResponseWriter, r *http.Request) {
 		req.Header.Del(name)
 	}
 
-	res, err := s.client.Do(req)
+	res, err := s.clientOf(r).Do(req)
 	if err != nil {
 		s.HTTPError(resolver, metric, rw, r, http.StatusBadGateway, err.Error())
 		return

@@ -2,8 +2,8 @@ package ettp
 
 import (
 	"context"
-	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/cgalvisleon/et/logs"
@@ -162,44 +162,17 @@ func (s *Server) handlerApi(w http.ResponseWriter, r *http.Request) {
 	}
 
 	proxyReq.Header = resolver.Header
-	res, err := s.client.Do(proxyReq)
+	res, err := s.clientOf(r).Do(proxyReq)
 	if err != nil {
 		s.HTTPError(resolver, metric, rw, r, http.StatusBadGateway, err.Error())
 		return
 	}
 	defer res.Body.Close()
 
-	setHeader := func(header http.Header) {
-		for key, values := range header {
-			joinedValues := ""
-			for _, value := range values {
-				if commonHeader[key] {
-					continue
-				} else if len(value) > 255 {
-					continue
-				}
-				if len(joinedValues) > 0 {
-					joinedValues += ", "
-				}
-				joinedValues += value
-			}
-			if joinedValues != "" {
-				rw.Header().Set(key, joinedValues)
-			}
-		}
-	}
-
-	setCookie := func(cookies []*http.Cookie) {
-		for _, cookie := range cookies {
-			rw.Header().Add("Set-Cookie", cookie.String())
-		}
-	}
-
-	setHeader(res.Header)
-	setCookie(res.Cookies())
+	copyHeaders(rw.Header(), res.Header)
 	rw.WriteHeader(res.StatusCode)
 
-	_, err = io.Copy(rw, res.Body)
+	err = copyStream(rw, res)
 	if err != nil {
 		// The status line and part of the body may already be flushed to the
 		// client at this point, so we can no longer send a clean error
@@ -214,4 +187,49 @@ func (s *Server) handlerApi(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.HTTPSuccess(resolver, metric, rw)
+}
+
+/**
+* copyHeaders: The headers of the upstream answer: each Set-Cookie in its own header as it came (joined with ", " a
+* browser would read one broken cookie; copied once, not twice), the others joined, without the common ones nor values
+* over 255 bytes
+* @param dst, src http.Header
+**/
+func copyHeaders(dst, src http.Header) {
+	for key, values := range src {
+		if key == "Set-Cookie" {
+			for _, value := range values {
+				dst.Add(key, value)
+			}
+			continue
+		}
+
+		joinedValues := ""
+		for _, value := range values {
+			if commonHeader[key] || len(value) > 255 {
+				continue
+			}
+			if len(joinedValues) > 0 {
+				joinedValues += ", "
+			}
+			joinedValues += value
+		}
+		if joinedValues != "" {
+			dst.Set(key, joinedValues)
+		}
+	}
+}
+
+/**
+* clientOf: The client of a proxied request: an event stream (Accept text/event-stream) goes without the total timeout
+* of the client (only the one of the answer headers), the others with it
+* @param r *http.Request
+* @return *http.Client
+**/
+func (s *Server) clientOf(r *http.Request) *http.Client {
+	if s.streamClient != nil && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+		return s.streamClient
+	}
+
+	return s.client
 }

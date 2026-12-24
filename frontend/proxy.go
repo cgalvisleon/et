@@ -50,7 +50,7 @@ type Proxy struct {
 * Route: A route of the proxy: Path under the prefix with {param} segments and, as the last one, * for the rest of the
 * path (each segment checked), Target the path on the upstream (empty = Path; the same params and *), Method one of
 * GET, POST, PUT, PATCH, DELETE or * for all of them, Group the limit it counts against, Captcha a reCAPTCHA token
-* verified on the server first
+* verified on the server first, Public (only in the proxy of a session) forwarded without a session nor its token
 **/
 type Route struct {
 	Method  string
@@ -58,6 +58,7 @@ type Route struct {
 	Target  string
 	Group   string
 	Captcha bool
+	Public  bool
 }
 
 /**
@@ -527,7 +528,7 @@ func (p *compiledProxy) serve(w http.ResponseWriter, r *http.Request, rest strin
 	// Phase 2: the session of the cookie (Origin, a live session, CSRF on a write) gives the token
 	var sessionId string
 	var session *record
-	if p.sessions != nil {
+	if p.sessions != nil && !route.Public {
 		var ok bool
 		sessionId, session, ok = p.sessions.guard(w, r)
 		if !ok {

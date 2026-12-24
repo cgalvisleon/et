@@ -147,7 +147,7 @@ func sessionTest(t *testing.T, auth *fakeAuth, p *platform, change func(*Session
 		Origins:       []string{testOrigin},
 		Proxy: &Proxy{
 			Upstream: p.srv.URL + "/api",
-			Routes:   []Route{{Method: "*", Path: "/{svc}/*"}},
+			Routes:   []Route{{Method: "GET", Path: "/{svc}/version", Public: true}, {Method: "*", Path: "/{svc}/*"}},
 			Deny:     []string{"/{svc}/auth/*"},
 			Limits:   map[string]Limit{},
 		},
@@ -245,6 +245,13 @@ func TestSessionFlow(t *testing.T) {
 
 	if rec := c.do("GET", "/app/demo/auth/session", "", nil); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"authenticated":false`) {
 		t.Fatalf("session before signin: %d %s", rec.Code, rec.Body)
+	}
+	// A public route goes without a session nor a token; any other needs the session
+	if rec := c.do("GET", "/app/demo/api/ilumina/version", "", nil); rec.Code != 200 || !strings.HasSuffix(p.last(), "GET /api/ilumina/version ") {
+		t.Fatalf("public route: %d · %q", rec.Code, p.last())
+	}
+	if rec := c.do("GET", "/app/demo/api/ilumina/users", "", nil); rec.Code != 401 {
+		t.Fatalf("without a session: %d", rec.Code)
 	}
 	if rec := c.do("POST", "/app/demo/auth/signin", `{"username":"ana","password":"bad"}`, nil); rec.Code != 400 || !strings.Contains(rec.Body.String(), "invalid credentials") || c.cookie != nil {
 		t.Fatalf("bad signin: %d %s", rec.Code, rec.Body)

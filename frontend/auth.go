@@ -20,7 +20,8 @@ var authStatuses = map[int]bool{400: true, 401: true, 403: true, 404: true, 409:
 const authBodyLimit = 16 << 10
 
 /**
-* mount: The routes of the BFF under <Path><Prefix>: GET /session, POST /signin, /access and /signout
+* mount: The routes of the BFF under <Path><Prefix>: GET /session, POST /signin, /access and /signout and, with Events,
+* GET /events, POST /events/subscribe and /events/unsubscribe
 * @param mux *http.ServeMux, base string
 **/
 func (m *sessions) mount(mux *http.ServeMux, base string) {
@@ -29,6 +30,11 @@ func (m *sessions) mount(mux *http.ServeMux, base string) {
 	mux.HandleFunc("POST "+prefix+"/signin", m.signin)
 	mux.HandleFunc("POST "+prefix+"/access", m.access)
 	mux.HandleFunc("POST "+prefix+"/signout", m.signout)
+	if m.hub != nil {
+		mux.HandleFunc("GET "+prefix+"/events", m.streamEvents)
+		mux.HandleFunc("POST "+prefix+"/events/subscribe", m.changeEvents(true))
+		mux.HandleFunc("POST "+prefix+"/events/unsubscribe", m.changeEvents(false))
+	}
 }
 
 /**
@@ -36,12 +42,21 @@ func (m *sessions) mount(mux *http.ServeMux, base string) {
 * @return [][2]string
 **/
 func (m *sessions) routes() [][2]string {
-	return [][2]string{
+	result := [][2]string{
 		{http.MethodGet, m.Prefix + "/session"},
 		{http.MethodPost, m.Prefix + "/signin"},
 		{http.MethodPost, m.Prefix + "/access"},
 		{http.MethodPost, m.Prefix + "/signout"},
 	}
+	if m.hub != nil {
+		result = append(result,
+			[2]string{http.MethodGet, m.Prefix + "/events"},
+			[2]string{http.MethodPost, m.Prefix + "/events/subscribe"},
+			[2]string{http.MethodPost, m.Prefix + "/events/unsubscribe"},
+		)
+	}
+
+	return result
 }
 
 /**

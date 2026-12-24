@@ -49,6 +49,12 @@ spec:
             - { name: ORIGINS, value: "https://<dominio>" }
             - { name: API_KEY, valueFrom: { secretKeyRef: { name: <app>-web, key: API_KEY } } }
             - { name: RECAPTCHA_SECRET, valueFrom: { secretKeyRef: { name: <app>-web, key: RECAPTCHA_SECRET, optional: true } } }
+            # Fase 2 (Config.Session): la sesión BFF por cookie (frontend/README.md, «Fase 2: sesión BFF»)
+            # - { name: AUTH_MODE, value: "session" }
+            # - { name: ORIGINS, value: "https://<dominio>" }
+            # - { name: REDIS_HOST, value: "<redis>:6379" }
+            # - { name: REDIS_PASSWORD, valueFrom: { secretKeyRef: { name: <app>-web, key: REDIS_PASSWORD } } }
+            # - { name: SESSION_SECRET, valueFrom: { secretKeyRef: { name: <app>-web, key: SESSION_SECRET } } }
           readinessProbe:
             httpGet: { path: /readyz, port: http }
             periodSeconds: 5

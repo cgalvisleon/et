@@ -35,6 +35,9 @@ const (
 	MSG_SESSION_PREFIX         = "frontend: the session routes %s and the proxy %s overlap"
 	MSG_SESSION_STORE          = "frontend: the session store needs the cache (REDIS_HOST): %s"
 	MSG_STORE_UNAVAILABLE      = "frontend: the session store is not loaded"
+	MSG_EVENTS_PATTERN         = "frontend: invalid events pattern %q (NATS tokens, * , > at the end, prefix* and {key})"
+	MSG_EVENTS_LIMITS          = "frontend: invalid events limits (EVENTS_MAX_STREAMS, EVENTS_MAX_TOTAL, EVENTS_MAX_SUBJECTS, EVENTS_HEARTBEAT ≥ 1s)"
+	MSG_EVENTS_NATS            = "frontend: the events need NATS (NATS_HOST): %s"
 
 	// The answers to the browser: generic, the detail only in the log
 	MSG_BAD_REQUEST       = "bad request"

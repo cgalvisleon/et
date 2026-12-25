@@ -8,7 +8,7 @@ Requires Go 1.26. Add the module and import only the packages you use:
 
 ```bash
 go get github.com/cgalvisleon/et@latest
-go get github.com/cgalvisleon/et@v1.0.55
+go get github.com/cgalvisleon/et@v1.0.56
 ```
 
 To scaffold a new service, run the generator inside a folder that already has its `go.mod` (`go mod init <module>`); it asks what to create (Project, Microservice, Modelo, Rpc) and runs `go mod tidy` at the end:

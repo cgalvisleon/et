@@ -17,6 +17,31 @@ Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las
   (`docker compose -p f87`, borrado con `down -v`): signin, `/profile` por el proxy, access, lectura y escritura con
   CSRF, 403 sin CSRF o de otro origen, `/auth/events` negada, signout y la cookie de antes en 401; ningún JWT en lo que
   recibió el cliente ni en el log del BFF.
+- **Eventos por SSE** (2026-12-24, F-87 tarea 11, pregunta 6 «Eventos por el BFF con SSE»): `Session.Events`
+  (`events.go`): `GET <Path>/auth/events?subject=…` (`text/event-stream`, `X-Accel-Buffering: no`, `retry: 3000`,
+  `event: ready {stream, subjects, rejected, heartbeat}`, cada mensaje `data: {sub, subject, data}`, `: ping` cada
+  `EVENTS_HEARTBEAT`, `event: end {reason: session|overflow|shutdown}`), `POST <Path>/auth/events/subscribe` y
+  `/unsubscribe {stream, subjects}` (CSRF; el stream de la sesión en esta réplica, si no 404). El servidor escucha NATS
+  con **su** conexión (`NATS_HOST`/`NATS_USER`/`NATS_PASSWORD`, `event.LoadTo`; o `Events.Broker`, interfaz `Broker`
+  con `NATSBroker(conn)`); el navegador no recibe credenciales. Un tema pedido se suscribe solo si lo cubre un patrón de
+  la sesión: `Events.Patterns`/`EVENTS_TOPICS` (con `{clave}` de la sesión) más lo que da `Events.Topics` (interfaz del
+  proyecto, `Topics(ctx, token, TopicsInput)`); los comodines del navegador solo como subconjunto (`covers`), `prefijo*`
+  para `log:<id>`. Sesión pendiente 403; límites `EVENTS_MAX_STREAMS` (5 por sesión y réplica, 429),
+  `EVENTS_MAX_TOTAL`, `EVENTS_MAX_SUBJECTS`, cola por stream (lleno: `end overflow`), mensaje ≤ 256 KiB y nunca uno con
+  el token de la sesión; el stream se cierra al instante con signout/access/signin en la réplica y en el siguiente
+  heartbeat en otra; sin repetición por `Last-Event-ID`. Pruebas `events_test.go` (broker en memoria; `TestEventsNATS`
+  con `FRONTEND_TEST_NATS`, corrida contra un NATS 2.12 propio, borrado).
+- `ettp/v2` (pregunta 9): `handlerApi` copiaba los `Set-Cookie` dos veces (`setHeader` los unía con «, » y `setCookie`
+  los volvía a agregar); ahora `copyHeaders` copia cada `Set-Cookie` tal como llegó, una vez. Además un
+  `text/event-stream` por una ruta API se copia con *flush* por lectura (`copyStream`, el de las estáticas) y sin los
+  plazos de lectura/escritura del servidor (`http.ResponseController`), y una petición con `Accept: text/event-stream`
+  usa un cliente sin `Timeout` total (`streamClient`, solo el de los headers de respuesta); antes el gateway
+  (`WriteTimeout` 10 s en `cmd/apigateway`) cortaba el stream. Pruebas `TestApiSetCookie`, `TestApiEventStream`.
+- Probado de punta a punta (`docker compose -p f87b`, borrado con `down -v` y su imagen): el BFF de ilumina en modo
+  `session` con eventos: dos personas, el create y el update de un usuario llegan a quien escucha `cstudio.cstudio.users.*`
+  y no a otra sesión que no lo pidió, subscribe por POST, `>`/`cstudio.>`/`_INBOX.x` rechazados, pendiente 403, sin
+  sesión 401, heartbeat, signout cierra su stream y no el de otro; ningún JWT ni credencial o URL de NATS en lo recibido.
+  Sin probar: a través del gateway real, varias réplicas, el navegador (`EventSource`).
 
 ## Sin publicar: piezas comunes de core-studio y cstudio (2026-12-24, F-89 tareas 1 a 5)
 

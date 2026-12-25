@@ -509,7 +509,7 @@ func TestEventsNATS(t *testing.T) {
 		s.Events = &Events{Broker: broker, Patterns: []string{"cstudio.cstudio.*.*"}}
 	})
 	srv := httptest.NewServer(h)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	c := signedIn(t, h)
 	s, code := openStream(t, srv, c, "cstudio.cstudio.users.*")
 	if code != 200 {

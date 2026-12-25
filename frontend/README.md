@@ -82,6 +82,7 @@ Bajo la base de la app (`<Path>`, p. ej. `/app/ilumina`), con `Session.Prefix` (
 | `POST <Path>/auth/signin` | credenciales → sesión pendiente (o completa, si el `Grant` no es `Pending`) | `Origin` de la lista, JSON, límite por IP y por cuenta |
 | `POST <Path>/auth/access` | `{profile_id}` → la sesión con el token del perfil | sesión, `Origin`, `X-CSRF-Token` |
 | `POST <Path>/auth/signout` | invalida el token y borra la sesión | `Origin`; con sesión, `X-CSRF-Token` |
+| `GET <Path>/auth/events`, `POST <Path>/auth/events/subscribe\|unsubscribe` | los eventos de NATS por SSE (con `Session.Events`; ver «Eventos por SSE») | sesión con perfil; CSRF en los POST |
 | `* <Path>/api/<ruta>` | proxy a `<Upstream><ruta>` con `Authorization: Bearer <token de la sesión>` | sesión; `Origin` y CSRF al escribir |
 
 Todas las respuestas llevan `Cache-Control: no-store` y la forma `{ok, result}` del Desk. Se publican en el gateway como
@@ -135,26 +136,64 @@ campo `AccountField`, `username`, en minúsculas y con hash: 5 en 15 min), con e
 (`CacheLimiter()` con varias réplicas). La IP es la de `remoteAddr` (X-Forwarded-For desde la derecha con
 `TRUSTED_PROXY_HOPS`).
 
-### NATS por websocket (propuesta; no implementado en la parte 1)
+### Eventos por SSE (F-87 tarea 11; pregunta 6: «Eventos por el BFF con SSE»)
 
-Hoy `GET /auth/events` entrega al navegador la URL de NATS y **el usuario y la contraseña** del servidor (los de
-`NATS_USER`/`NATS_PASSWORD` de cstudio y de core-studio), y el Desk se conecta con `wsconnect`. Es peor que el JWT: es
-una credencial larga, compartida y con permisos de publicar. En el modo `session`, el proxy niega `/{svc}/auth/events`
-(`Deny`). Dos opciones para cerrarlo (pregunta para el usuario):
+En el modo `session` el navegador **no recibe credenciales de NATS**: el proxy niega `/{svc}/auth/events` (`Deny`) y los
+eventos van por el BFF. El servidor se conecta a NATS con **sus** credenciales (`NATS_HOST`, `NATS_USER`,
+`NATS_PASSWORD` del Secret; una conexión propia con `event.LoadTo`, o la que dé `Events.Broker`) y reenvía a cada
+sesión solo los temas que le corresponden. El NATS deja de exponerse al exterior y la CSP no necesita el websocket.
 
-1. **Eventos por el BFF (SSE)** — recomendada. El BFF, que ya está conectado a NATS con sus credenciales del Secret,
-   expone `GET <Path>/auth/events/stream` (Server-Sent Events con la cookie) y `POST <Path>/auth/events/subscribe
-   {subjects}`; se suscribe en el servidor solo a los temas que permite la sesión (los da el `Authenticator`, p. ej.
-   `cstudio.<esquema>.<tabla>.*` del tenant) y reenvía los mensajes. El navegador nunca ve credenciales de NATS, la CSP
-   pierde el `connect-src` del websocket y el NATS deja de exponerse al exterior. Cambios: en la plataforma, `/auth/events`
-   pasa a dar **qué temas** puede escuchar el token (sin usuario ni contraseña) para que el BFF lo consulte; en el Desk,
-   el `eventsStore` cambia `wsconnect` por `EventSource` con la misma API (`subscribe`, `flush`, estados). El
-   `ettp/v2` ya copia un `text/event-stream` con *flush* en cada lectura en las rutas estáticas; hay que comprobar que el
-   proxy de API del gateway (`handlerApi`, `io.Copy`) no lo almacena (si lo hace, se agrega el *flush*).
-2. **Credenciales efímeras de NATS**. La plataforma emite por sesión un JWT de usuario NATS (cuentas descentralizadas o
-   *auth callout*) con solo `subscribe` sobre los temas del tenant y vida corta; el navegador sigue con `wsconnect`.
-   Cambios mayores en la plataforma (operador/cuenta NATS, firma de JWT de usuario, configuración del servidor) y el
-   navegador vuelve a tener una credencial, aunque limitada.
+| Ruta | Qué hace | Requisitos |
+|---|---|---|
+| `GET <Path>/auth/events?subject=a&subject=b` | abre el stream (`text/event-stream`) y suscribe los temas pedidos que la sesión puede escuchar | sesión con perfil (pendiente: 403; sin sesión: 401), `Origin` de la lista si viene |
+| `POST <Path>/auth/events/subscribe` `{stream, subjects}` | suma temas a un stream abierto de la sesión → `{subjects, rejected}` cuando NATS ya los tiene (el `flush` del Desk) | sesión, `Origin`, `X-CSRF-Token`; un stream de otra sesión o de otra réplica: 404 |
+| `POST <Path>/auth/events/unsubscribe` `{stream, subjects}` | quita temas | ídem |
+
+El stream:
+
+```
+retry: 3000
+event: ready
+data: {"stream":"<id>","subjects":["cstudio.cstudio.users.*"],"rejected":[">"],"heartbeat":20}
+
+data: {"sub":"cstudio.cstudio.users.*","subject":"cstudio.cstudio.users.01a2…","data":{…el mensaje de NATS…}}
+
+: ping
+
+event: end
+data: {"reason":"session"}
+```
+
+- `sub` es el tema con que se suscribió (el Desk enruta por él, como hoy con NATS), `subject` el del mensaje y `data`
+  el cuerpo de NATS (JSON compactado en una línea, o su texto).
+- **Qué temas puede escuchar una sesión** (nunca uno que pide el navegador sin pasar por el filtro): los que cubre un
+  patrón de la sesión. Los patrones son `Events.Patterns` (o `EVENTS_TOPICS`, separados por comas), con `{clave}` o
+  `{clave.sub}` tomadas de lo que ve el navegador de la sesión (`profile_id`, `tenant_id`, `team_id`, `user.id`…; si
+  falta o no es un tramo válido, el patrón no cuenta), más los que devuelva `Events.Topics` (interfaz que implementa el
+  proyecto: `Topics(ctx, token, TopicsInput{Profile, Device, IP, Public})`, consultada al abrir el stream con el token
+  de la sesión; un error es un 502 genérico, un `*AuthError` llega con su estado). Sintaxis de NATS: `*` un tramo, `>`
+  el resto (solo al final) y, solo en patrones, `prefijo*` = el prefijo y un id `[A-Za-z0-9_-]` (así `log:*` cubre
+  `log:<instancia>` pero no `log:a:b`, y `ask:*` no cubre `ask:result:x`). El navegador puede pedir comodines solo como
+  **subconjunto** de un patrón (`cstudio.cstudio.users.*` si el patrón es `cstudio.cstudio.*.*`; nunca `>` ni
+  `cstudio.>`); un tema inválido o no cubierto vuelve en `rejected`. Tramos literales `[A-Za-z0-9_:@=+-]` (sin `$`: los
+  temas de sistema de NATS), hasta 16 tramos y 256 bytes.
+- **Límites**: `EVENTS_MAX_STREAMS` streams por sesión y réplica (5; más: 429), `EVENTS_MAX_TOTAL` por réplica (10000),
+  `EVENTS_MAX_SUBJECTS` por stream (64), una cola de 256 mensajes por stream (un navegador lento la llena: `end
+  {reason: overflow}`, el navegador se reconecta), un mensaje de más de 256 KiB se descarta.
+- **El mensaje nunca lleva el token**: uno que contiene el token de la sesión se descarta (y se anota en el log). Las
+  claves de los mensajes no se tocan (un flujo de IA manda campos `token` legítimos).
+- **Ciclo de vida**: el stream no renueva la sesión (no cuenta como uso para `SESSION_IDLE`); cada `EVENTS_HEARTBEAT`
+  (20 s) manda `: ping` y revisa la sesión en el almacén: borrada, vencida o pendiente → `end {reason: session}`.
+  Signout, access (rota el id) o un signin nuevo cierran al instante los streams de esa sesión en la réplica que los
+  atiende; en otra réplica, en el siguiente heartbeat. Al apagarse el servidor, `end {reason: shutdown}` (el navegador
+  se reconecta a otra réplica). El stream vive más que `Timeouts.Read`/`Write` (`http.ResponseController`) y lleva
+  `X-Accel-Buffering: no` y `Cache-Control: no-store`.
+- **Sin repetición** (`Last-Event-ID`): NATS core no guarda los mensajes y una réplica nueva no tiene la cola de otra;
+  los eventos no llevan `id:`. Tras reconectar, el Desk vuelve a pedir lo que necesite (como hoy tras reconectar NATS).
+- **Varias réplicas**: `subscribe`/`unsubscribe` solo encuentran el stream en la réplica que lo atiende (404 en otra):
+  el Desk entonces vuelve a abrir el stream con todos sus temas en la query. Con el gateway de et, el stream pasa por
+  `handlerApi` con *flush* y sin sus plazos (F-87 tarea 11, `ettp/v2`).
+- `/readyz` responde 503 sin la conexión a NATS de los eventos. `EVENTS=false` los apaga.
 
 ### La app móvil
 
@@ -178,8 +217,8 @@ El Desk (`core-library/packages/desk`) debe funcionar en los dos modos por confi
   `signin` → `POST /auth/signin`, `GET /profile` por el proxy y `POST /auth/access`; `access` (cambio de perfil) →
   `POST /auth/access`; `signout` → `POST /auth/signout`. `sessionApi` (`common/api/sessionApi.ts`) elige las rutas por
   modo.
-- **NATS** (`common/store/eventsStore.ts`, `common/api/eventsApi.ts`): según la opción elegida (SSE por el BFF o
-  credenciales efímeras).
+- **Eventos** (`common/store/eventsStore.ts`, `common/api/eventsApi.ts`): en `session`, `EventSource` sobre
+  `<base>/auth/events` en lugar de `wsconnect` (ver «Eventos por SSE»), con la misma API del store.
 - **La clientapp**: `src/pages/desk/deskServices.ts` (el modo y las URL), `src/pages/start/StartedGate.tsx` (en
   `session` consulta `GET <base>/api/ilumina/version`, que `clientapp/cmd` declara pública: `Route.Public`, sin sesión
   ni token), `src/pages/start/Register.tsx` (`POST /init` es público y de una sola vez: hoy va directo a cstudio; en
@@ -208,6 +247,11 @@ Precedencia: flag > variable > código > omisión. Con `EnvPrefix`, cada variabl
 | `TRUSTED_PROXY_HOPS` | `1` | como en la fase 1 |
 | `API_URL` | `Session.Proxy.Upstream` | el upstream del proxy de la sesión |
 | `REDIS_HOST`, `REDIS_PASSWORD`, `REDIS_DB` | — | el almacén por omisión (et/cache) |
+| `EVENTS` | `true` (si hay `Session.Events`) | `false` apaga los eventos |
+| `EVENTS_TOPICS` | `Events.Patterns` | patrones fijos de los temas, separados por comas |
+| `EVENTS_MAX_STREAMS` / `EVENTS_MAX_TOTAL` / `EVENTS_MAX_SUBJECTS` | `5` / `10000` / `64` | límites de los streams |
+| `EVENTS_HEARTBEAT` | `20s` | cada cuánto el comentario `: ping` y la revisión de la sesión |
+| `NATS_HOST`, `NATS_USER`, `NATS_PASSWORD` | — (obligatoria con eventos) | la conexión a NATS de los eventos (sin prefijo, como et/event) |
 
 ### API
 
@@ -233,6 +277,8 @@ srv, err := frontend.New(frontend.Config{
   que el navegador puede leer: 400, 401, 403, 404, 409, 422, 423, 429; cualquier otro error es un 502 genérico).
 - `SessionStore` (`Get`, `Set`, `Delete`, `Lock`), `CacheStore()`, `MemoryStore()`.
 - `CSRFHeader` (`X-CSRF-Token`), `TokenExpiry(token)` (el `exp` de un JWT, sin verificar).
+- `Events` (`Session.Events`), `Topics`/`TopicsInput` (lo que implementa el proyecto), `Broker` (`Subscribe`, `Flush`,
+  `Ready`) y `NATSBroker(conn)` sobre una conexión de `event.LoadTo`.
 - `Proxy.Deny` y las rutas comodín (`*` al final, `Method: "*"`) sirven también en el proxy de la llave (fase 1);
   `Route.Public` (solo en el proxy de la sesión) reenvía una ruta sin sesión ni token (va antes del comodín).
 
@@ -245,4 +291,9 @@ temporal, `access` con rotación del id y del CSRF, la cookie de antes inválida
 un 401 de la plataforma que cierra la sesión, ningún token en cuerpos ni headers (incluido el corte de una respuesta que
 lo trae), cookie alterada, rotación del secreto, el almacén cifrado, límites por IP y por cuenta, la configuración
 inválida y el modo `token` intacto (sin rutas de sesión). `FRONTEND_TEST_REDIS=<host:puerto>` corre además
-`TestSessionRedis` contra un Redis real.
+`TestSessionRedis` contra un Redis real. `events_test.go` (broker en memoria, servidor `httptest` real): 401/403, temas aceptados y rechazados
+(comodines, `{clave}`, `prefijo*`, los de `Topics`), mensajes con `sub`, JSON compactado o texto, el que trae el token
+descartado, subscribe/unsubscribe por POST (CSRF, otro stream 404), heartbeat, otra sesión que no recibe lo ajeno,
+signout que cierra el stream y suelta las suscripciones, la sesión borrada en otra réplica (heartbeat), 429 por
+streams, `overflow`, broker caído (503), error de `Topics` (502) y la configuración. `FRONTEND_TEST_NATS=nats://…`
+corre `TestEventsNATS` contra un NATS real.

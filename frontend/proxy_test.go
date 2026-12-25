@@ -290,3 +290,35 @@ func TestProxyConfig(t *testing.T) {
 		})
 	}
 }
+
+/**
+* TestProxyDenyEncoding: Deny holds however the path is encoded; a normal encoded id still passes
+* @param t *testing.T
+**/
+func TestProxyDenyEncoding(t *testing.T) {
+	get := func(path string) (int, *http.Request) {
+		u := newUpstream(t)
+		h := proxyTest(t, u, func(p *Proxy) {
+			p.Routes = append(p.Routes, Route{Method: "GET", Path: "/svc/*"}, Route{Method: "GET", Path: "/{a}/{b}/{c}"})
+			p.Deny = []string{"/{svc}/auth/*"}
+		})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/app/demo/api"+path, nil))
+		last, _ := u.request()
+		return w.Code, last
+	}
+
+	for _, path := range []string{
+		"/svc/auth/events", "/svc/%61uth/events", "/svc/%2561uth/events", "/svc/%252561uth/events", "/svc/auth%2Fevents",
+		"/svc/auth%252Fevents", "/svc/x/%252e%252e/auth/events", "/svc//auth/events", "/%2573vc/auth/events", "/other/%2561uth/events",
+	} {
+		if code, last := get(path); last != nil || code == http.StatusOK {
+			t.Errorf("%s: status %d, forwarded %v", path, code, last != nil)
+		}
+	}
+
+	code, last := get("/svc/users/user%3Aadmin")
+	if code != http.StatusOK || last == nil || last.URL.Path != "/v1/svc/users/user:admin" {
+		t.Errorf("an encoded id: status %d", code)
+	}
+}

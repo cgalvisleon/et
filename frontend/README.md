@@ -279,6 +279,7 @@ srv, err := frontend.New(frontend.Config{
 - `CSRFHeader` (`X-CSRF-Token`), `TokenExpiry(token)` (el `exp` de un JWT, sin verificar).
 - `Events` (`Session.Events`), `Topics`/`TopicsInput` (lo que implementa el proyecto), `Broker` (`Subscribe`, `Flush`,
   `Ready`) y `NATSBroker(conn)` sobre una conexión de `event.LoadTo`.
+- La ruta se decodifica **una sola vez**, antes de `Deny`: un `%` que quede en un segmento (doble codificación) da 404.
 - `Proxy.Deny` y las rutas comodín (`*` al final, `Method: "*"`) sirven también en el proxy de la llave (fase 1);
   `Route.Public` (solo en el proxy de la sesión) reenvía una ruta sin sesión ni token (va antes del comodín).
 

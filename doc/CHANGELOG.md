@@ -2,7 +2,15 @@
 
 Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las reglas vigentes que se desprenden de estos cambios están resumidas en `CLAUDE.md`; aquí queda el detalle de qué se arregló, cuándo y cómo se probó.
 
-## Sin publicar: frontend fase 2, sesión BFF (2026-12-24, F-87 tarea 9, parte 1)
+## Sin publicar (después de v1.0.56): `Deny` del proxy con doble codificación (2026-12-25, F-87 tarea 14)
+
+- **Seguridad**, `frontend/proxy.go`: `Deny` revisaba la ruta decodificada una vez y `match`/`restOf` la decodificaban otra
+  vez, así que `/{svc}/%2561uth/…` pasaba el `Deny` y llegaba a la plataforma como `/{svc}/auth/…` (con una sesión, las
+  credenciales de NATS y un JWT). Ya no se decodifica de nuevo: un `%` que quede en un segmento da 404. Afecta a v1.0.56 con
+  `Deny` y rutas comodín o con `{param}`.
+- Probado: `TestProxyDenyEncoding` (falla con v1.0.56) y todo `./frontend`.
+
+## v1.0.56: frontend fase 2, sesión BFF (2026-12-24, F-87 tarea 9, parte 1)
 
 - `frontend`: modo `session` (`Config.Mode`, `-auth_mode`/`AUTH_MODE`; `token` por omisión, la fase 1 sin cambios) con
   `Config.Session`: cookie firmada `HttpOnly; Secure; SameSite=Strict`, sesión cifrada (AES-256-GCM) en Redis

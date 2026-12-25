@@ -434,8 +434,8 @@ func (p *compiledProxy) match(method, rest string) (*proxyRoute, map[string]stri
 			if !paramRx.MatchString(segment) {
 				continue
 			}
-			value, err := url.PathUnescape(values[i])
-			if err != nil || value == "." || value == ".." || !paramValRx.MatchString(value) {
+			value := values[i]
+			if value == "." || value == ".." || !paramValRx.MatchString(value) {
 				ok = false
 				break
 			}
@@ -450,16 +450,15 @@ func (p *compiledProxy) match(method, rest string) (*proxyRoute, map[string]stri
 }
 
 /**
-* restOf: The rest of a path for a * route: each segment unescaped, never . or .., of the allowed characters, and
-* escaped again
+* restOf: The rest of a path (already decoded, as Deny checked it) for a * route: each segment never . or .., of the
+* allowed characters (no %), and escaped
 * @param values []string
 * @return string, bool
 **/
 func restOf(values []string) (string, bool) {
 	parts := make([]string, len(values))
 	for i, value := range values {
-		value, err := url.PathUnescape(value)
-		if err != nil || value == "." || value == ".." || !restValRx.MatchString(value) {
+		if value == "." || value == ".." || !restValRx.MatchString(value) {
 			return "", false
 		}
 		parts[i] = url.PathEscape(value)

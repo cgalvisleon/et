@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cgalvisleon/et/envar"
 	"github.com/cgalvisleon/et/et"
+	"github.com/cgalvisleon/et/logs"
 	"github.com/cgalvisleon/et/msg"
 	"github.com/cgalvisleon/et/reg"
 	"github.com/cgalvisleon/et/utility"
@@ -40,11 +42,17 @@ import (
 const IsNil = redis.Nil
 
 /**
-* Load
+* Load: Opens the Redis of REDIS_HOST or, without it, a cache in this process (with a warning in the log); a Redis that
+* does not answer is an error
 * @return error
 **/
 func Load() error {
 	if conn != nil || local != nil {
+		return nil
+	}
+	if strings.TrimSpace(envar.GetStr("REDIS_HOST", "")) == "" {
+		local = newMemStore()
+		logs.Alertf("%s", MSG_IN_MEMORY)
 		return nil
 	}
 

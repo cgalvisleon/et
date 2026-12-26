@@ -59,7 +59,7 @@ Los paquetes de infraestructura (`cache`, `event`, `jsql`) leen su configuració
 - Seguridad de `jsql` (F-67): `db.QueryUntrusted(json, jsql.QueryOptions{...})` corre JSQL que viene de un cliente o de un agente con límites (ver «JSQL no confiable» más abajo); `db.Query` no cambia. Arreglos que mantienen el SQL de una entrada válida: MySQL escapa la barra invertida en los argumentos de `db.Sql` y en `drop`/`create`/`alter` de usuarios y bases; los valores INT/FLOAT que no son números se citan en vez de escribirse crudos; un valor agregado solo toma un campo; los nombres del DDL deben ser letras, dígitos y `_` y los defaults se citan por tipo; `ReadOnlyQuery` rechaza `query_to_xml`, `set_config`, `pg_advisory_*`, `dblink*`, `lo_*`… y acepta `ReadOnly.Role`; postgres y josefina conectan con `standard_conforming_strings=on`; `DB.ToJson()` y el `getParams()` de los scripts muestran la contraseña como `***`.
 - **Rompe compatibilidad:** `cache.New(Params)` y `event.New(Params)`, que abren una conexión propia, ahora son `cache.LoadTo(Params)` y `event.LoadTo(Params)`.
 - **Retirado:** `stores` (instancias, autorización, configuración por tenant, estado de formularios); sin reemplazo en `et`: define tus propios modelos `jsql`.
-- **Cambio de comportamiento:** `cache.Load()` devuelve un error si `REDIS_HOST` está vacío; ya no usa un almacén dentro del proceso. `event.Load()` también necesita `NATS_HOST`.
+- **Cambio de comportamiento:** `cache.Load()` devuelve un error si `REDIS_HOST` está vacío (solo de v1.0.54 a v1.0.57: después de v1.0.57 vuelve a usar la memoria del proceso y lo avisa en el log, para una sola réplica). `event.Load()` también necesita `NATS_HOST`.
 - Campos tag de `jsql`: una columna cuyo valor sale de una llamada REST armada con la fila (ver «Campos tag» más abajo).
 - `jflow` (nuevo): flujos, pasos, scripts y ejecuciones guardados con `jsql` y ejecutados por `jwf`, con disparadores de cron, evento y webhook.
 - `frontend` (nuevo, v1.0.55): servidor seguro de un SPA construido que se registra solo en el gateway.
@@ -69,7 +69,8 @@ Los paquetes de infraestructura (`cache`, `event`, `jsql`) leen su configuració
 - Modo sesión de `frontend` (v1.0.56, F-87): el navegador guarda una cookie firmada `HttpOnly` en vez del token, y los eventos de NATS le llegan por SSE (ver «Modo sesión» más abajo). El modo por omisión (`token`) no cambia.
 - `ettp/v2` (v1.0.56): el gateway reenvía cada `Set-Cookie` una vez (antes, dos) y ya no corta un stream de eventos (`text/event-stream`) al cumplirse sus plazos.
 - **Seguridad** (v1.0.57): la lista `Deny` del proxy de `frontend` se podía saltar con una ruta de doble codificación (`%2561uth`). Si usas `Deny` con la v1.0.56, actualiza.
-- Sin publicar (F-92): `entity` (nuevo): registros de un modelo `jsql` con atributos, condiciones, estados y comportamientos definidos como datos (ver «Entidades del negocio» más abajo).
+- Arreglos sin publicar: `jstore` podía perder las claves de un índice raw tras dos caídas seguidas, en un store de un motor que solo recibe claves de índice (versiones publicadas hasta v1.0.57); `jwt.RenewToken` devuelve un error con un token vencido o borrado en vez de un pánico, y conserva el tenant y el rol; `dt.GetObject` lee cualquier valor guardado, no solo `[]byte`; una instancia de `jwf` que falla muestra `FAILED` y su error a la vez.
+- Sin publicar (F-92): `entity` (nuevo): registros de un modelo `jsql` con atributos, condiciones, estados, comportamientos, atributos calculados, vencimiento y procesos de plugins definidos como datos (ver «Entidades del negocio» más abajo). También `jflow.Store.CallFlow` (corre otro flujo desde un acceso del host, con la cadena de llamadas) y `DB.ForgetModel` de `jsql` (quita un modelo de la memoria sin tocar su tabla).
 
 ## Paquetes
 
@@ -81,7 +82,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | --- | --- | --- |
 | `et` | `Json` (`Str`, `Int`, `Bool`, `Num`, `Time`, `Json`, `ArrayStr`, `ArrayJson`, `ValStr`, `ValInt`, `Set`, `Put`, `Clear`, `Get`, `Update`, `Clone`, `DeepClone`, `ToString`, `ToObject`), `ToJS`/`FromJS`/`JsonOf`/`GoArg` (un `Json` en scripts de goja: un objeto sobre el mismo mapa, claves como propiedades y sus métodos con su nombre de Go), `Item`, `Items`, `List`, condiciones (`Eq`, `More`, `In`, `Between`, `ToCondition`, `AddCondition`, `EvaluateObject`, `EvaluateValue`, `Fld` (una referencia a un campo, `{field: "nombre"}` en JSON)), `From(items).Where(...).All()` | `data.ValStr("Cali", "user", "city")` |
 | `jsql` | `Load`, `LoadTo`, `ConnectTo`, `CreateDB`, `DropDB`, `TestConnection`; `DB.Define`, `DefineModel`, `Query` (JSQL, consultas y comandos en JSON: consultas, comandos, `define`, y `drop`/`truncate`/`create`/`alter` de modelos, schemas, bases y usuarios), `Sql`; `Model.Insert`, `Update`, `Upsert`, `Delete`, `Bulk`, `Select`, `Where`, `WhereByJson`, `DefineValidate`, `DefineTag`; `Query.All`, `One`, `Limit`, `Count`; `NewTx`, `DefineSeries` (`GenSerie`, `GenSerieTx`, `GenValue`, `GenValueTx`); `Bind(source, vars)` (variables `{{name}}`); `Wrapper`, `BindWrapper`, `ToJsMapWrapper` (goja) | `users.Where(jsql.Eq("id", id)).One()` |
-| `entity` | `Normalize`, `ModelOf(definition)`, `Validate(definition, model)` → `Report`; `New(name, version, definition, model)` → `Entity` (`Check`, `CheckDo`, `Sample`, `View`, `Flow`, `Params`, `Open`); `DefineHistory`; `Records` (`Create`, `Update`, `Delete`, `Do`, `Get`, `Query`, `History`); `InvalidError` con un `Failure` por regla incumplida | `leads.Do(id, "win", params, actor)` |
+| `entity` | `Normalize`, `ModelOf(definition)`, `Validate(definition, model)` → `Report`; `New(name, version, definition, model)` → `Entity` (`Check`, `CheckDo`, `Sample`, `View`, `Flow`, `Params`, `Open`); `DefineHistory`; `RelatedModels`; `Records` (`Create`, `Update`, `Delete`, `Do`, `Get`, `Query`, `History`, `Processes`, `CountExpired`, `Expired`, `Expire`); `InvalidError` con un `Failure` por regla incumplida | `leads.Do(id, "win", params, actor)` |
 | `mem` | `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `Delete`, `Exists`, `Keys`, `Clear` | `mem.Set("k", "v", time.Minute)` |
 | `ephemeral` | `NewInstance(expiration)`, `Set`, `Get`, `Del` | `e := ephemeral.NewInstance(time.Minute)` |
 | `dt` | `Up(key, data)`, `Get(key).Json()`, `GetObject`, `Drop` | `dt.Up("cfg", et.Json{"a": 1})` |
@@ -332,6 +333,22 @@ list, err := leads.Query(et.Json{"wheres": []et.Json{{"amount": et.Json{"more": 
 - `Query` filtra y ordena solo por los campos que devuelve, y un `or` no puede traer registros de otra entidad.
 - El histórico se escribe en la misma transacción y debe estar en la misma base; `OnChange` corre después de confirmarla.
 - Los atributos únicos valen entre réplicas solo en PostgreSQL; en los demás motores, solo dentro de un proceso.
+- `Actor{System: true}` (un cron, un evento: sin nadie detrás) se salta la revisión del rol de un comportamiento, nunca sus reglas.
+
+La definición admite tres claves opcionales más (aquí con otro estado, `lost`, y un comportamiento `lose` de `open` a `lost`):
+
+```json
+"calculated": [
+    {"name": "orders", "type": "rollup", "model": "sales.orders", "field": "customer_id", "agg": "count"},
+    {"name": "score", "type": "tag", "tag": {"method": "GET", "url": "https://api.example.com/score/{{id}}", "params": {"id": "{{id}}"}, "result": "score"}}
+],
+"expiration": {"behavior": "lose", "days": 30},
+"processes": [{"name": "quote", "plugin": "quotes", "roles": ["seller"], "from": ["open"], "params": {"customer": "{{id}}"}}]
+```
+
+- Los atributos de `calculated` se leen con el registro; no se guardan, escriben, filtran ni ordenan. Un `rollup` (`count`, `sum`, `avg`, `min`, `max`) agrupa otro modelo, cuya tabla da `Options.Table`; una `tag` es una llamada REST, solo en `Get`, con `Options.Auth` como sus `{{auth.x}}`. Uno que falla no hace fallar la lectura: queda nulo (o con el `default` de la tag) y se nombra en `_errors`.
+- `expiration` aplica un comportamiento a los registros cuya fecha (`field`, por omisión `updated_at`) ya cumplió esos días. El comportamiento debe pasar de unos estados a otro distinto y no tener parámetros requeridos. Cuándo se corre lo decide quien llama: `Expired(after, limit)` da los ids y `Expire(id)` revisa otra vez, dentro de la transacción, que el registro siga vencido.
+- `processes`: `Processes(id, roleId)` da lo que un plugin puede hacer con el registro para ese rol y estado, con sus `params` ya llenos; abrirlos es de la interfaz.
 
 ### API HTTP con `router`
 
@@ -760,7 +777,7 @@ hits, _ := index.Search(ctx, tenantId, projectId, "reset the router", 5, 0.3, em
 | Paquete | Variables |
 | --- | --- |
 | `jsql` | `DB_DRIVER` (`postgres`), `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_RECORD_LIMIT` (1000), `DB_IS_DEBUG`, `DB_APP_NAME`; postgres `DB_SSLMODE`; oracle `DB_SSL`, `DB_SSL_VERIFY`; toda conexión `DB_POOL_MAX_OPEN`, `DB_POOL_MAX_IDLE`, `DB_POOL_LIFETIME`, `DB_POOL_IDLE_TIME`; búsqueda `DB_SEARCH_LANG` (`spanish`), `DB_SEARCH_INDEXES` (`on`); `DB_DEBUG_VALUES` (`true`); mysql `DB_MULTI_STATEMENTS` (`true`) |
-| `cache` | `REDIS_HOST` (obligatorio para `Load`), `REDIS_PASSWORD`, `REDIS_DB`, `REDIS_MAX_RETRIES` (1000) |
+| `cache` | `REDIS_HOST` (sin él, en memoria), `REDIS_PASSWORD`, `REDIS_DB`, `REDIS_MAX_RETRIES` (1000) |
 | `event` | `NATS_HOST` (obligatorio para `Load`), `NATS_USER`, `NATS_PASSWORD` |
 | `graph` | `NEO4J_HOST`, `NEO4J_USER`, `NEO4J_PASSWORD` |
 | `claim` | `SECRET` (obligatorio: sin él el proceso termina) |

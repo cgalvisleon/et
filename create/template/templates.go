@@ -1,7 +1,7 @@
 package template
 
 const ModelDockerfile = `# Versión de Go como argumento3
-ARG GO_VERSION=1.25
+ARG GO_VERSION=1.26
 
 # Stage 1: Compilación (builder)
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS builder

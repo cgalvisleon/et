@@ -629,6 +629,7 @@ func readWalRecord(buf []byte, at int64) (entry, int64, bool) {
 * @return error
 **/
 func (s *Store) replayChunk(head walHead, chunk []entry, prevs []Ref, raws []rawRec) error {
+	s.w.touch(s) // aunque solo traiga ops de IndexRaw: el settle debe asegurarlas antes de borrar el .wal
 	if len(chunk) == 0 {
 		return s.replayRaws(raws)
 	}

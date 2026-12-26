@@ -238,8 +238,8 @@ func (s *Instance) push() {
 		stepId = "unknown"
 	}
 
-	if s.Error != "" {
-		logs.Logf(packageName, MSG_INSTANCE_ERROR, s.ID, s.FlowId, stepId, s.Error)
+	if message := s.getError(); message != "" {
+		logs.Logf(packageName, MSG_INSTANCE_ERROR, s.ID, s.FlowId, stepId, message)
 	} else {
 		logs.Logf(packageName, MSG_INSTANCE_STATUS, s.ID, s.FlowId, stepId, s.Status)
 	}
@@ -321,7 +321,7 @@ func (s *Instance) ref() et.Json {
 		"step_id":      s.StepId,
 		"is_done":      s.IsDone,
 		"is_end":       s.IsEnd,
-		"error":        nilIfEmpty(s.Error),
+		"error":        nilIfEmpty(s.getError()),
 		"user_id":      s.UserId,
 	}
 }
@@ -364,7 +364,7 @@ func (s *Instance) ToJson() et.Json {
 		"step_id":      s.StepId,
 		"is_done":      s.IsDone,
 		"is_end":       s.IsEnd,
-		"error":        s.Error,
+		"error":        s.getError(),
 		"user_id":      s.UserId,
 	}
 }
@@ -388,20 +388,52 @@ func (s *Instance) getStatus() Status {
 }
 
 /**
-* setStatus
+* getError
+* @return string
+**/
+func (s *Instance) getError() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Error
+}
+
+/**
+* setStatus: Changes the status and notifies it; running again (a retry) clears the error of the attempt before
 * @param status Status
-* @return error
 **/
 func (s *Instance) setStatus(status Status) {
-	curStatus := s.getStatus()
-	if curStatus == status {
+	s.mu.Lock()
+	if s.Status == status {
+		s.mu.Unlock()
 		return
 	}
-
-	s.UpdatedAt = timezone.Now()
-	s.mu.Lock()
-	s.Status = status
+	if status == RUNNING {
+		s.Error = ""
+	}
+	s.moveTo(status)
 	s.mu.Unlock()
+	s.push()
+}
+
+/**
+* setFailed: Leaves the instance failed with its error in one change: who sees FAILED sees also why
+* @param err error
+**/
+func (s *Instance) setFailed(err error) {
+	s.mu.Lock()
+	s.Error = err.Error()
+	s.moveTo(FAILED)
+	s.mu.Unlock()
+	s.push()
+}
+
+/**
+* moveTo: Writes the status and its dates; the caller holds mu
+* @param status Status
+**/
+func (s *Instance) moveTo(status Status) {
+	s.Status = status
+	s.UpdatedAt = timezone.Now()
 	switch status {
 	case DONE:
 		s.DoneAt = s.UpdatedAt
@@ -409,7 +441,6 @@ func (s *Instance) setStatus(status Status) {
 	case FAILED, CANCEL:
 		s.DoneAt = s.UpdatedAt
 	}
-	s.push()
 }
 
 /**
@@ -481,7 +512,9 @@ func (s *Instance) setResult(result et.Json, err error) *Instance {
 **/
 func (s *Instance) setError(err error) {
 	if err != nil {
+		s.mu.Lock()
 		s.Error = err.Error()
+		s.mu.Unlock()
 	}
 	s.push()
 }
@@ -720,6 +753,9 @@ func (s *Instance) Run(ctx et.Json, await bool) (et.Json, error) {
 		return s.running(ctx)
 	}
 
+	// Taken before the run starts, with its own ctx: the run writes both
+	result = s.execution()
+	result["ctx"] = s.Ctx.Clone()
 	go func() {
 		_, err := s.running(ctx)
 		if err != nil {
@@ -727,7 +763,6 @@ func (s *Instance) Run(ctx et.Json, await bool) (et.Json, error) {
 		}
 	}()
 
-	result = s.execution()
 	return result, nil
 }
 
@@ -842,10 +877,11 @@ func (s *Instance) runError(ctx et.Json, err error) (et.Json, error) {
 
 	result, errStep := step.Run(s, ctx)
 	// The step of the error port leaves the run running: it ends failed with the original error
-	s.setStatus(FAILED)
 	if errStep != nil {
+		s.setFailed(errStep)
 		return et.Json{}, errStep
 	}
+	s.setFailed(err)
 
 	return result, err
 }

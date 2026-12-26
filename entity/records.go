@@ -36,12 +36,14 @@ const (
 )
 
 /**
-* Actor: Quién hace un cambio, con qué rol (solo lo miran los comportamientos) y por qué
+* Actor: Quién hace un cambio, con qué rol (solo lo miran los comportamientos) y por qué; System, sin un usuario detrás
+* (un proceso programado o un evento): los comportamientos no revisan el rol
 **/
 type Actor struct {
 	UserId string
 	RoleId string
 	Reason string
+	System bool
 }
 
 /**
@@ -54,11 +56,14 @@ type Change struct {
 }
 
 /**
-* Options: Dónde va el histórico (una tabla de DefineHistory en la misma base; nil: sin histórico) y a quién se avisa
+* Options: Dónde va el histórico (una tabla de DefineHistory en la misma base; nil: sin histórico), a quién se avisa, de
+* dónde salen las tablas de los rollups y los {{auth.x}} de las tags
 **/
 type Options struct {
 	History  *jsql.Model
 	OnChange func(change Change)
+	Table    func(model string) (*jsql.Model, error)
+	Auth     et.Json
 }
 
 /**
@@ -187,7 +192,7 @@ func (r *Records) Create(data et.Json, actor Actor) (et.Item, error) {
 	}
 	r.notify(ActionCreate, "", id, changes, actor)
 
-	return r.Get(id)
+	return r.read(id, false)
 }
 
 /**
@@ -226,7 +231,7 @@ func (r *Records) Update(id string, data et.Json, actor Actor) (et.Item, error) 
 		r.notify(ActionUpdate, "", id, changes, actor)
 	}
 
-	return r.Get(id)
+	return r.read(id, false)
 }
 
 /**
@@ -236,22 +241,36 @@ func (r *Records) Update(id string, data et.Json, actor Actor) (et.Item, error) 
 * @return et.Item: el registro como quedó (puede haber pasado a otra entidad), error (*InvalidError si no se puede)
 **/
 func (r *Records) Do(id, name string, params et.Json, actor Actor) (et.Item, error) {
+	return r.do(id, name, params, actor, nil)
+}
+
+/**
+* do: Do con una revisión más, ya dentro de la transacción y del bloqueo del registro
+* @param id, name string, params et.Json, actor Actor, guard func(tx *jsql.Tx) error
+* @return et.Item, error
+**/
+func (r *Records) do(id, name string, params et.Json, actor Actor, guard func(tx *jsql.Tx) error) (et.Item, error) {
 	action, err := r.entity.behavior(name)
 	if err != nil {
 		return et.Item{}, err
 	}
-	if len(action.roles) > 0 && !slices.Contains(action.roles, actor.RoleId) {
+	if len(action.roles) > 0 && !actor.System && !slices.Contains(action.roles, actor.RoleId) {
 		return et.Item{}, errors.New(MSG_BEHAVIOR_FORBIDDEN)
 	}
 	if actor.Reason == "" {
 		actor.Reason, _ = params["reason"].(string)
 	}
 
-	changes, view := et.Json{}, et.Json{}
+	changes, view, row := et.Json{}, et.Json{}, et.Json{}
 	err = r.write(id, func(tx *jsql.Tx) error {
 		current, err := r.row(tx, id)
 		if err != nil {
 			return err
+		}
+		if guard != nil {
+			if err := guard(tx); err != nil {
+				return err
+			}
 		}
 		record, fields, err := r.entity.CheckDo(current, name, params)
 		if err != nil {
@@ -275,13 +294,14 @@ func (r *Records) Do(id, name string, params et.Json, actor Actor) (et.Item, err
 		if err != nil {
 			return err
 		}
-		view = r.entity.View(saved.Result)
+		row, view = saved.Result, r.entity.View(saved.Result)
 		return r.log(tx, ActionDo+":"+name, id, current, fields, actor)
 	})
 	if err != nil {
 		return et.Item{}, err
 	}
 	r.notify(ActionDo, name, id, changes, actor)
+	r.rollups([]et.Json{row}, []et.Json{view})
 
 	return et.Item{Ok: true, Result: view}, nil
 }
@@ -313,17 +333,31 @@ func (r *Records) Delete(id string, actor Actor) (et.Item, error) {
 }
 
 /**
-* Get: Un registro, con los campos que se devuelven
+* Get: Un registro, con los campos que se devuelven y todos sus calculados
 * @param id string
 * @return et.Item, error
 **/
 func (r *Records) Get(id string) (et.Item, error) {
+	return r.read(id, true)
+}
+
+/**
+* read: Un registro con sus rollups y, si se pide, sus tags: al guardar no se consumen
+* @param id string, tags bool
+* @return et.Item, error
+**/
+func (r *Records) read(id string, tags bool) (et.Item, error) {
 	row, err := r.row(nil, id)
 	if err != nil {
 		return et.Item{}, err
 	}
+	view := r.entity.View(row)
+	r.rollups([]et.Json{row}, []et.Json{view})
+	if tags {
+		r.tags(row, view)
+	}
 
-	return et.Item{Ok: true, Result: r.entity.View(row)}, nil
+	return et.Item{Ok: true, Result: view}, nil
 }
 
 /**
@@ -358,20 +392,7 @@ func (r *Records) Query(query et.Json) (et.List, error) {
 
 	build := func() *jsql.Query {
 		result := jsql.NewQuery(r.table)
-		for i, term := range terms {
-			for j, item := range term {
-				next := *item
-				switch {
-				case i == 0 && j == 0:
-					next.Connector = et.NaC
-				case j == 0:
-					next.Connector = et.OR
-				default:
-					next.Connector = et.AND
-				}
-				result.AddCondition(&next)
-			}
-		}
+		addGroups(result, terms)
 		return result
 	}
 
@@ -397,9 +418,12 @@ func (r *Records) Query(query et.Json) (et.List, error) {
 	if err != nil {
 		return et.List{}, err
 	}
+	views := make([]et.Json, len(items.Result))
 	for i, row := range items.Result {
-		items.Result[i] = r.entity.View(row)
+		views[i] = r.entity.View(row)
 	}
+	r.rollups(items.Result, views)
+	items.Result = views
 
 	return items.ToList(all, page, limit), nil
 }
@@ -433,8 +457,7 @@ func (r *Records) terms(query et.Json) ([][]*et.Condition, error) {
 		return nil, err
 	}
 
-	groups := [][]*et.Condition{{}}
-	for i, item := range conditions {
+	for _, item := range conditions {
 		if name := item.Field.String(); !slices.Contains(r.entity.readable, name) {
 			return nil, fmt.Errorf(MSG_QUERY_FIELD, name)
 		}
@@ -442,11 +465,8 @@ func (r *Records) terms(query et.Json) ([][]*et.Condition, error) {
 		if ref, ok := item.Value.Value.(et.Field); ok && !slices.Contains(r.entity.readable, ref.Str()) {
 			return nil, fmt.Errorf(MSG_QUERY_FIELD, ref.Str())
 		}
-		if i > 0 && item.Connector == et.OR {
-			groups = append(groups, []*et.Condition{})
-		}
-		groups[len(groups)-1] = append(groups[len(groups)-1], item)
 	}
+	groups := orGroups(conditions)
 
 	searches := [][]*et.Condition{{}}
 	if text := strings.TrimSpace(query.Str("search")); text != "" {

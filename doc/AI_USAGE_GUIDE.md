@@ -76,9 +76,12 @@ Si terminas en 4 o 5, dilo en la respuesta: «No usé `et` para X porque Y».
 - **`jsql.LoadTo(dbName, hostName...)`**, no `LoadTo(name)` a secas.
 - **`jsql.Define`** es el struct de definición (no `jsql.Def`).
 - **No existen** `jval/`, `stores/`, `store/`, `jsql.Store`, `ws/`, `wsp/`, `jtcp/`, `jws/`, `jrex/`, `jcli/`, `workflow/`, `instances/`.
-- **`cache.Load()` / `event.Load()`** fallan sin `REDIS_HOST` / `NATS_HOST` (ya no hay caché en memoria). Una conexión propia se abre con `LoadTo(Params)`, no `New`.
+- **`cache.Load()`** sin `REDIS_HOST` usa la memoria del proceso y lo avisa en el log (solo con una réplica); **`event.Load()`** falla sin `NATS_HOST`. Una conexión propia se abre con `LoadTo(Params)`, no `New`.
 - **Un campo `tag`** no sale con el select vacío ni con `*`, y no se filtra ni se ordena por él.
-- **`entity`**: el estado y el discriminador no cambian con `Update`, solo con `Do`; `Do` no corre el flujo del comportamiento (usa `Entity.Flow(name)` después de guardar).
+- **`entity`**: el estado y el discriminador no cambian con `Update`, solo con `Do`; `Do` no corre el flujo del comportamiento (usa `Entity.Flow(name)` después de guardar). Los atributos `calculated` no se guardan ni filtran; uno que falla queda nulo y se nombra en `_errors`. El vencimiento no corre solo: quien usa la entidad llama `Expired` y `Expire`.
+- **`jsql`**: `DB.RemoveModel` borra la tabla; para olvidar solo la definición usa `DB.ForgetModel` (sin publicar).
+- **`jwt.Validate`** da `(nil, nil)` si el token ya no está en la caché: revisa el `nil`. Hasta la v1.0.57, `RenewToken` entra en pánico en ese caso.
+- **`dt.GetObject`**: hasta la v1.0.57 solo lee lo guardado como `[]byte`; para un objeto usa `dt.Get(key).Json()`.
 - **`frontend` con `Proxy.Deny`**: en v1.0.56 se puede saltar con doble codificación; usa v1.0.57.
 - **`report.ExportFile`** devuelve `(archivo, datos, motor del pdf, error)`: el nombre del archivo lo da `report.FileName`.
 - **`dt` con `PRODUCTION=false`** no persiste nada.

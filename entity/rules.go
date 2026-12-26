@@ -94,6 +94,10 @@ type Entity struct {
 	search     []string
 	readable   []string
 	history    bool
+	calculated []calculated // los que se devuelven
+	calcNames  []string     // todos
+	expiration expiration
+	processes  []process
 }
 
 /**
@@ -143,9 +147,31 @@ func New(name, version string, definition et.Json, model Model) (*Entity, error)
 	if states, _ := object(definition["states"]); len(states) > 0 {
 		result.stateField, result.stateFirst = states.Str("field"), states.Str("initial")
 	}
+	rows, _ = objects(definition["calculated"])
+	for _, row := range rows {
+		item, err := calculatedOf(row)
+		if err != nil {
+			return nil, err
+		}
+		result.calculated, result.calcNames = append(result.calculated, item), append(result.calcNames, item.name)
+	}
+	if item, _ := object(definition["expiration"]); len(item) > 0 {
+		result.expiration = expiration{behavior: item.Str("behavior"), field: item.Str("field"), days: item.Int("days")}
+		if result.expiration.field == "" {
+			result.expiration.field = fieldUpdated
+		}
+	}
+	rows, _ = objects(definition["processes"])
+	for _, row := range rows {
+		if row["enabled"] != false {
+			result.processes = append(result.processes, processOf(row))
+		}
+	}
 	result.search, _ = names(definition["search"])
 	view, _ := names(definition["view"])
-	result.readable = result.readableOf(view)
+	result.shown(view)
+	// Un calculado no es un campo de la tabla: no se filtra ni se ordena por él
+	result.readable = slices.DeleteFunc(result.readableOf(view), func(name string) bool { return slices.Contains(result.calcNames, name) })
 
 	return result, nil
 }
@@ -263,7 +289,8 @@ func (e *Entity) Check(current, data et.Json) (et.Json, et.Json, error) {
 		}
 		index := slices.IndexFunc(e.attributes, func(item attribute) bool { return item.name == name })
 		if index < 0 {
-			if !creating && same(value, record[name]) {
+			// Un formulario devuelve el registro entero, con sus calculados: al cambiarlo no cuentan
+			if !creating && (e.isCalculated(name) || same(value, record[name])) {
 				continue
 			}
 			fail(name, RuleUnknown, fmt.Sprintf(MSG_RECORD_UNKNOWN, name))

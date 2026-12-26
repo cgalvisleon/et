@@ -378,6 +378,16 @@ func chainOf(run Run) []string {
 }
 
 /**
+* CallFlow: Corre otro flujo desde un acceso del host (Host.Bindings) como flows.run: con la cadena de llamadas de run, que
+* corta los ciclos y limita la profundidad
+* @param run Run, key string, ctx et.Json, await bool
+* @return et.Json, error
+**/
+func (s *Store) CallFlow(run Run, key string, ctx et.Json, await bool) (et.Json, error) {
+	return s.callFlow(run, key, ctx, await)
+}
+
+/**
 * callFlow: Corre el flujo que key nombra (id o tag) por su flow:dispacher:trigger; con await, el ctx final del hijo
 * @param run Run, key string, ctx et.Json, await bool
 * @return et.Json, error

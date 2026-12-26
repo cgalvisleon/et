@@ -12,6 +12,9 @@ import (
 	"github.com/cgalvisleon/et/et"
 )
 
+// typeBytes: The Type of an Object that holds a []byte
+const typeBytes = "[]uint8"
+
 type Object struct {
 	Value  any           `json:"value"`
 	Ok     bool          `json:"ok"`

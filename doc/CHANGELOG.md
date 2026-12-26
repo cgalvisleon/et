@@ -2,7 +2,7 @@
 
 Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las reglas vigentes que se desprenden de estos cambios están resumidas en `CLAUDE.md`; aquí queda el detalle de qué se arregló, cuándo y cómo se probó.
 
-## Sin publicar (después de v1.0.57): entidades del negocio, `entity` (2026-12-25, F-92 etapas 1 a 3)
+## Sin publicar (después de v1.0.57): entidades del negocio, `entity` (2026-12-25 y 2026-12-26, F-92)
 
 - **`entity` (nuevo)**: registros de un modelo `jsql` con atributos, condiciones, estados y comportamientos definidos como
   datos. Contrato: `Normalize`, `ModelOf`, `Validate` (errores y advertencias). Registros: `New`, `Entity.Check` (sin base
@@ -13,14 +13,50 @@ Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las
 - Probado: `go test -race ./entity` (sqlite). En PostgreSQL y por HTTP se probó desde cstudio (ver el `log` de F-92). Con
   `GOWORK=off`, `ilumina/api` no compila hasta que haya un tag de et que lo traiga.
 - `.go-version`: 1.25.0 → 1.26.0, como la directiva de `go.mod`.
+- **Etapas 4 y 5 (2026-12-26)**: `Actor.System` (sin nadie detrás: no se revisa el rol, sí las reglas); atributos
+  `calculated` (`rollup` y `tag`, `RelatedModels`, `Options.Table`, `Options.Auth`; el que falla queda nulo y va en
+  `_errors`); `expiration` (`CountExpired`, `Expired`, `Expire`, `Entity.Expires`) y `processes` (`Records.Processes`).
+- `jflow.Store.CallFlow`: corre otro flujo desde un acceso del host con la cadena de llamadas. `jsql.DB.ForgetModel`: quita
+  un modelo de la memoria sin tocar su tabla (`RemoveModel` la borra).
 
 ### Documentación (2026-12-26)
 
 - `README.md` y `doc/README.es.md`: secciones nuevas de `entity`, `report` y el modo sesión de `frontend`; versiones en
   las que salió cada cambio (v1.0.55 a v1.0.57); variables del modo sesión; el ejemplo de instalación en español pasó de
   v1.0.54 a v1.0.57. Los ejemplos de `entity` y `report` se ejecutaron y el de `frontend` se compiló, en los dos idiomas.
+- `NEW_PROJECT_GUIDE.md`: sus plantillas no compilaban (`jsql.Def`, `jsql.KEY`/`TEXT`/`DATETIME`, `server.New` con error, `Limit`);
+  corregidas y compiladas.
+- Segunda pasada: calculados, vencimiento y procesos de `entity`, `CallFlow` y `ForgetModel` en los dos README, con sus
+  ejemplos ejecutados.
 - `COMPONENT_CATALOG.md` regenerado (con `entity`, `report` y `crypto`); `LIBRARY_CONTEXT.md`, `AI_USAGE_GUIDE.md`,
   `ARCHITECTURE_SUMMARY.md`, `CLAUDE.md` y `jsql/spec.md` al día.
+
+### `cache.Load` sin `REDIS_HOST` (2026-12-26, F-61)
+
+- Vuelve a usar la memoria del proceso (`memory.go`) y lo avisa en el log: solo sirve con una réplica. Un `REDIS_HOST` que
+  no responde sigue siendo un error, y `LoadTo` sigue pidiendo el host.
+- `frontend`: las sesiones guardadas en la caché siguen exigiendo Redis (en memoria, cada réplica tendría las suyas).
+
+### Revisión de los paquetes (2026-12-26)
+
+Toda la suite con `-race` contra PostgreSQL 16, Redis 7.2 y NATS 2.12 desechables, los verificadores de `tcp` y `websocket` y
+un programa aparte para paquetes sin pruebas. Fallos encontrados y corregidos el mismo día:
+
+- **`jstore`, pérdida de datos**: al abrir un motor (`OpenEngine`) tras una caída, un store cuyo tramo del `.wal` solo traía
+  ops de `IndexRaw` (sin registros) no se aseguraba antes de borrar ese `.wal`; las claves quedaban en memoria y otra caída
+  las perdía. Ahora `replayChunk` marca siempre el store para el settle. Lo cubre `TestReproLongDeferredRaw`, que fallaba
+  siempre. Afecta a las versiones publicadas, hasta la v1.0.57.
+- `jwf`: `FAILED` se publicaba antes que `Instance.Error`, y sin candado (carrera en `TestInstanceError`); ahora van en un solo
+  cambio (`setFailed`), volver a `RUNNING` limpia el error del intento anterior y, sin `await`, `Run` devuelve una copia del
+  ctx. 100 repeticiones de la suite con `-race`, sin carreras.
+- `jwt.RenewToken`: con un token vencido o borrado devuelve `MSG_TOKEN_EXPIRED`; antes, un pánico. El token renovado conserva el tenant y el
+  rol; antes los perdía (`jwt_test.go`).
+- `version.sh`: actualiza también `doc/README.es.md`; lo buscaba en la raíz.
+- `dt.GetObject`: lee cualquier valor guardado con `Up`, no solo `[]byte` (`handler_test.go`).
+- `create`: el `Dockerfile` generado usa Go 1.26.
+- Se borró `soak` de la raíz: un binario de la prueba de resistencia del motor `store`, ya retirado.
+
+No se probaron mysql, mssql, oracle, josefina, `graph`, `infobip`, `jia`, ni `aws`/`brevo`/OpenAI contra el servicio real.
 
 ## v1.0.57: `Deny` del proxy con doble codificación (2026-12-25, F-87 tarea 14)
 

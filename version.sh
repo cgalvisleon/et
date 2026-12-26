@@ -87,11 +87,11 @@ build_version() {
   NEW_VERSION="v${version_parts[0]}.${version_parts[1]}.${version_parts[2]}"
 }
 
-# Cambia la versión del comando de instalación (…@vX.Y.Z) por la nueva en README.md y README.es.md, si existen.
+# Cambia la versión del comando de instalación (…@vX.Y.Z) por la nueva en README.md y doc/README.es.md, si existen.
 # Solo toca el patrón @vX.Y.Z para no cambiar otras menciones de versiones (por ejemplo, "desde v1.1.324").
 update_readmes() {
   local file
-  for file in README.md README.es.md; do
+  for file in README.md doc/README.es.md; do
     [ -f "$file" ] || continue
     if grep -Eq '@v[0-9]+\.[0-9]+\.[0-9]+' "$file"; then
       if [[ "$OSTYPE" == "darwin"* ]]; then

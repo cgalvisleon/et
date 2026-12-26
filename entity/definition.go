@@ -13,7 +13,8 @@ import (
 	"github.com/cgalvisleon/et/et"
 )
 
-// La definición de una entidad: {kind?, attributes, conditions, states?, behaviors, search, view, history}. El modelo va
+// La definición de una entidad: {kind?, attributes, calculated, conditions, states?, behaviors, expiration?, processes,
+// search, view, history}. El modelo va
 // aparte (lo guarda el consumidor): Validate recibe sus columnas. Un atributo que no es columna se guarda en el
 // SourceField del modelo
 
@@ -40,6 +41,9 @@ var reserved = []string{"id", "code", "created_at", "updated_at"}
 
 var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+// fieldRe: un campo de otro modelo
+var fieldRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
+
 /**
 * Model: Lo que la validación necesita del modelo de la entidad
 **/
@@ -47,6 +51,7 @@ type Model struct {
 	Columns map[string]string // el tipo de cada columna
 	Hiddens []string          // las columnas que nunca se devuelven
 	Strict  bool              // si solo acepta sus columnas
+	Related map[string]Model  // los modelos de los rollups (RelatedModels), por esquema.nombre; el que falte no se revisa
 }
 
 /**
@@ -122,12 +127,12 @@ func Normalize(value any) (et.Json, error) {
 	}
 
 	result := definition.Clone()
-	for _, key := range []string{"attributes", "conditions", "behaviors", "search", "view"} {
+	for _, key := range []string{"attributes", "calculated", "conditions", "behaviors", "processes", "search", "view"} {
 		if result[key] == nil {
 			result[key] = []any{}
 		}
 	}
-	for _, key := range []string{"kind", "states"} {
+	for _, key := range []string{"kind", "states", "expiration"} {
 		if raw, has := result[key]; has {
 			if obj, ok := object(raw); ok && len(obj) == 0 {
 				delete(result, key)
@@ -170,6 +175,9 @@ func Validate(definition et.Json, model Model) *Report {
 	v.conditions(definition["conditions"])
 	v.statesOf(definition["states"])
 	v.behaviors(definition["behaviors"])
+	calculated := v.calculated(definition["calculated"])
+	v.expiration(definition["expiration"], definition["behaviors"])
+	v.processes(definition["processes"])
 	for _, key := range []string{"search", "view"} {
 		list, ok := names(definition[key])
 		if !ok {
@@ -177,6 +185,10 @@ func Validate(definition et.Json, model Model) *Report {
 			continue
 		}
 		for _, name := range list {
+			// Un calculado se puede ver, no buscar
+			if key == "view" && slices.Contains(calculated, name) {
+				continue
+			}
 			v.field(key, name)
 			if slices.Contains(model.Hiddens, name) {
 				v.fail(MSG_FIELD_HIDDEN, key, name)

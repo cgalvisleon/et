@@ -6,6 +6,8 @@ import (
 	"testing"
 )
 
+// TestReproLongDeferredRaw: un store que solo recibe claves de un IndexRaw (sin registros) las conserva tras varias caídas
+// seguidas: lo que rehace un .wal se asegura antes de borrarlo.
 func TestReproLongDeferredRaw(t *testing.T) {
 	dir := t.TempDir()
 	open := func() (*Engine, *Store, *Store) {

@@ -222,6 +222,18 @@ func (s *Step) statusFor(instance *Instance, status Status) {
 }
 
 /**
+* failFor: Reports that a run of the step failed, with its error, as statusFor does with a status
+* @param instance *Instance, err error
+**/
+func (s *Step) failFor(instance *Instance, err error) {
+	if instance != nil {
+		instance.setFailed(err)
+		return
+	}
+	s.setStatus(FAILED)
+}
+
+/**
 * SetBinding
 * @param name string, value interface{}
 * @return *Step
@@ -246,7 +258,7 @@ func (s *Step) RunFunction(instance *Instance, ctx et.Json) (et.Json, error) {
 	s.statusFor(instance, RUNNING)
 	result, err := s.fn(instance, ctx)
 	if err != nil {
-		s.statusFor(instance, FAILED)
+		s.failFor(instance, err)
 		return et.Json{}, err
 	}
 	return result, nil
@@ -273,7 +285,7 @@ func (s *Step) RunScript(instance *Instance, ctx et.Json) (et.Json, error) {
 	}
 	value, err := RunScripts(s.Definition, ctx, bindings)
 	if err != nil {
-		s.statusFor(instance, FAILED)
+		s.failFor(instance, err)
 		return et.Json{}, err
 	}
 	if instance != nil {

@@ -302,6 +302,21 @@ func (s *DB) ForgetReflected(schema string) int {
 }
 
 /**
+* ForgetModel: Removes a model from memory, defined or read from the catalog, without touching its table (RemoveModel drops
+* it); the next query that names it reads it from the catalog. Returns whether it was there.
+* @param schema, name string
+* @return bool
+**/
+func (s *DB) ForgetModel(schema, name string) bool {
+	model, err := s.getModel(schema, name)
+	if err != nil {
+		return false
+	}
+	s.forgetModel(model)
+	return true
+}
+
+/**
 * SetReflectTTL: How long a model read from the catalog is kept before the next query reads it again (0: forever,
 * the default; DB_REFLECT_TTL in seconds).
 * @param ttl time.Duration

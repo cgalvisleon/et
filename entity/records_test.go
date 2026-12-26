@@ -379,6 +379,10 @@ func TestRecordsDo(t *testing.T) {
 	if _, err := records.Do("c1", "ganar", good, Actor{RoleId: "rx"}); err == nil || err.Error() != MSG_BEHAVIOR_FORBIDDEN {
 		t.Fatalf("role: %v", err)
 	}
+	// Sin un usuario detrás no se revisa el rol, pero sí las reglas
+	if _, err := records.Do("c1", "ganar", et.Json{"amount": "x"}, Actor{System: true}); err == nil || err.Error() == MSG_BEHAVIOR_FORBIDDEN {
+		t.Fatalf("system: %v", err)
+	}
 	if _, err := records.Do("c1", "nada", nil, sales); err == nil || err.Error() != MSG_BEHAVIOR_NOT_FOUND {
 		t.Fatalf("name: %v", err)
 	}

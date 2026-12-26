@@ -43,11 +43,11 @@ Detalle de dependencias y flujos en `ARCHITECTURE_SUMMARY.md`.
 | `router` | API HTTP por servicio con catálogo de endpoints y envoltorios `Item`/`Items`/`List`. |
 | `ettp/v2` | API gateway con rutas sincronizadas por NATS. |
 | `frontend` | Servidor seguro de un SPA construido que se registra solo en el gateway, con proxy BFF opcional y un modo sesión (cookie `HttpOnly` en vez del token, CSRF, eventos por SSE). |
-| `entity` | Entidades del negocio sobre un modelo `jsql`: atributos, condiciones, estados, comportamientos e histórico definidos como datos (sin publicar). |
+| `entity` | Entidades del negocio sobre un modelo `jsql`: atributos, condiciones, estados, comportamientos, atributos calculados, vencimiento, procesos de plugins e histórico definidos como datos (sin publicar). |
 | `report` | Reportes desde una definición JSON (parámetros, fuentes, plantilla Handlebars) a pdf, xlsx, docx, json, csv y html. |
 | `crypto` | Secretos cifrados con AES-256-GCM y la clave de `SECRET`. |
 | `jflow` | Flujos, pasos, scripts y ejecuciones guardados con `jsql` y ejecutados por `jwf`, con disparadores y rutas HTTP. El proyecto implementa `jflow.Host`. |
-| `cache`, `event` | Redis y NATS: `Load()` (exige `REDIS_HOST` / `NATS_HOST`) o `LoadTo(Params)` para una conexión propia. |
+| `cache`, `event` | Redis y NATS: `Load()` (`REDIS_HOST`, o la memoria del proceso sin él; exige `NATS_HOST`) o `LoadTo(Params)` para una conexión propia. |
 | `senders` | Envíos por proveedor (`New`), plantillas de WhatsApp y lectura de buzones IMAP (`NewReceiver`). |
 | `jwt`, `claim`, `middleware` | Tokens, claims y autenticación HTTP. |
 | `jwf` | Workflows en memoria con pasos Go o JS y reintentos. En un script, `params` y `ctx` son objetos dinámicos (`params.email`, `ctx.total = 5`, `JSON.stringify(ctx)`, y siguen `.str("x")`, `.set({...})`…); `console.*` va al log del servidor y a `OnLog` de la instancia o del paso; un paso suelto (`RunScript(nil, ctx)`) devuelve el último valor del script si es un objeto. |

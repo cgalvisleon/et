@@ -731,7 +731,8 @@ func TestUntrustedSQLError(t *testing.T) {
 
 /**
 * TestReflectedModels: a table read from the catalog by a trusted Query does not count as defined for QueryUntrusted;
-* ForgetReflected removes the reflected models and SetReflectTTL reads them again when they are older (B19).
+* ForgetReflected removes the reflected models and SetReflectTTL reads them again when they are older (B19). ForgetModel
+* forgets one, defined or not, and keeps its table.
 * @param t *testing.T
 **/
 func TestReflectedModels(t *testing.T) {
@@ -782,6 +783,14 @@ func TestReflectedModels(t *testing.T) {
 	}
 	if n := db.ForgetReflected(""); n != 0 {
 		t.Errorf("ForgetReflected of nothing: %d", n)
+	}
+
+	// ForgetModel forgets a defined model too, and its table stays
+	if !db.ForgetModel("sec", "users") || db.ForgetModel("sec", "users") {
+		t.Errorf("ForgetModel: it forgets it once")
+	}
+	if _, err := db.Query(et.Json{"from": "sec.users"}); err != nil {
+		t.Errorf("ForgetModel dropped the table: %v", err)
 	}
 }
 

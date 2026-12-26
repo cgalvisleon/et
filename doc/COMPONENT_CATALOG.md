@@ -45,7 +45,7 @@ func SendWhatsappTransactional(contactNumbers []string, templateId string, param
 
 ## `cache`
 
-Redis. `Get*` devuelven `(valor, existe, error)`; clave inexistente = `def, false, nil`. `Load` exige `REDIS_HOST`; `LoadTo(Params)` abre una conexión propia.
+Redis. `Get*` devuelven `(valor, existe, error)`; clave inexistente = `def, false, nil`. `Load` sin `REDIS_HOST` queda en la memoria del proceso (una sola réplica); `LoadTo(Params)` abre una conexión propia.
 
 Interfaces:
 
@@ -324,16 +324,18 @@ func (s *Object) ToString() string
 
 ## `entity`
 
-Entidades del negocio sobre un modelo `jsql`, definidas como datos: atributos, condiciones, estados, comportamientos e histórico (F-92, sin publicar).
+Entidades del negocio sobre un modelo `jsql`, definidas como datos: atributos, condiciones, estados, comportamientos, calculados, vencimiento, procesos e histórico (F-92, sin publicar).
 
 Funciones y métodos:
 
 ```go
 func DefineHistory(db *jsql.DB, schema, name string) (*jsql.Model, error)
 func Normalize(value any) (et.Json, error)
+func RelatedModels(definition et.Json) []string
 func New(name, version string, definition et.Json, model Model) (*Entity, error)
 func (e *Entity) Check(current, data et.Json) (et.Json, et.Json, error)
 func (e *Entity) CheckDo(current et.Json, name string, params et.Json) (et.Json, et.Json, error)
+func (e *Entity) Expires() string
 func (e *Entity) Flow(name string) string
 func (e *Entity) Open(table *jsql.Model, opts Options) (*Records, error)
 func (e *Entity) Params(name string, params et.Json) et.Json
@@ -342,13 +344,17 @@ func (e *Entity) Sample(data et.Json) et.Json
 func (e *Entity) View(row et.Json) et.Json
 func (e *InvalidError) Error() string
 func ModelOf(definition et.Json) Model
+func (r *Records) CountExpired() (int, error)
 func (r *Records) Create(data et.Json, actor Actor) (et.Item, error)
 func (r *Records) Current(id string) (et.Json, error)
 func (r *Records) Delete(id string, actor Actor) (et.Item, error)
 func (r *Records) Do(id, name string, params et.Json, actor Actor) (et.Item, error)
 func (r *Records) Entity() *Entity
+func (r *Records) Expire(id string) (et.Item, bool, error)
+func (r *Records) Expired(after string, limit int) ([]string, error)
 func (r *Records) Get(id string) (et.Item, error)
 func (r *Records) History(id string, page, limit int) (et.List, error)
+func (r *Records) Processes(id, roleId string) ([]et.Json, error)
 func (r *Records) Query(query et.Json) (et.List, error)
 func (r *Records) Update(id string, data et.Json, actor Actor) (et.Item, error)
 func Validate(definition et.Json, model Model) *Report
@@ -1091,6 +1097,7 @@ func WithScripts(steps et.Json) et.Json
 func (s AppRows) Names() Resources
 func QueryOf(body et.Json) Query
 func Define(db *jsql.DB, schema string, host Host) (*Store, error)
+func (s *Store) CallFlow(run Run, key string, ctx et.Json, await bool) (et.Json, error)
 func (s *Store) CallWebhook(scope Scope, r *http.Request, path string) (int, et.Json, error)
 func (s *Store) Catalog() ([]et.Json, error)
 func (s *Store) DefaultFlows(scope Scope, query Query) (et.List, error)
@@ -1415,6 +1422,7 @@ func (s *DB) Define(define Define) (*Model, error)
 func (s *DB) DefineModel(schema, name string, version int, userId string) (*Model, error)
 func (s *DB) DefineProjectModel(schema, name string, version int, userId string) (*Model, error)
 func (s *DB) DefineTenantModel(schema, name string, version int, userId string) (*Model, error)
+func (s *DB) ForgetModel(schema, name string) bool
 func (s *DB) ForgetReflected(schema string) int
 func (s *DB) GetModel(schema, name string) (*Model, error)
 func (s *DB) Init() error

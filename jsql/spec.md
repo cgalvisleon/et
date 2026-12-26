@@ -583,7 +583,7 @@ type Driver interface {
 | `DB_SEARCH_INDEXES` | `off` (`false`, `0`, `no`) no crea ni borra índices de búsqueda al iniciar un modelo; se aplican con `DB.ApplySearchIndexes` (§6.1) | `on` |
 | `DB_IS_DEBUG` | Registra el SQL generado (también con `DEBUG=true`; `LoadTo` lo pasa en `ConnectParams.IsDebug`, que `newDB` lee desde el 2026-10-27) | `false` |
 | `MAX_AUDIT_LOG` | Entradas de auditoría por modelo | 1000 |
-| `DB_REFLECT_TTL` | Segundos que se guarda un modelo leído del catálogo (`reflectModel`) antes de leerlo de nuevo; también `DB.SetReflectTTL`. `DB.ForgetReflected(schema)` olvida los reflejados de un esquema (`""`: todos) | `0` (nunca) |
+| `DB_REFLECT_TTL` | Segundos que se guarda un modelo leído del catálogo (`reflectModel`) antes de leerlo de nuevo; también `DB.SetReflectTTL`. `DB.ForgetModel(schema, nombre)` olvida uno, definido o leído, sin tocar su tabla (`RemoveModel` la **borra**); `DB.ForgetReflected(schema)` olvida los reflejados de un esquema (`""`: todos) | `0` (nunca) |
 
 ## 11. Utilidades
 

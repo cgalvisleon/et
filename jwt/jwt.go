@@ -258,7 +258,8 @@ func SetToken(app, device, sessionID, token string, duration time.Duration) erro
 }
 
 /**
-* RenewToken
+* RenewToken: Gives a new token with the same data (tenant and role too) for the one stored; one that expired or was
+* deleted is not renewed
 * @param token string, duration time.Duration
 * @return string, error
 **/
@@ -267,11 +268,14 @@ func RenewToken(token string, duration time.Duration) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if clm == nil {
+		return "", errors.New(msg.MSG_TOKEN_EXPIRED)
+	}
 
 	app := clm.App
 	device := clm.Device
 	userId := clm.UserID
-	result, err := NewToken(app, device, userId, clm.Name, clm.Payload, duration)
+	result, err := claim.NewToken(app, device, userId, clm.TenantID, clm.RoleID, clm.Name, clm.Payload, duration)
 	if err != nil {
 		return "", err
 	}

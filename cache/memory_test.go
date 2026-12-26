@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cgalvisleon/et/envar"
 )
 
 // TestLoadFallsBackToMemory checks that without REDIS_HOST the package-level
@@ -137,5 +139,21 @@ func TestMemStoreCounterKeepsExpiring(t *testing.T) {
 	if s.exists("rate") {
 		n, _ := s.incrBy("rate", 0)
 		t.Fatalf("counter never expires: %d", n)
+	}
+}
+
+// TestLoadRedisDown checks that a REDIS_HOST that does not answer is an error, never the in-memory cache.
+func TestLoadRedisDown(t *testing.T) {
+	Close()
+	// envar keeps the first value it reads: t.Setenv would not change it
+	envar.Set("REDIS_HOST", "127.0.0.1:1")
+	envar.Set("REDIS_MAX_RETRIES", -1)
+	t.Cleanup(func() {
+		Close()
+		envar.Set("REDIS_HOST", "")
+		envar.Set("REDIS_MAX_RETRIES", 1000)
+	})
+	if err := Load(); err == nil || IsLoad() {
+		t.Fatalf("Load with Redis down = %v, loaded %v; want an error", err, IsLoad())
 	}
 }

@@ -4,7 +4,7 @@
 >
 > Diferencia con los demás documentos de este repo: `LIBRARY_CONTEXT.md`/`AI_USAGE_GUIDE.md`/`COMPONENT_CATALOG.md`/`ARCHITECTURE_SUMMARY.md` asumen que ya existe un proyecto que depende de `et` y responden "¿cómo uso tal cosa?". Este documento responde "¿cómo arranco un proyecto que todavía no existe?" — estructura de carpetas, primer `main.go`, primer modelo, primeras variables de entorno.
 >
-> **Verificado contra el código fuente real de `et`**, contra dos consumidores que compilan hoy (`core-studio/api`: microservicio HTTP multi-tenant; `tick`: CLI), y contra el generador `create/` (ver nota abajo) — cada escenario (`project`, `micro` con/sin `schema`, `modelo`, `rpc`) fue generado y compilado (`go build`/`go vet`/`gofmt -l`) en un harness aislado antes de escribir este documento. Fecha de verificación: 2026-09.
+> **Verificado contra el código fuente real de `et`**, contra dos consumidores que compilan hoy (`core-studio/api`: microservicio HTTP multi-tenant; `tick`: CLI), y contra el generador `create/` (ver nota abajo) — cada escenario (`project`, `micro` con/sin `schema`, `modelo`, `rpc`) fue generado y compilado (`go build`/`go vet`/`gofmt -l`) en un harness aislado antes de escribir este documento. Generador verificado en 2026-09 y de nuevo el 2026-12-26, junto con las plantillas de este documento (compiladas contra el código posterior a v1.0.57).
 
 ---
 
@@ -38,7 +38,9 @@ go mod init github.com/cgalvisleon/<nombre-proyecto>
 go get github.com/cgalvisleon/et@latest
 ```
 
-**Si el proyecto va a vivir dentro de este workspace (`cgalvisleon/`)** y quieres que los cambios locales a `et` se reflejen sin publicar versión, agrégalo al `go.work` de la raíz (ver `/Users/cesargalvisleon/Projects/cgalvisleon/CLAUDE.md`):
+`et` pide **Go 1.26** desde la v1.0.55. Hasta la v1.0.57, el `Dockerfile` que genera `create/` dice `GO_VERSION=1.25`: cámbialo a 1.26.
+
+**Si el proyecto va a vivir dentro de este workspace (`cgalvisleon/`)** y quieres que los cambios locales a `et` se reflejen sin publicar versión, agrégalo al `go.work` de la raíz (ver el `CLAUDE.md` de la raíz del workspace):
 
 ```
 go work use ./<nombre-proyecto>
@@ -93,7 +95,7 @@ func main() {
 
 ### `internal/services/<servicio>/service.go` — arranque de infraestructura
 
-Sigue exactamente la secuencia de `core-studio/api/internal/services/apps/v1/api.go` (verificado, real, compila):
+La misma secuencia de los servicios de `core-studio/api`:
 
 ```go
 package servicio
@@ -104,10 +106,7 @@ import (
 )
 
 func New(port, rpcPort int) (*server.Ettp, error) {
-	result, err := server.New("<servicio>", port)
-	if err != nil {
-		return nil, err
-	}
+	result := server.New("<servicio>", port)
 
 	latest := v1.New()
 	result.Mount("/", latest)
@@ -161,7 +160,7 @@ func Close() {
 
 ### `internal/models/<dominio>/<dominio>.go` — primer modelo
 
-Patrón real verificado (`core-studio/api/internal/models/apps/tenant.go` y `et/CLAUDE.md`):
+El mismo patrón de `et/CLAUDE.md`:
 
 ```go
 package dominio
@@ -181,14 +180,14 @@ func Define(db *jsql.DB) error {
 	}
 
 	columns := []jsql.Column{
-		{Name: jsql.CREATED_AT, TypeColumn: jsql.COLUMN, TypeData: jsql.DATETIME, Default: ""},
-		{Name: jsql.UPDATED_AT, TypeColumn: jsql.COLUMN, TypeData: jsql.DATETIME, Default: ""},
-		{Name: jsql.STATUS, TypeColumn: jsql.COLUMN, TypeData: jsql.KEY, Default: jsql.ACTIVE},
-		{Name: jsql.ID, TypeColumn: jsql.COLUMN, TypeData: jsql.KEY, Default: ""},
-		{Name: "name", TypeColumn: jsql.COLUMN, TypeData: jsql.TEXT, Default: ""},
+		{Name: jsql.CREATED_AT, TypeColumn: jsql.COLUMN, TypeData: et.DATETIME, Default: ""},
+		{Name: jsql.UPDATED_AT, TypeColumn: jsql.COLUMN, TypeData: et.DATETIME, Default: ""},
+		{Name: jsql.STATUS, TypeColumn: jsql.COLUMN, TypeData: et.KEY, Default: jsql.ACTIVE},
+		{Name: jsql.ID, TypeColumn: jsql.COLUMN, TypeData: et.KEY, Default: ""},
+		{Name: "name", TypeColumn: jsql.COLUMN, TypeData: et.TEXT, Default: ""},
 	}
 
-	def := jsql.Def{
+	def := jsql.Define{
 		Schema:      schema,
 		Name:        "<tabla>",
 		Version:     1,
@@ -212,7 +211,7 @@ func Define(db *jsql.DB) error {
 }
 ```
 
-Consulta con el builder fluido: `store.Where(jsql.Eq("id", id)).One()`, `store.Where(jsql.Eq(jsql.STATUS, jsql.ACTIVE)).Limit(20).Page(1).All()`.
+Consulta con el builder fluido: `store.Where(jsql.Eq("id", id)).One()`, `store.Where(jsql.Eq(jsql.STATUS, jsql.ACTIVE)).Limit(1, 20)` (página, filas; ya ejecuta la consulta).
 
 ### `pkg/<servicio>/router.go` — HTTP mínimo
 
@@ -248,7 +247,7 @@ func Routes(name, version string, db *jsql.DB) http.Handler {
 | --- | --- | --- |
 | `DB_DRIVER` | `postgres` | `jsql.Load`/`LoadTo` |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | — | conexión |
-| `REDIS_HOST` | — | `cache.Load()` |
+| `REDIS_HOST` | — | `cache.Load()` (después de v1.0.57, sin él la caché queda en memoria, para una sola réplica; de v1.0.54 a v1.0.57 es un error) |
 | `NATS_HOST` | — | `event.Load()` |
 | `PORT`, `RPC_PORT` | `3000`, `4000` | `main.go` |
 
@@ -258,7 +257,7 @@ Si no necesitas Redis/NATS, simplemente no llames `cache.Load()`/`event.Load()` 
 
 ## 4. Plantilla B — CLI (patrón `tick`)
 
-Para un CLI local (sin servidor HTTP), usa Cobra + `jsql` sobre **SQLite** en vez de Postgres. El driver SQLite **sí existe y funciona** hoy (`jsql/drivers/sqlite/`, basado en `modernc.org/sqlite`, puro Go, se auto-registra vía `init()`) — no confíes en la afirmación contraria de `LIBRARY_CONTEXT.md` §Anti-Patrones #1, quedó desactualizada; verifica la existencia del directorio si tienes dudas.
+Para un CLI local (sin servidor HTTP), usa Cobra + `jsql` sobre **SQLite** en vez de Postgres. El driver SQLite **sí existe y funciona** hoy (`jsql/drivers/sqlite/`, basado en `modernc.org/sqlite`, puro Go, se auto-registra vía `init()`).
 
 ### Estructura de carpetas
 
@@ -302,11 +301,13 @@ import (
 )
 
 func Open(path string) (*jsql.DB, error) {
-	// Ajusta DB_DRIVER/DB_HOST/DB_NAME vía envar.Set antes de Load(),
-	// o usa el constructor de DB que exponga jsql para apuntar a un archivo concreto —
-	// revisa jsql/db.go / jsql.NewDB en el código actual antes de asumir la firma exacta,
-	// este paquete cambia rápido (ver advertencia de vigencia en CLAUDE.md raíz de et).
-	return jsql.Load()
+	return jsql.ConnectTo(jsql.ConnectParams{
+		Driver:      jsql.DriverSqlite,
+		Host:        "local", // obligatorio, aunque sea un archivo
+		Name:        path,
+		Connection:  &jsql.SqliteConection{File: path, RecordLimit: 1000},
+		RecordLimit: 1000,
+	})
 }
 ```
 

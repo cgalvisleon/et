@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cgalvisleon/et/cache"
+	"github.com/cgalvisleon/et/envar"
 	"github.com/cgalvisleon/et/et"
 	"github.com/cgalvisleon/et/event"
 	"github.com/cgalvisleon/et/logs"
@@ -242,6 +243,10 @@ func (s *Server) Listen() error {
 	}
 
 	if s.sessions != nil && usesCache(s.sessions.Store) {
+		// In memory each replica would have its own sessions
+		if strings.TrimSpace(envar.GetStr("REDIS_HOST", "")) == "" {
+			return fmt.Errorf(MSG_SESSION_STORE, fmt.Sprintf(cache.MSG_ATRIB_REQUIRED, "host"))
+		}
 		if err := cache.Load(); err != nil {
 			return fmt.Errorf(MSG_SESSION_STORE, err.Error())
 		}

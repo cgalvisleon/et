@@ -140,7 +140,7 @@ func (s *DB) freshModel(model *Model) (*Model, error) {
 }
 
 /**
-* forgetModel: Removes a reflected model from its schema, only when it is still the one registered.
+* forgetModel: Removes a model from its schema, only when it is still the one registered; its table is not touched.
 * @param model *Model
 **/
 func (s *DB) forgetModel(model *Model) {

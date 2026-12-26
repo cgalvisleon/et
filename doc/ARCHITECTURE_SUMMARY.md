@@ -40,7 +40,7 @@ Consecuencia: importar `jsql` arrastra `jwf` (triggers y campos calculados en Ja
 
 ### 3.1 `Load()` idempotente
 
-`cache.Load()`, `event.Load()` y `jsql.Load()` leen el entorno con `envar`, conectan una vez y las llamadas siguientes no hacen nada. `cache.Load` y `event.Load` devuelven un error sin `REDIS_HOST` / `NATS_HOST`; `cache.LoadTo(Params)` y `event.LoadTo(Params)` abren una conexión propia, aparte de la del paquete. `ettp/v2.New` **no** los llama: el servicio debe hacerlo al arrancar.
+`cache.Load()`, `event.Load()` y `jsql.Load()` leen el entorno con `envar`, conectan una vez y las llamadas siguientes no hacen nada. `cache.Load` sin `REDIS_HOST` usa la memoria del proceso y lo avisa; `event.Load` devuelve un error sin `NATS_HOST`; `cache.LoadTo(Params)` y `event.LoadTo(Params)` abren una conexión propia, aparte de la del paquete. `ettp/v2.New` **no** los llama: el servicio debe hacerlo al arrancar.
 
 Los constructores que sí los llaman: `jwf.New` (`cache` + `event`), `jia.New`, `crontab.Load` y `resilience.New` (solo `event`).
 
@@ -99,8 +99,7 @@ Las rutas se guardan en Redis y se propagan entre réplicas por NATS (`EVENT_SET
 | Componente | Problema |
 | --- | --- |
 | `cmds.Step.RunSSH` | Ejecuta el comando localmente, igual que `RunOS` (en desuso desde el 2026-10-27). |
-| `cache` sin `REDIS_HOST` | `Load` falla en lugar de usar la memoria del proceso; por eso fallan ocho pruebas de `cache` y `TestMockTemplates` de `senders` (siguen fallando el 2026-12-26; F-61). |
-| `jstore`, escrituras diferidas con índices raw | `TestReproLongDeferredRaw` falla: tras una caída simulada faltan claves de un índice raw (sigue fallando el 2026-12-26). |
+| `jstore` hasta v1.0.57, motor con índices raw | Un store que solo recibe claves de `IndexRaw` puede perderlas tras dos caídas seguidas. Corregido el 2026-12-26 (sin publicar). |
 | `entity`, atributos únicos | El bloqueo que los protege vale entre réplicas solo en PostgreSQL; en los demás motores, dentro de un proceso. |
 | `dt` con `PRODUCTION=false` | El objeto no se persiste: vive solo en memoria. |
 | `et` en memoria | `neg`, `not_in` e `is_not` con un valor nil dan `true` (en SQL, `NULL <> x` no es verdadero). |

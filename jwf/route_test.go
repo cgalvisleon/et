@@ -142,8 +142,8 @@ func TestInstanceError(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		if instance.Error != "no se pudo escribir" {
-			t.Errorf("await=%v: Error = %q (status %v)", await, instance.Error, instance.getStatus())
+		if got := instance.getError(); got != "no se pudo escribir" {
+			t.Errorf("await=%v: Error = %q (status %v)", await, got, instance.getStatus())
 		}
 	}
 }

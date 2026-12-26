@@ -2,7 +2,7 @@
 
 > Contexto para asistentes de IA (Claude Code, Cursor, ChatGPT, Cline, Windsurf) en proyectos que usan **`github.com/cgalvisleon/et`** (Go 1.26, MIT). Cópialo a la raíz del proyecto consumidor.
 >
-> Regenerado desde el código el 2026-10-10; revisado el 2026-12-23. El repo cambia rápido (commits «Backup:»): si una firma no compila, manda `go doc` y `COMPONENT_CATALOG.md`.
+> Regenerado desde el código el 2026-10-10; revisado el 2026-12-26 (v1.0.57 y `entity`, aún sin publicar). El repo cambia rápido (commits «Backup:»): si una firma no compila, manda `go doc` y `COMPONENT_CATALOG.md`.
 
 # Executive Summary
 
@@ -24,10 +24,10 @@ Lo consumen `core-studio/api`, `postick/api`, `tick` y otros proyectos del mismo
 
 ```
 Aplicación     router · server · frontend · ettp/v2 · ettp/v1 · jrpc · tcp · websocket
-Orquestación   jflow · jwf · jia · ia · crontab · resilience · queue · service
-Persistencia   jsql (+ drivers) · jstore · cache · dt · mem · ephemeral · graph
+Orquestación   jflow · jwf · jia · ia · crontab · resilience · queue · service · report
+Persistencia   entity · jsql (+ drivers) · jstore · cache · dt · mem · ephemeral · graph
 Mensajería     event (NATS) · senders · aws · brevo · infobip · jwsp
-Base           et · envar · logs · stdrout · reg · strs · utility · timezone · validator · msg
+Base           et · envar · logs · stdrout · reg · strs · utility · crypto · timezone · validator · msg
 ```
 
 Detalle de dependencias y flujos en `ARCHITECTURE_SUMMARY.md`.
@@ -42,7 +42,10 @@ Detalle de dependencias y flujos en `ARCHITECTURE_SUMMARY.md`.
 | `tcp`, `websocket` | Cliente/servidor TCP con hub, y pub/sub por WebSocket. |
 | `router` | API HTTP por servicio con catálogo de endpoints y envoltorios `Item`/`Items`/`List`. |
 | `ettp/v2` | API gateway con rutas sincronizadas por NATS. |
-| `frontend` | Servidor seguro de un SPA construido que se registra solo en el gateway, con proxy BFF opcional. |
+| `frontend` | Servidor seguro de un SPA construido que se registra solo en el gateway, con proxy BFF opcional y un modo sesión (cookie `HttpOnly` en vez del token, CSRF, eventos por SSE). |
+| `entity` | Entidades del negocio sobre un modelo `jsql`: atributos, condiciones, estados, comportamientos e histórico definidos como datos (sin publicar). |
+| `report` | Reportes desde una definición JSON (parámetros, fuentes, plantilla Handlebars) a pdf, xlsx, docx, json, csv y html. |
+| `crypto` | Secretos cifrados con AES-256-GCM y la clave de `SECRET`. |
 | `jflow` | Flujos, pasos, scripts y ejecuciones guardados con `jsql` y ejecutados por `jwf`, con disparadores y rutas HTTP. El proyecto implementa `jflow.Host`. |
 | `cache`, `event` | Redis y NATS: `Load()` (exige `REDIS_HOST` / `NATS_HOST`) o `LoadTo(Params)` para una conexión propia. |
 | `senders` | Envíos por proveedor (`New`), plantillas de WhatsApp y lectura de buzones IMAP (`NewReceiver`). |
@@ -116,6 +119,9 @@ q := queue.New[T](size, maxEvents, period, handler)
 | Campo calculado | `jsql.CalcFunction` o script JS | `DefineCalcFunc`, `DefineCalc` |
 | Campo que sale de una API REST | `jsql.TagConfig` | `DefineTag`, `Query.Auth`, `TestTag` |
 | Flujos guardados de un proyecto | `jflow.Host` (+ `jflow.Hooks` opcional) | `jflow.Define(db, schema, host)` |
+| Fuente de datos de un reporte | `report.Source{Check, Rows}` | `report.RegisterSource(kind, source)` |
+| Sesión de un SPA contra tu plataforma | `frontend.Authenticator` (+ `frontend.Topics` opcional) | `frontend.Config.Session` |
+| Aviso de cambios de una entidad | `func(entity.Change)` | `entity.Options.OnChange` |
 | Persistencia de cron / agentes / scripts | `crontab.Store`, `jia.Store` | implementación propia |
 | Persistencia de workflows | `WorkFlow.OnChange(fn)` / `Flow.OnChange(fn)` | hook |
 | Skill de agente | `jia.Skill` | `jia.NewApiSkill(...)` o propia |
@@ -155,6 +161,8 @@ q := queue.New[T](size, maxEvents, period, handler)
 | JS embebido | `jwf.Run` / `jwf.RunCode` con `et.ToJS`/`et.FromJS` | goja directo | Nunca |
 | LLM | `ia`, `jia` (OpenAI) | SDK de otro proveedor | Proveedor distinto de OpenAI |
 | Excel / CSV | `xls`, `csv` | excelize directo | Formato o estilos avanzados |
+| Reportes y PDF | `report` | — | — |
+| Cifrar secretos | `crypto` | `crypto/aes` directo | Otro formato o algoritmo |
 
 # Migration Guide
 

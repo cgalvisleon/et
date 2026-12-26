@@ -8,7 +8,7 @@ Requiere Go 1.26. Agrega el módulo e importa solo los paquetes que uses:
 
 ```bash
 go get github.com/cgalvisleon/et@latest
-go get github.com/cgalvisleon/et@v1.0.54
+go get github.com/cgalvisleon/et@v1.0.57
 ```
 
 Para crear un servicio nuevo, corre el generador dentro de una carpeta que ya tenga su `go.mod` (`go mod init <módulo>`); pregunta qué crear (Project, Microservice, Modelo, Rpc) y al final corre `go mod tidy`:
@@ -55,17 +55,21 @@ Los paquetes de infraestructura (`cache`, `event`, `jsql`) leen su configuració
 - Búsqueda de texto: un modelo declara `searches` (`{"name": "fts", "fields": ["name", "tags"], "lang": "simple"}`, o `model.DefineSearch`) y un where pide `{"fts": {"search": "bomba agua -diesel"}}` (palabras, `"frase"`, `-excluida`, `or`); `"orders": [{"fts": false}]` ordena por relevancia. Postgres usa un índice GIN de `tsvector` y `ts_rank`, MySQL un índice `FULLTEXT` y `MATCH`; los demás motores buscan con `LIKE`. El índice se crea también en una tabla que ya existe. `"indexes": [{"name": "name", "method": "trgm"}]` agrega un índice `pg_trgm` para `like '%x%'` en Postgres. Detalle en `jsql/spec.md` §6.1.
 - `full_text`, la búsqueda de un modelo: `"full_text": ["code", "name", "description", "tags"]`, `"full_text_lang": "es"`, `"full_text_langs": ["en"]` (o `model.DefineFullText(fields...)`, `DefineFullTextLang(lang, langs...)`), y una consulta JSQL (la consulta descrita en JSON) pide `"search": "bomba agua"` o `"search": {"text": "pumps", "lang": "en"}` (`Query.Search(texto, lang...)`, `.search(texto, lang)` en scripts): se une con `AND` a todo el where y, sin `orders`, ordena por relevancia. Sin `full_text` la consulta falla con `MSG_FULLTEXT_UNDEFINED`. El idioma es un código ISO (`es` → `spanish`, `en` → `english`…; uno desconocido es `simple`), también en el operador: `{"fts": {"search": {"text": "…", "lang": "en"}}}`.
 - **Cambio de comportamiento:** el idioma por omisión de una búsqueda es `spanish` (era `simple`; `DB_SEARCH_LANG` lo cambia). Postgres construye un índice GIN por idioma declarado, los crea y borra con `CREATE/DROP INDEX CONCURRENTLY` fuera de transacción (sin bloquear escrituras), rehace uno inválido y borra los índices de búsqueda que hizo jsql y que ya no usa ninguna búsqueda; MySQL usa `ALGORITHM=INPLACE, LOCK=SHARED` (las escrituras esperan mientras se construye un `FULLTEXT`). `DB_SEARCH_INDEXES=off` lo apaga al iniciar y `db.ApplySearchIndexes(model)` los aplica a mano.
-- **Retirado:** el motor `store` (F-23), `cmd/store` y `cmd/storecheck`. El store por id denso es `jstore` (v4: `Insert`, `Update`, `Delete`, `Exists`, `Read`, `ReadFrom`, `Compact`, `Doctor`). El código que importa `github.com/cgalvisleon/et/store` (en josefina: `internal/etstore`) necesita la v1.0.53 o anterior (josefina fija la v1.0.51) o pasarse a `jstore`.
+- **Retirado:** el motor `store` (F-23), `cmd/store` y `cmd/storecheck`. El store por id denso es `jstore` (v4: `Insert`, `Update`, `Delete`, `Exists`, `Read`, `ReadFrom`, `Compact`, `Doctor`). El código que importa `github.com/cgalvisleon/et/store` necesita la v1.0.53 o anterior, o pasarse a `jstore`.
 - Seguridad de `jsql` (F-67): `db.QueryUntrusted(json, jsql.QueryOptions{...})` corre JSQL que viene de un cliente o de un agente con límites (ver «JSQL no confiable» más abajo); `db.Query` no cambia. Arreglos que mantienen el SQL de una entrada válida: MySQL escapa la barra invertida en los argumentos de `db.Sql` y en `drop`/`create`/`alter` de usuarios y bases; los valores INT/FLOAT que no son números se citan en vez de escribirse crudos; un valor agregado solo toma un campo; los nombres del DDL deben ser letras, dígitos y `_` y los defaults se citan por tipo; `ReadOnlyQuery` rechaza `query_to_xml`, `set_config`, `pg_advisory_*`, `dblink*`, `lo_*`… y acepta `ReadOnly.Role`; postgres y josefina conectan con `standard_conforming_strings=on`; `DB.ToJson()` y el `getParams()` de los scripts muestran la contraseña como `***`.
 - **Rompe compatibilidad:** `cache.New(Params)` y `event.New(Params)`, que abren una conexión propia, ahora son `cache.LoadTo(Params)` y `event.LoadTo(Params)`.
 - **Retirado:** `stores` (instancias, autorización, configuración por tenant, estado de formularios); sin reemplazo en `et`: define tus propios modelos `jsql`.
 - **Cambio de comportamiento:** `cache.Load()` devuelve un error si `REDIS_HOST` está vacío; ya no usa un almacén dentro del proceso. `event.Load()` también necesita `NATS_HOST`.
 - Campos tag de `jsql`: una columna cuyo valor sale de una llamada REST armada con la fila (ver «Campos tag» más abajo).
 - `jflow` (nuevo): flujos, pasos, scripts y ejecuciones guardados con `jsql` y ejecutados por `jwf`, con disparadores de cron, evento y webhook.
-- `frontend` (nuevo, después de v1.0.54): servidor seguro de un SPA construido que se registra solo en el gateway.
-- **Go 1.26** (después de v1.0.54): `go.mod` pide `go 1.26.0` por `excelize/v2` v2.11.1. Los proyectos y las imágenes con Go 1.25 deben pasar a un Go 1.26 al día.
-- Sin publicar (F-89): `report` (nuevo: el motor de reportes de core-studio y cstudio — contrato v1, Handlebars, gráficos y códigos de barras en SVG, pdf/xlsx/docx/json/csv/html, fuentes por interfaz); `crypto` (nuevo: secretos AES-256-GCM con `SECRET`, `v1:`/`enc:` + base64, `KeyHint`); series del proceso en `jsql` (`UseSeries`, `NewSerie`, `GenSerie`, `GenSerieTx`, `Series.DefineCode`/`SyncSeries`/`CodeOnInsert`) y políticas de lectura (`QueryRead`, `ReadPolicy`); versiones en `utility` (`Semver`, `NextVersion`, `NextPatch`, `CompareVersion`, `ValidVersion`) y datos de usuario (`NormalizeEmail`, `NormalizePhone`, `HashPassword`, `CheckPassword`).
-- **Cambio de comportamiento** (sin publicar, F-89): `Series.GenSerie`/`GenValue` bloquean la fila del tag antes de incrementarla; antes, llamadas concurrentes podían dar el mismo code.
+- `frontend` (nuevo, v1.0.55): servidor seguro de un SPA construido que se registra solo en el gateway.
+- **Go 1.26** (v1.0.55): `go.mod` pide `go 1.26.0` por `excelize/v2` v2.11.1. Los proyectos y las imágenes con Go 1.25 deben pasar a un Go 1.26 al día.
+- v1.0.56 (F-89): `report` (nuevo: el motor de reportes de core-studio y cstudio — contrato v1, Handlebars, gráficos y códigos de barras en SVG, pdf/xlsx/docx/json/csv/html, fuentes por interfaz); `crypto` (nuevo: secretos AES-256-GCM con `SECRET`, `v1:`/`enc:` + base64, `KeyHint`); series del proceso en `jsql` (`UseSeries`, `NewSerie`, `GenSerie`, `GenSerieTx`, `Series.DefineCode`/`SyncSeries`/`CodeOnInsert`) y políticas de lectura (`QueryRead`, `ReadPolicy`); versiones en `utility` (`Semver`, `NextVersion`, `NextPatch`, `CompareVersion`, `ValidVersion`) y datos de usuario (`NormalizeEmail`, `NormalizePhone`, `HashPassword`, `CheckPassword`).
+- **Cambio de comportamiento** (v1.0.56, F-89): `Series.GenSerie`/`GenValue` bloquean la fila del tag antes de incrementarla; antes, llamadas concurrentes podían dar el mismo code.
+- Modo sesión de `frontend` (v1.0.56, F-87): el navegador guarda una cookie firmada `HttpOnly` en vez del token, y los eventos de NATS le llegan por SSE (ver «Modo sesión» más abajo). El modo por omisión (`token`) no cambia.
+- `ettp/v2` (v1.0.56): el gateway reenvía cada `Set-Cookie` una vez (antes, dos) y ya no corta un stream de eventos (`text/event-stream`) al cumplirse sus plazos.
+- **Seguridad** (v1.0.57): la lista `Deny` del proxy de `frontend` se podía saltar con una ruta de doble codificación (`%2561uth`). Si usas `Deny` con la v1.0.56, actualiza.
+- Sin publicar (F-92): `entity` (nuevo): registros de un modelo `jsql` con atributos, condiciones, estados y comportamientos definidos como datos (ver «Entidades del negocio» más abajo).
 
 ## Paquetes
 
@@ -77,6 +81,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | --- | --- | --- |
 | `et` | `Json` (`Str`, `Int`, `Bool`, `Num`, `Time`, `Json`, `ArrayStr`, `ArrayJson`, `ValStr`, `ValInt`, `Set`, `Put`, `Clear`, `Get`, `Update`, `Clone`, `DeepClone`, `ToString`, `ToObject`), `ToJS`/`FromJS`/`JsonOf`/`GoArg` (un `Json` en scripts de goja: un objeto sobre el mismo mapa, claves como propiedades y sus métodos con su nombre de Go), `Item`, `Items`, `List`, condiciones (`Eq`, `More`, `In`, `Between`, `ToCondition`, `AddCondition`, `EvaluateObject`, `EvaluateValue`, `Fld` (una referencia a un campo, `{field: "nombre"}` en JSON)), `From(items).Where(...).All()` | `data.ValStr("Cali", "user", "city")` |
 | `jsql` | `Load`, `LoadTo`, `ConnectTo`, `CreateDB`, `DropDB`, `TestConnection`; `DB.Define`, `DefineModel`, `Query` (JSQL, consultas y comandos en JSON: consultas, comandos, `define`, y `drop`/`truncate`/`create`/`alter` de modelos, schemas, bases y usuarios), `Sql`; `Model.Insert`, `Update`, `Upsert`, `Delete`, `Bulk`, `Select`, `Where`, `WhereByJson`, `DefineValidate`, `DefineTag`; `Query.All`, `One`, `Limit`, `Count`; `NewTx`, `DefineSeries` (`GenSerie`, `GenSerieTx`, `GenValue`, `GenValueTx`); `Bind(source, vars)` (variables `{{name}}`); `Wrapper`, `BindWrapper`, `ToJsMapWrapper` (goja) | `users.Where(jsql.Eq("id", id)).One()` |
+| `entity` | `Normalize`, `ModelOf(definition)`, `Validate(definition, model)` → `Report`; `New(name, version, definition, model)` → `Entity` (`Check`, `CheckDo`, `Sample`, `View`, `Flow`, `Params`, `Open`); `DefineHistory`; `Records` (`Create`, `Update`, `Delete`, `Do`, `Get`, `Query`, `History`); `InvalidError` con un `Failure` por regla incumplida | `leads.Do(id, "win", params, actor)` |
 | `mem` | `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `Delete`, `Exists`, `Keys`, `Clear` | `mem.Set("k", "v", time.Minute)` |
 | `ephemeral` | `NewInstance(expiration)`, `Set`, `Get`, `Del` | `e := ephemeral.NewInstance(time.Minute)` |
 | `dt` | `Up(key, data)`, `Get(key).Json()`, `GetObject`, `Drop` | `dt.Up("cfg", et.Json{"a": 1})` |
@@ -88,7 +93,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | --- | --- | --- |
 | `router` | `NewApi(name, path, host, port, rpc, version)`, `Api.Public`, `Protected`, `Session`, `Item`, `Items`, `List`, `UseAuthentication`, `UseAuthorization`, `UseLimitRate` | `api.Protected("users", router.GET, "/users/{id}", "Get user", api.Item(200, getUser))` |
 | `server` | `New(name, port)` → `Ettp` (`Mount`, `HandleFunc`, `Use`, `Start`, `Close`); `NewApi` | `srv := server.New("api", 3000); srv.Start()` |
-| `frontend` | `New(Config{Name, Path, Port, Host, Dist, Proxy, Security…})` → `Server` (`Start`, `Listen`, `Close`, `Handle`, `Handler`); `MemoryLimiter`, `CacheLimiter` | `frontend.New(frontend.Config{Name: "shop-web", Path: "/app/shop", Dist: dist})` |
+| `frontend` | `New(Config{Name, Path, Port, Host, Dist, Proxy, Security…})` → `Server` (`Start`, `Listen`, `Close`, `Handle`, `Handler`); `MemoryLimiter`, `CacheLimiter`; modo sesión: `Session`, `Authenticator`, `Grant`, `CacheStore`, `MemoryStore`, `Events` | `frontend.New(frontend.Config{Name: "shop-web", Path: "/app/shop", Dist: dist})` |
 | `ettp/v2` | `New(name, *Config)` → `Server` (`Public`, `Private`, `SetRouter`, `Use`, `Start`, `Save`, `Reset`) | `ettp.New("gateway", &ettp.Config{Port: 3300})` |
 | `ettp/v1` | Gateway anterior: `New(*Config)`, `SetRouter`, `SetProxy`, `SetPortForward`, `PublicRoute`, `PrivateRoute` | — |
 | `middleware` | `Authentication`, `Logger`, `Recoverer`, `RequestID`, `AllowAll`, `GetBearerToken`, `NewMetric`, `SetTelemetryOutput` | `r.Use(middleware.Logger)` |
@@ -118,7 +123,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | `claim` | `NewToken`, `NewAuthenticationToken`, `ParseToken`, `Claim.ToJson` | `c, _ := claim.ParseToken(token)` |
 | `senders` | Proveedores de envío movidos de core-studio: `New(provider, params)` → `Sender` (`SendSMS`, `SendEmail`, `SendWhatsApp`) para `infobip`, `labsmobile` (SMS), `meta` (WhatsApp Cloud sobre `jwsp`, con su lector del webhook), `gupshup` (WhatsApp), `resend` (correo) y `mock` (anota en la caché del tenant, no envía); `TemplateManager` para las plantillas de WhatsApp; `NewReceiver("imap", params)` lee un buzón | `s, _ := senders.New("infobip", params); s.SendSMS(senders.SMS{To: to, Text: text})` |
 | `service` | `LoadSend(tenantId, name, email)` → `Send` (`SendOTPEmail`, `SendOTPSMS`, `VerifyOTP`, `SendEmail`, `SendSMS`, `SendWhatsapp`); `LoadLocalStorage` | `ok, _ := send.VerifyOTP(key, otp)` |
-| `utility` | `Hash`/`Match` (bcrypt), `EncryptAES`/`DecryptAES`, `HashSHA256`, `GetOTP`, `ValidEmail`, `ValidPhone`, `ToBase64`; `NormalizeEmail`, `NormalizePhone`, `HashPassword`/`CheckPassword`; `Semver`, `NextVersion`, `NextPatch`, `CompareVersion` | `h, _ := utility.Hash(password)` |
+| `utility` | `Hash`/`Match` (bcrypt), `EncryptAES`/`DecryptAES`, `HashSHA256`, `GetOTP`, `ValidEmail`, `ValidPhone`, `ToBase64`; `NormalizeEmail`, `NormalizePhone`, `HashPassword`/`CheckPassword`; `Semver`, `NextVersion`, `NextPatch`, `CompareVersion` | `h, _ := utility.HashPassword(password)` |
 | `crypto` | `New(secret, Options{Prefix, Passthrough})` / `FromEnv(opts, names...)` → `Cipher` (`Encrypt`, `Decrypt`, `IsEncrypted`); `Encrypt`/`Decrypt` (`v1:`); `KeyHint`, `Hint` | `c, _ := crypto.FromEnv(crypto.Options{}); s, _ := c.Encrypt(pwd)` |
 
 ### Scripting, workflows e IA
@@ -294,6 +299,39 @@ jsql.UseSeries(series)
 err = series.DefineCode("team", "TEA-%08d", teams) // teams *jsql.Model
 code, _ := jsql.GenSerie("team")                  // TEA-00000002
 ```
+
+### Entidades del negocio (`entity`)
+
+Una entidad describe, como datos, algo del negocio que se guarda en un modelo `jsql`: qué registros son suyos (`kind`), sus atributos, las condiciones que deben cumplir, sus estados y los comportamientos que la pasan de uno a otro.
+
+```go
+definition, err := et.ToJson(`{
+    "kind": {"field": "kind", "value": "lead"},
+    "attributes": [
+        {"name": "name", "type_data": "text", "required": true},
+        {"name": "email", "type_data": "text", "unique": true},
+        {"name": "amount", "type_data": "float"}
+    ],
+    "conditions": [{"name": "amount", "on": ["create", "update"], "where": [{"amount": {"more_eq": 0}}], "message": "El monto no puede ser negativo"}],
+    "states": {"field": "status", "initial": "open", "values": ["open", "won"]},
+    "behaviors": [{"name": "win", "from": ["open"], "to": "won", "roles": ["seller"],
+        "params": [{"name": "amount", "type": "number", "required": true}], "set": {"amount": "{{amount}}"}}]
+}`)
+lead, err := entity.New("lead", "1.0.0", definition, entity.ModelOf(customers.ToJson())) // customers *jsql.Model
+history, err := entity.DefineHistory(db, "sales", "entity_history")
+leads, err := lead.Open(customers, entity.Options{History: history, OnChange: func(c entity.Change) { logs.Infof("%s %s", c.Action, c.Id) }})
+
+actor := entity.Actor{UserId: userId, RoleId: "seller"}
+item, err := leads.Create(et.Json{"name": "Ana", "email": "ana@x.com", "amount": 0}, actor) // status "open", kind "lead"
+item, err = leads.Do(item.Result.Str("id"), "win", et.Json{"amount": 1200}, actor)          // status "won"
+list, err := leads.Query(et.Json{"wheres": []et.Json{{"amount": et.Json{"more": 1000}}}, "page": 1, "limit": 30})
+```
+
+- Un registro que incumple las reglas da un `*entity.InvalidError` con todo lo que falla (`field`, `rule`, `message`); `Check` y `CheckDo` aplican las reglas sin base de datos.
+- El estado y el discriminador nunca cambian con `Update`, solo con un comportamiento. `Do` revisa el rol, el estado de origen y los parámetros. No corre el flujo del comportamiento: `lead.Flow(name)` da su tag para que lo corra quien llama.
+- `Query` filtra y ordena solo por los campos que devuelve, y un `or` no puede traer registros de otra entidad.
+- El histórico se escribe en la misma transacción y debe estar en la misma base; `OnChange` corre después de confirmarla.
+- Los atributos únicos valen entre réplicas solo en PostgreSQL; en los demás motores, solo dentro de un proceso.
 
 ### API HTTP con `router`
 
@@ -600,6 +638,40 @@ srv.Start() // bloquea hasta SIGINT/SIGTERM; luego readyz 503, las rutas salen d
   y un manifiesto de Kubernetes (Deployment + Service ClusterIP, `secretKeyRef`, sin Ingress, `GATEWAY_KEEP=true`).
   `--build-arg GOVULNCHECK=off` salta govulncheck (sin red, o un fallo aún sin corrección).
 
+#### Modo sesión
+
+Con `AUTH_MODE=session` el servidor guarda el token de la plataforma y el navegador solo recibe una cookie firmada (`HttpOnly`, `Secure`, `SameSite=Strict`). Tu proyecto implementa `frontend.Authenticator`; la sesión se guarda cifrada en Redis (`CacheStore`, por omisión) o en memoria (`MemoryStore`, una réplica). Necesita `SESSION_SECRET`.
+
+```go
+frontend.Config{
+    Name: "shop-web", Path: "/app/shop", Dist: app,
+    Mode: frontend.ModeSession, // AUTH_MODE; sin él, "token": el servidor no sabe de sesiones
+    Session: &frontend.Session{
+        Authenticator: platform,                                // el tuyo: Signin, Access, Refresh, Signout → Grant
+        Origins:       []string{"https://shop.example.com"},    // ORIGINS
+        Proxy: &frontend.Proxy{Upstream: "http://gateway:4040", Routes: []frontend.Route{{Method: "GET", Path: "/orders/{id}"}}},
+        Events: &frontend.Events{Patterns: []string{"orders.{user_id}.*"}}, // opcional: NATS por SSE
+    },
+}
+```
+
+Monta `GET auth/session` y `POST auth/signin`, `auth/access` y `auth/signout` bajo la ruta base. Toda escritura necesita el header `X-CSRF-Token` de la sesión y un `Origin` de la lista. Con `Events`, `GET auth/events?subject=…` transmite los temas de NATS que la sesión puede oír, sin darle al navegador ninguna credencial. El flujo, los límites y la configuración están en [`frontend/README.md`](../frontend/README.md).
+
+### Reportes (`report`)
+
+Un reporte es una definición JSON: parámetros, fuentes y una plantilla Handlebars. Se exporta a pdf, xlsx, docx, json, csv o html.
+
+```go
+definition, err := report.Definition(et.Json{
+    "params":   []any{et.Json{"name": "title", "type": "text", "default": "Sales"}},
+    "sources":  []any{et.Json{"name": "rows", "kind": "json", "data": []any{et.Json{"city": "Cali", "total": 120}}}},
+    "template": et.Json{"html": `<h1>{{params.title}}</h1>{{#each rows}}<p>{{city}}: {{currency total}}</p>{{/each}}`},
+})
+file, _, engine, err := report.ExportFile(definition, et.Json{"code": "REP-1", "name": "Sales"}, report.Runner{UserId: userId}, et.Json{}, report.ExportPdf)
+```
+
+El pdf sale de Gotenberg (`GOTENBERG_URL`); si no responde, se hace uno simple en Go (`REPORT_PDF_FALLBACK=false` lo apaga). Una fuente rest solo llama a los hosts de `REPORT_REST_HOSTS` y `Runner.Hosts`. Cualquier otro tipo de fuente, como tu base de datos, se agrega con `report.RegisterSource`, y `report.Send` envía el archivo por correo con una función que le das.
+
 ### Workflows con `jwf`
 
 `jwf.New` llama a `cache.Load()` y `event.Load()`. El primer paso es el trigger; los siguientes se encadenan en orden. Persiste los flujos mediante `OnChange`.
@@ -703,7 +775,7 @@ hits, _ := index.Search(ctx, tenantId, projectId, "reset the router", 5, 0.3, em
 | `report` | `REPORT_REST_HOSTS` (`localhost,127.0.0.1`), `GOTENBERG_URL` (`http://localhost:3000`), `REPORT_PDF_FALLBACK` (`true`: el PDF simple si Gotenberg no responde) |
 | `crypto` | `SECRET` (`FromEnv` sin nombres) |
 | `jwt`, `reg` | `JWT_EPHEMERAL_DURATION` (15 minutos); `SID_NODE` (0..1023; sin valor = al azar) |
-| `frontend` | `PORT` (3700), `HOST` (`http://localhost`), `PATH_URL`, `GATEWAY` (`true`), `GATEWAY_KEEP` (`false`), `SHUTDOWN_DELAY`, `CSP`, `CSP_EXTRA`, `HSTS_MAX_AGE` (un año); con proxy `API_URL`, `API_KEY`, `ORIGINS`, `API_LIMIT_RATE_PER_SECOND`, `TRUSTED_PROXY_HOPS`, `RECAPTCHA_SECRET`. `EnvPrefix` va antes de todas menos `API_KEY` y `RECAPTCHA_SECRET` |
+| `frontend` | `PORT` (3700), `HOST` (`http://localhost`), `PATH_URL`, `GATEWAY` (`true`), `GATEWAY_KEEP` (`false`), `SHUTDOWN_DELAY`, `CSP`, `CSP_EXTRA`, `HSTS_MAX_AGE` (un año); con proxy `API_URL`, `API_KEY`, `ORIGINS`, `API_LIMIT_RATE_PER_SECOND`, `TRUSTED_PROXY_HOPS`, `RECAPTCHA_SECRET`; `AUTH_MODE` (`token` o `session`) y, en modo sesión, `SESSION_SECRET` (obligatoria, 32 bytes o más), `SESSION_SECRET_PREVIOUS`, `SESSION_COOKIE`, `SESSION_INSECURE`, `SESSION_IDLE` (30m), `SESSION_MAX` (12h), `SESSION_PENDING` (2m), `SESSION_REFRESH` (5m), `SIGNIN_LIMIT_REQUESTS` (10), `SIGNIN_LIMIT_WINDOW` (15m), `EVENTS`, `EVENTS_TOPICS`, `EVENTS_MAX_STREAMS` (5), `EVENTS_MAX_TOTAL` (10000), `EVENTS_MAX_SUBJECTS` (64), `EVENTS_HEARTBEAT` (20s), además de `REDIS_*` y, para los eventos, `NATS_*`. `EnvPrefix` va antes de todas menos `API_KEY`, `RECAPTCHA_SECRET`, `REDIS_*` y `NATS_*` |
 | `cmd/apigateway` | `GATEWAY_PORT` (4040), `GATEWAY_RPC_PORT` (4400), `GATEWAY_PARENT` (`/api`) |
 
 ## Binarios CLI

@@ -4,7 +4,7 @@
 >
 > Se omiten `cmd/` y `create/`.
 
-Generado: 2026-10-10; regenerado entero desde `go doc` el 2026-12-23 (interfaces, funciones y métodos de cada paquete; se agregaron `frontend`, `jflow`, `senders`, `tcp`, `websocket` y el driver `josefina`, `jstore` pasó a la v4 y se quitó `stores`).
+Generado: 2026-10-10; regenerado entero desde `go doc` el 2026-12-23 (interfaces, funciones y métodos de cada paquete; se agregaron `frontend`, `jflow`, `senders`, `tcp`, `websocket` y el driver `josefina`, `jstore` pasó a la v4 y se quitó `stores`) y el 2026-12-26 (se agregaron `entity`, `report` y `crypto`).
 
 ## `aws`
 
@@ -251,6 +251,24 @@ func (s JobStatus) IsFinal() bool
 func WithHandler(fn func(params et.Json) error) Option
 ```
 
+## `crypto`
+
+Secretos con AES-256-GCM y clave derivada de `SECRET` (`v1:`/`enc:` + base64), y pistas para mostrarlos (F-89).
+
+Funciones y métodos:
+
+```go
+func Decrypt(value, secret string) (string, error)
+func Encrypt(plain, secret string) (string, error)
+func Hint(plain string, head, tail, minLen int, mask string) string
+func KeyHint(plain string) string
+func FromEnv(opts Options, names ...string) (*Cipher, error)
+func New(secret string, opts Options) (*Cipher, error)
+func (c *Cipher) Decrypt(value string) (string, error)
+func (c *Cipher) Encrypt(plain string) (string, error)
+func (c *Cipher) IsEncrypted(value string) bool
+```
+
 ## `csv`
 
 Leer y escribir hojas de cálculo / CSV.
@@ -302,6 +320,39 @@ func (s *Object) List() (et.List, error)
 func (s *Object) String() (string, error)
 func (s *Object) Time() (time.Time, error)
 func (s *Object) ToString() string
+```
+
+## `entity`
+
+Entidades del negocio sobre un modelo `jsql`, definidas como datos: atributos, condiciones, estados, comportamientos e histórico (F-92, sin publicar).
+
+Funciones y métodos:
+
+```go
+func DefineHistory(db *jsql.DB, schema, name string) (*jsql.Model, error)
+func Normalize(value any) (et.Json, error)
+func New(name, version string, definition et.Json, model Model) (*Entity, error)
+func (e *Entity) Check(current, data et.Json) (et.Json, et.Json, error)
+func (e *Entity) CheckDo(current et.Json, name string, params et.Json) (et.Json, et.Json, error)
+func (e *Entity) Flow(name string) string
+func (e *Entity) Open(table *jsql.Model, opts Options) (*Records, error)
+func (e *Entity) Params(name string, params et.Json) et.Json
+func (e *Entity) Readable() []string
+func (e *Entity) Sample(data et.Json) et.Json
+func (e *Entity) View(row et.Json) et.Json
+func (e *InvalidError) Error() string
+func ModelOf(definition et.Json) Model
+func (r *Records) Create(data et.Json, actor Actor) (et.Item, error)
+func (r *Records) Current(id string) (et.Json, error)
+func (r *Records) Delete(id string, actor Actor) (et.Item, error)
+func (r *Records) Do(id, name string, params et.Json, actor Actor) (et.Item, error)
+func (r *Records) Entity() *Entity
+func (r *Records) Get(id string) (et.Item, error)
+func (r *Records) History(id string, page, limit int) (et.List, error)
+func (r *Records) Query(query et.Json) (et.List, error)
+func (r *Records) Update(id string, data et.Json, actor Actor) (et.Item, error)
+func Validate(definition et.Json, model Model) *Report
+func (r *Report) Err() error
 ```
 
 ## `envar`
@@ -880,19 +931,47 @@ func (s *Watcher) OnWrite(fn func(FileInfo, fsnotify.Event)) *Watcher
 
 ## `frontend`
 
-Servidor seguro de un SPA construido, detrás del apigateway: archivos con caché y ETag, headers de seguridad, registro por NATS y proxy BFF opcional (F-87).
+Servidor seguro de un SPA construido, detrás del apigateway: archivos con caché y ETag, headers de seguridad, registro por NATS, proxy BFF opcional y modo sesión con cookie, CSRF y eventos por SSE (F-87).
 
 Interfaces:
 
 ```go
+type Authenticator interface {
+	Signin(ctx context.Context, in SigninInput) (Grant, error)
+	Access(ctx context.Context, token string, in AccessInput) (Grant, error)
+	Refresh(ctx context.Context, token string, in AccessInput) (Grant, error)
+	Signout(ctx context.Context, token string) error
+}
+
+type Broker interface {
+	Subscribe(subject string, handler func(subject string, data []byte)) (func(), error)
+	Flush() error
+	Ready() bool
+}
+
 type Limiter interface {
 	Allow(key string, max int, window time.Duration) bool
+}
+
+type SessionStore interface {
+	Get(ctx context.Context, key string) (string, bool, error)
+	Set(ctx context.Context, key, value string, ttl time.Duration) error
+	Delete(ctx context.Context, key string) error
+	Lock(ctx context.Context, key string, ttl time.Duration) bool
+}
+
+type Topics interface {
+	Topics(ctx context.Context, token string, in TopicsInput) ([]string, error)
 }
 ```
 
 Funciones y métodos:
 
 ```go
+func TokenExpiry(token string) time.Time
+func NewAuthError(status int, message string) *AuthError
+func (e *AuthError) Error() string
+func NATSBroker(conn *event.Conn) Broker
 func CacheLimiter() Limiter
 func MemoryLimiter() Limiter
 func New(cfg Config) (*Server, error)
@@ -901,8 +980,11 @@ func (s *Server) Config() Config
 func (s *Server) Handle(method, path string, handler http.HandlerFunc) error
 func (s *Server) Handler() http.Handler
 func (s *Server) Listen() error
+func (s *Server) Mode() string
 func (s *Server) Origin() string
 func (s *Server) Start() error
+func CacheStore() SessionStore
+func MemoryStore() SessionStore
 ```
 
 ## `graph`
@@ -1254,6 +1336,8 @@ func DetailKeys(key, foreignKey string) map[string]string
 func DropDB(db *DB, timeout ...time.Duration) error
 func Eq(field string, value interface{}) *et.Condition
 func EscapeSQLString(s string) string
+func GenSerie(tag string) (string, error)
+func GenSerieTx(tx *Tx, tag string) (string, error)
 func In(field string, value []interface{}) *et.Condition
 func Is(field string, value interface{}) *et.Condition
 func IsAttribPath(s string) bool
@@ -1266,6 +1350,7 @@ func Like(field string, value interface{}) *et.Condition
 func More(field string, value interface{}) *et.Condition
 func MoreEq(field string, value interface{}) *et.Condition
 func Neg(field string, value interface{}) *et.Condition
+func NewSerie(tag, format string) error
 func NotBetween(field string, min, max any) *et.Condition
 func NotIn(field string, value []interface{}) *et.Condition
 func NotNull(field string) *et.Condition
@@ -1291,6 +1376,7 @@ func TestConnection(ctx context.Context, connection Connection, query string) er
 func TimeoutContext(timeout ...time.Duration) (context.Context, context.CancelFunc)
 func ToArrayAny(statuses []string) []interface{}
 func ToJsMapWrapper() func(source et.Json) map[string]any
+func UseSeries(s *Series)
 func Where(field, value interface{}) *et.Condition
 func Wrapper(db *DB) map[string]any
 func (s *Column) ToJson() et.Json
@@ -1336,6 +1422,8 @@ func (s *DB) LoadModel(schema string, def et.Json) (*Model, error)
 func (s *DB) NewModel(schema, name string, version int, userId string) *Model
 func (s *DB) OnAuditLog(fn func(userId string, action string) error)
 func (s *DB) Query(sql et.Json) (et.Items, error)
+func (s *DB) QueryRead(value any, policy ReadPolicy, opts QueryOptions) (et.Items, error)
+func (s *DB) QueryReadTx(tx *Tx, value any, policy ReadPolicy, opts QueryOptions) (et.Items, error)
 func (s *DB) QueryTx(tx *Tx, sql et.Json) (et.Items, error)
 func (s *DB) QueryUntrusted(sql et.Json, opts QueryOptions) (et.Items, error)
 func (s *DB) QueryUntrustedTx(tx *Tx, sql et.Json, opts QueryOptions) (et.Items, error)
@@ -1497,6 +1585,9 @@ func (s *QueryDetail) GetQuery(item et.Json) *Query
 func (s *QueryRollups) GetQuery(item et.Json) (*Query, bool)
 func (s QueryRollups) MarshalJSON() ([]byte, error)
 func (s *QueryRollups) UnmarshalJSON(data []byte) error
+func (p ReadPolicy) Authorize(model *Model, op string) error
+func (p ReadPolicy) Options(opts QueryOptions) QueryOptions
+func (p ReadPolicy) ReadQuery(value any) (et.Json, error)
 func (s RollupOperation) IsAggregate() bool
 func (s RollupOperation) IsValid() bool
 func (s Rollups) MarshalJSON() ([]byte, error)
@@ -1507,6 +1598,8 @@ func (s *Schema) GetModel(name string) (*Model, error)
 func (s *Schema) LoadModel(def et.Json) (*Model, error)
 func (s *Schema) ToJson() et.Json
 func DefineSeries(db *DB, schema string) (*Series, error)
+func (s *Series) CodeOnInsert(model *Model, tag string)
+func (s *Series) DefineCode(tag, format string, model *Model) error
 func (s *Series) DeleteSeries(tag string) error
 func (s *Series) GenSerie(tag string) (string, error)
 func (s *Series) GenSerieTx(tx *Tx, tag string) (string, error)
@@ -1516,6 +1609,7 @@ func (s *Series) GetSeries(tag string) (et.Item, error)
 func (s *Series) Model() *Model
 func (s *Series) NewSeries(tag, format string) error
 func (s *Series) SetSeries(tag string, format string, value int) error
+func (s *Series) SyncSeries(tag, format string, model *Model) error
 func (s *SqliteConection) GetDatabase() string
 func (s *SqliteConection) GetParams() et.Json
 func (s *SqliteConection) ID() string
@@ -2200,6 +2294,37 @@ func (g *SIDGenerator) Next() int64
 func (g *SIDGenerator) Node() int64
 ```
 
+## `report`
+
+Motor de reportes: definición JSON con parámetros, fuentes y plantilla Handlebars; exporta a pdf, xlsx, docx, json, csv y html (F-89).
+
+Funciones y métodos:
+
+```go
+func BindSql(query string, vars et.Json) string
+func CanRun(definition et.Json, roleId string, always ...string) bool
+func ContentType(format string) string
+func Data(definition et.Json, runner Runner, input et.Json) (et.Item, error)
+func Definition(value any) (et.Json, error)
+func Document(template et.Json, body string) string
+func Due(spec string, minute time.Time) bool
+func EmailsOk(emails []string) error
+func Export(definition, report et.Json, runner Runner, input et.Json, format string) (et.Item, error)
+func ExportFile(definition, report et.Json, runner Runner, input et.Json, format string) ([]byte, et.Item, string, error)
+func FileName(report et.Json, format string) string
+func HtmlPdf(html string, page et.Json) ([]byte, error)
+func JsqlQueryOk(query et.Json) error
+func ParamsOf(defs []et.Json, input et.Json) (et.Json, error)
+func RegisterSource(kind string, source Source)
+func Render(template, root et.Json) (result string, err error)
+func RenderHtml(definition, report et.Json, runner Runner, input et.Json) (et.Item, error)
+func RowsColumns(rows []any) []string
+func RowsXlsx(sheet string, rows []any) ([]byte, error)
+func Send(definition, report et.Json, runner Runner, input et.Json, format string, to []string, subject, message string, sender Sender) (et.Item, error)
+func SimplePdf(definition, report et.Json, data et.Item) ([]byte, error)
+func SourceKinds() []string
+```
+
 ## `request`
 
 Lectura del request entrante y cliente HTTP saliente (`Fetch`, `Get`, `Post`…).
@@ -2790,6 +2915,8 @@ func App() context.Context
 func AppWait()
 func BannerTitle(name string, size int) string
 func BinarySearch(arr []string, target string) int
+func CheckPassword(hash, password string) bool
+func CompareVersion(a, b string) int
 func Contains(v interface{}, vals ...any) bool
 func DecryptAES(value, secret string) (string, error)
 func Dijkstra(graph [][]int, start int) []int
@@ -2810,6 +2937,7 @@ func GetPidByPort(port int) int
 func GetRandom(charset string, length int) string
 func GetRandomString(length int) string
 func Hash(password string) (string, error)
+func HashPassword(password string) (string, error)
 func HashSHA1(value string) (string, error)
 func HashSHA256(value string) (string, error)
 func HashSHA512(value string) (string, error)
@@ -2818,13 +2946,18 @@ func InStr(val string, in []string) bool
 func Match(hashPassword, password string) bool
 func Md5(password string) string
 func MinDistance(dist []int, visited []bool) int
+func NextPatch(version string) string
+func NextVersion(requested, last, draft string) (string, error)
 func Normalize(input string) string
+func NormalizeEmail(value string) (string, error)
+func NormalizePhone(value string) (string, error)
 func Now() time.Time
 func NowStr() string
 func ParamQuote(str string, args ...any) string
 func Params(str string, args ...any) string
 func QuickSort(arr []int) []int
 func Quote(val interface{}) any
+func Semver(value string) ([3]int, error)
 func Serialize(v any) ([]byte, error)
 func SetQuotedChar(char string)
 func Sha256(password string) string
@@ -2846,7 +2979,9 @@ func ValidNum(val float64, notIn []float64) bool
 func ValidPhone(val string) bool
 func ValidStr(val string, min int, notIn []string) bool
 func ValidUUID(val string) bool
+func ValidVersion(value string) bool
 func ValidWord(word string) bool
+func VersionParts(version string) [3]int
 ```
 
 ## `validator`

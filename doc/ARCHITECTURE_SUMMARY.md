@@ -1,6 +1,6 @@
 # ARCHITECTURE_SUMMARY.md
 
-> Arquitectura de `github.com/cgalvisleon/et`, verificada contra el código el 2026-10-27; revisada el 2026-12-23 (capas, `jflow`, `frontend`, `cache`/`event`; `stores` retirado). La API exacta está en `COMPONENT_CATALOG.md` (generado desde `go doc`); las reglas para asistentes de IA, en `AI_USAGE_GUIDE.md`.
+> Arquitectura de `github.com/cgalvisleon/et`, verificada contra el código el 2026-10-27; revisada el 2026-12-26 (`entity`, `report`, `crypto` y el modo sesión de `frontend`). La API exacta está en `COMPONENT_CATALOG.md` (generado desde `go doc`); las reglas para asistentes de IA, en `AI_USAGE_GUIDE.md`.
 
 ## 1. Capas
 
@@ -8,10 +8,10 @@
 
 ```
 Aplicación     router · server · frontend · ettp/v2 · ettp/v1 · jrpc · tcp · websocket
-Orquestación   jflow · jwf · jia · ia · crontab · resilience · queue · service
-Persistencia   jsql (+ drivers) · jstore · cache · dt · mem · ephemeral · graph
+Orquestación   jflow · jwf · jia · ia · crontab · resilience · queue · service · report
+Persistencia   entity · jsql (+ drivers) · jstore · cache · dt · mem · ephemeral · graph
 Mensajería     event (NATS) · senders · aws · brevo · infobip · jwsp
-Base           et · envar · logs · stdrout · reg · strs · utility · timezone · validator · msg
+Base           et · envar · logs · stdrout · reg · strs · utility · crypto · timezone · validator · msg
 ```
 
 ## 2. Dependencias internas
@@ -20,7 +20,9 @@ Calculadas con `go list -f '{{.Imports}}'`. La flecha indica "importa".
 
 | Paquete | Importa de `et` |
 | --- | --- |
-| `jsql` | `et`, `envar`, `jwf`, `logs`, `reg`, `strs`, `timezone`, `utility` |
+| `jsql` | `et`, `envar`, `jwf`, `logs`, `reg`, `request`, `timezone`, `utility`, `validator` |
+| `entity`, `report` | `jsql`, `envar`, `reg`, `timezone`, `et` |
+| `crypto` | `envar` |
 | `jwf` | `cache`, `event`, `resilience`, `jrpc`, `request`, `et`, `envar`, `reg`, `timezone` |
 | `ia` | `jsql`, `csv`, `request`, `response`, `et` |
 | `jflow` | `jsql`, `jwf`, `crontab`, `event`, `router`, `request`, `response`, `reg`, `envar`, `logs`, `timezone`, `et` |
@@ -73,7 +75,7 @@ Una sola evaluación (`evaluate` en `et/evaluate.go`) sirve a `EvaluateObject`, 
 
 ### 3.6 Gateway sincronizado (`ettp/v2`)
 
-Un SPA servido con `frontend` se registra igual que un servicio: `router.PushStatic` al arrancar y `RemoveApiGateway` al cerrar (salvo `GATEWAY_KEEP=true`).
+Un SPA servido con `frontend` se registra igual que un servicio: `router.PushStatic` al arrancar y `RemoveApiGateway` al cerrar (salvo `GATEWAY_KEEP=true`). En modo sesión (`AUTH_MODE=session`) ese servidor guarda el token de la plataforma, cifrado en Redis, y el navegador solo tiene una cookie firmada; las peticiones pasan por su proxy y los eventos de NATS por SSE. Diseño en `frontend/README.md`.
 
 Las rutas se guardan en Redis y se propagan entre réplicas por NATS (`EVENT_SET_ROUTER`, `REMOVE`, `RESET`). `Save` serializa los solvers bajo un mutex.
 
@@ -97,8 +99,9 @@ Las rutas se guardan en Redis y se propagan entre réplicas por NATS (`EVENT_SET
 | Componente | Problema |
 | --- | --- |
 | `cmds.Step.RunSSH` | Ejecuta el comando localmente, igual que `RunOS` (en desuso desde el 2026-10-27). |
-| `cache` sin `REDIS_HOST` | `Load` falla en lugar de usar la memoria del proceso; por eso fallan ocho pruebas de `cache` y `TestMockTemplates` de `senders` (2026-12-23). |
-| `jstore`, escrituras diferidas con índices raw | `TestReproLongDeferredRaw` falla: tras una caída simulada faltan claves de un índice raw (2026-12-23, sin corregir). |
+| `cache` sin `REDIS_HOST` | `Load` falla en lugar de usar la memoria del proceso; por eso fallan ocho pruebas de `cache` y `TestMockTemplates` de `senders` (siguen fallando el 2026-12-26; F-61). |
+| `jstore`, escrituras diferidas con índices raw | `TestReproLongDeferredRaw` falla: tras una caída simulada faltan claves de un índice raw (sigue fallando el 2026-12-26). |
+| `entity`, atributos únicos | El bloqueo que los protege vale entre réplicas solo en PostgreSQL; en los demás motores, dentro de un proceso. |
 | `dt` con `PRODUCTION=false` | El objeto no se persiste: vive solo en memoria. |
 | `et` en memoria | `neg`, `not_in` e `is_not` con un valor nil dan `true` (en SQL, `NULL <> x` no es verdadero). |
 

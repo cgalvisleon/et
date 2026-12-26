@@ -1,6 +1,6 @@
 # AI_USAGE_GUIDE.md
 
-> Guía de bolsillo para asistentes de IA que escriben código sobre `github.com/cgalvisleon/et`. Verificada contra el código el 2026-10-27; revisada el 2026-12-23. Firmas exactas en `COMPONENT_CATALOG.md`; arquitectura en `ARCHITECTURE_SUMMARY.md`; contexto general en `LIBRARY_CONTEXT.md`.
+> Guía de bolsillo para asistentes de IA que escriben código sobre `github.com/cgalvisleon/et`. Verificada contra el código el 2026-10-27; revisada el 2026-12-26. Firmas exactas en `COMPONENT_CATALOG.md`; arquitectura en `ARCHITECTURE_SUMMARY.md`; contexto general en `LIBRARY_CONTEXT.md`.
 
 ## 1. Orden de decisión
 
@@ -27,12 +27,15 @@ Si terminas en 4 o 5, dilo en la respuesta: «No usé `et` para X porque Y».
 | Consultar | `jsql` | `model.Where(jsql.Eq(...)).And(...).Limit(page, rows)` |
 | Consulta descrita en JSON | `jsql` | `db.Query(et.Json{"select": ..., "from": ...})` |
 | Campo que sale de una API REST | `jsql` | `model.DefineTag(name, jsql.TagConfig{...})`; el select debe nombrarlo y el token va en `Query.Auth(...)` |
+| Consulta de solo lectura en ciertos esquemas | `jsql` | `db.QueryRead(def, jsql.ReadPolicy{Schemas, Deny}, jsql.QueryOptions{...})` |
+| Registros con reglas, estados y comportamientos | `entity` (sin publicar) | `entity.New(...)` + `Open(table, opts)` + `Create`/`Update`/`Do` |
 | Transacción | `jsql` | `tx := jsql.NewTx()` + `ExecTx(tx)` + `tx.Commit()` |
-| Consecutivos | `jsql` | `jsql.DefineSeries(db, schema)` + `GenSerie(tag)` |
+| Consecutivos | `jsql` | `jsql.DefineSeries(db, schema)` + `jsql.UseSeries(series)` + `series.DefineCode(tag, format, model)` |
 | API HTTP de un servicio | `router` | `router.NewApi(...)` + `Protected(group, method, path, name, handler)` |
 | Servidor HTTP mínimo | `server` | `server.New(name, port)` |
 | API gateway | `ettp/v2` | `ettp.New(name, &ettp.Config{...})` (llama tú `cache.Load`/`event.Load`) |
 | Servir un SPA detrás del gateway | `frontend` | `frontend.New(frontend.Config{Name, Path, Dist})` + `Start()` |
+| Que el navegador no vea el token | `frontend` | `Mode: frontend.ModeSession` + `Session{Authenticator, Proxy, Origins}` + `SESSION_SECRET` |
 | Leer el request | `request` | `request.GetBody(r)`, `request.URLParam(r, "id").Str()` |
 | Responder | `response` | `response.ITEM/ITEMS/LIST/HTTPError(w, r, status, ...)` |
 | Llamar otra API | `request` | `request.Fetch(method, url, header, body, timeout, def)` |
@@ -55,6 +58,8 @@ Si terminas en 4 o 5, dilo en la respuesta: «No usé `et` para X porque Y».
 | Agentes OpenAI | `jia` | `jia.New(tag, store, userId)` |
 | Email/SMS/WhatsApp por proveedor | `senders` | `senders.New(provider, params)`; buzón IMAP: `senders.NewReceiver("imap", params)` |
 | Email/SMS/WhatsApp, clientes sueltos | `brevo`, `infobip`, `aws`, `jwsp`, `service` | ver `COMPONENT_CATALOG.md` |
+| Reporte en pdf, xlsx, docx, csv… | `report` | `report.Definition(config)` + `report.ExportFile(...)` |
+| Guardar un secreto cifrado | `crypto` | `crypto.FromEnv(crypto.Options{})` + `Encrypt`/`Decrypt` |
 | Excel / CSV | `xls`, `csv` | `ReadXls*`, `NewCsv(data).ToHttp(w, name)` |
 
 ## 3. Trampas verificadas
@@ -73,6 +78,9 @@ Si terminas en 4 o 5, dilo en la respuesta: «No usé `et` para X porque Y».
 - **No existen** `jval/`, `stores/`, `store/`, `jsql.Store`, `ws/`, `wsp/`, `jtcp/`, `jws/`, `jrex/`, `jcli/`, `workflow/`, `instances/`.
 - **`cache.Load()` / `event.Load()`** fallan sin `REDIS_HOST` / `NATS_HOST` (ya no hay caché en memoria). Una conexión propia se abre con `LoadTo(Params)`, no `New`.
 - **Un campo `tag`** no sale con el select vacío ni con `*`, y no se filtra ni se ordena por él.
+- **`entity`**: el estado y el discriminador no cambian con `Update`, solo con `Do`; `Do` no corre el flujo del comportamiento (usa `Entity.Flow(name)` después de guardar).
+- **`frontend` con `Proxy.Deny`**: en v1.0.56 se puede saltar con doble codificación; usa v1.0.57.
+- **`report.ExportFile`** devuelve `(archivo, datos, motor del pdf, error)`: el nombre del archivo lo da `report.FileName`.
 - **`dt` con `PRODUCTION=false`** no persiste nada.
 - **`cmds.RunSSH`** ejecuta localmente.
 - **`jsql.LoadDb`** reconstruye la `DB` sin conectarla: llama `Init` después.

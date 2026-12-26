@@ -2,7 +2,27 @@
 
 Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las reglas vigentes que se desprenden de estos cambios están resumidas en `CLAUDE.md`; aquí queda el detalle de qué se arregló, cuándo y cómo se probó.
 
-## Sin publicar (después de v1.0.56): `Deny` del proxy con doble codificación (2026-12-25, F-87 tarea 14)
+## Sin publicar (después de v1.0.57): entidades del negocio, `entity` (2026-12-25, F-92 etapas 1 a 3)
+
+- **`entity` (nuevo)**: registros de un modelo `jsql` con atributos, condiciones, estados y comportamientos definidos como
+  datos. Contrato: `Normalize`, `ModelOf`, `Validate` (errores y advertencias). Registros: `New`, `Entity.Check` (sin base
+  de datos), `Entity.Open` → `Records` (`Create`, `Update`, `Delete`, `Get`, `Query`, `History`), `DefineHistory`,
+  `InvalidError` con todo lo que falla. Comportamientos: `Records.Do`, `Entity.CheckDo`, `Flow` y `Params` (el flujo lo corre
+  quien llama). El histórico va en la misma transacción y `OnChange` después de confirmarla; lo único se revisa con un
+  bloqueo por tabla, entre réplicas solo en PostgreSQL.
+- Probado: `go test -race ./entity` (sqlite). En PostgreSQL y por HTTP se probó desde cstudio (ver el `log` de F-92). Con
+  `GOWORK=off`, `ilumina/api` no compila hasta que haya un tag de et que lo traiga.
+- `.go-version`: 1.25.0 → 1.26.0, como la directiva de `go.mod`.
+
+### Documentación (2026-12-26)
+
+- `README.md` y `doc/README.es.md`: secciones nuevas de `entity`, `report` y el modo sesión de `frontend`; versiones en
+  las que salió cada cambio (v1.0.55 a v1.0.57); variables del modo sesión; el ejemplo de instalación en español pasó de
+  v1.0.54 a v1.0.57. Los ejemplos de `entity` y `report` se ejecutaron y el de `frontend` se compiló, en los dos idiomas.
+- `COMPONENT_CATALOG.md` regenerado (con `entity`, `report` y `crypto`); `LIBRARY_CONTEXT.md`, `AI_USAGE_GUIDE.md`,
+  `ARCHITECTURE_SUMMARY.md`, `CLAUDE.md` y `jsql/spec.md` al día.
+
+## v1.0.57: `Deny` del proxy con doble codificación (2026-12-25, F-87 tarea 14)
 
 - **Seguridad**, `frontend/proxy.go`: `Deny` revisaba la ruta decodificada una vez y `match`/`restOf` la decodificaban otra
   vez, así que `/{svc}/%2561uth/…` pasaba el `Deny` y llegaba a la plataforma como `/{svc}/auth/…` (con una sesión, las
@@ -51,7 +71,7 @@ Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las
   sesión 401, heartbeat, signout cierra su stream y no el de otro; ningún JWT ni credencial o URL de NATS en lo recibido.
   Sin probar: a través del gateway real, varias réplicas, el navegador (`EventSource`).
 
-## Sin publicar: piezas comunes de core-studio y cstudio (2026-12-24, F-89 tareas 1 a 5)
+## v1.0.56: piezas comunes de core-studio y cstudio (2026-12-24, F-89 tareas 1 a 5)
 
 Lo genérico que estaba copiado entre `core-studio/api` e `ilumina/api` (cstudio) pasa a et. Los consumidores no se
 tocaron: siguen con sus copias hasta el tag de et (F-89 tarea 7).
@@ -88,7 +108,7 @@ tocaron: siguen con sus copias hasta el tag de et (F-89 tarea 7).
   desechable (contenedor propio, borrado al terminar). Con el `go.work` de la raíz compilan `ilumina/api` y
   `core-studio/api`.
 
-## Cambios del 2026-12-23 (frontend, F-87 fase 1)
+## v1.0.55: frontend, fase 1 (2026-12-23, F-87)
 
 - `go-chi/chi/v5` v5.2.1 → v5.5.0 (GO-2025-3770, corregido en v5.2.2): govulncheck de la imagen de un frontend
   (`frontend/deploy/Dockerfile`, `ilumina/api/cmd/web/Dockerfile`) pasa; `--build-arg GOVULNCHECK=off` queda como escape.

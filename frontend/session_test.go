@@ -446,12 +446,45 @@ func TestSessionUpstream401(t *testing.T) {
 	c.do("POST", "/app/demo/auth/signin", `{"username":"ana","password":"secret-pass"}`, nil)
 	c.do("POST", "/app/demo/auth/access", `{"profile_id":"p1"}`, nil)
 	saved := c.cookie
-	if rec := c.do("GET", "/app/demo/api/ilumina/revoked", "", nil); rec.Code != 401 || c.cookie != nil {
+	if rec := c.do("GET", "/app/demo/api/ilumina/revoked", "", nil); rec.Code != 401 || c.cookie != saved {
 		t.Fatalf("revoked: %d %v", rec.Code, c.cookie)
 	}
-	c.cookie = saved
 	if rec := c.do("GET", "/app/demo/api/ilumina/users", "", nil); rec.Code != 401 {
 		t.Fatalf("the session survived a 401 of the platform: %d", rec.Code)
+	}
+}
+
+// TestSessionStaleRequest: a request sent before an access and answered after it never touches the new cookie
+func TestSessionStaleRequest(t *testing.T) {
+	auth, p := &fakeAuth{}, newPlatform(t)
+	c := &client{t: t, h: sessionTest(t, auth, p, func(s *Session) { s.Idle = 200 * time.Millisecond; s.MaxAge = time.Hour })}
+	c.do("POST", "/app/demo/auth/signin", `{"username":"ana","password":"secret-pass"}`, nil)
+	c.do("POST", "/app/demo/auth/access", `{"profile_id":"p1"}`, nil)
+	stale := c.cookie
+
+	// The renewal of the store does not rewrite the cookie
+	time.Sleep(100 * time.Millisecond)
+	if rec := c.do("GET", "/app/demo/api/ilumina/users", "", nil); rec.Code != 200 || len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("renewal: %d %v", rec.Code, rec.Result().Cookies())
+	}
+
+	c.do("POST", "/app/demo/auth/access", `{"profile_id":"p1"}`, nil)
+	fresh := c.cookie
+	if fresh.Value == stale.Value || fresh.MaxAge < 3500 {
+		t.Fatalf("cookie of the access: %+v", fresh)
+	}
+	for _, path := range []string{"/app/demo/auth/session", "/app/demo/api/ilumina/users"} {
+		c.cookie = stale
+		if rec := c.do("GET", path, "", nil); len(rec.Result().Cookies()) != 0 {
+			t.Fatalf("%s wrote the cookie: %v", path, rec.Result().Cookies())
+		}
+	}
+	c.cookie = fresh
+	if rec := c.do("GET", "/app/demo/api/ilumina/users", "", nil); rec.Code != 200 {
+		t.Fatalf("the new session: %d", rec.Code)
+	}
+	if c.do("POST", "/app/demo/auth/signout", "", nil); c.cookie != nil {
+		t.Fatalf("signout keeps the cookie")
 	}
 }
 

@@ -250,7 +250,7 @@ func (m *sessions) access(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var authErr *AuthError
 		if errors.As(err, &authErr) && authErr.Status == http.StatusUnauthorized {
-			m.end(w, r, id)
+			m.destroy(r.Context(), id)
 		}
 		authFail(w, r, "access", err)
 		return
@@ -313,38 +313,27 @@ func (m *sessions) signout(w http.ResponseWriter, r *http.Request) {
 		// The session ends anyway: the token stays in the platform until it expires
 		logs.Logf(packageName, "session signout: the platform did not invalidate the token")
 	}
-	m.end(w, r, id)
+	m.destroy(r.Context(), id)
+	m.clearCookie(w)
 	logs.Logf(packageName, "session signout → 200")
 	answer(w, r, http.StatusOK, m.view(nil))
 }
 
 /**
-* end: Deletes the session and its cookie
-* @param w http.ResponseWriter, r *http.Request, id string
-**/
-func (m *sessions) end(w http.ResponseWriter, r *http.Request, id string) {
-	m.destroy(r.Context(), id)
-	m.clearCookie(w)
-}
-
-/**
-* current: The session of the cookie, renewed (sliding TTL) and with its token renewed when it is about to expire; a
-* cookie whose session no longer exists is deleted. ok false means the answer was written
+* current: The session of the cookie, renewed (sliding TTL) and with its token renewed when it is about to expire. It
+* never writes the cookie: the answer to a request sent before an access would delete or replace the new one. ok false
+* means the answer was written
 * @param w http.ResponseWriter, r *http.Request
 * @return string, *record, bool
 **/
 func (m *sessions) current(w http.ResponseWriter, r *http.Request) (string, *record, bool) {
 	id := m.idOf(r)
 	if id == "" {
-		if _, err := r.Cookie(m.cookie); err == nil {
-			m.clearCookie(w)
-		}
 		return "", nil, true
 	}
 
 	rec := m.load(r.Context(), id)
 	if rec == nil {
-		m.clearCookie(w)
 		return "", nil, true
 	}
 
@@ -352,7 +341,7 @@ func (m *sessions) current(w http.ResponseWriter, r *http.Request) (string, *rec
 	if !rec.Pending && !rec.ExpiresAt.IsZero() && rec.ExpiresAt.Sub(now) < m.RefreshAhead {
 		if !m.refresh(r, id, rec) {
 			if now.After(rec.ExpiresAt) {
-				m.end(w, r, id)
+				m.destroy(r.Context(), id)
 				return "", nil, true
 			}
 		}
@@ -366,10 +355,9 @@ func (m *sessions) current(w http.ResponseWriter, r *http.Request) (string, *rec
 	if now.Sub(rec.Seen) >= every {
 		rec.Seen = now
 		if err := m.save(r.Context(), id, rec); err != nil {
-			m.end(w, r, id)
+			m.destroy(r.Context(), id)
 			return "", nil, true
 		}
-		m.setCookie(w, id+"."+m.sign(m.keys[0], id), int(m.ttlOf(rec, now).Seconds()))
 	}
 
 	return id, rec, true

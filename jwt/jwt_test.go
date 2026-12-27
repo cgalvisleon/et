@@ -35,3 +35,25 @@ func TestRenewToken(t *testing.T) {
 		t.Fatalf("deleted: %q, %v", got, err)
 	}
 }
+
+// TestValidateReplacedToken checks that a replaced token is rejected without ending the session of the newer one.
+func TestValidateReplacedToken(t *testing.T) {
+	envar.Set("REDIS_HOST", "")
+	envar.Set("SECRET", "test")
+	old, err := NewAuthorizationWith("app", "device", "replaced", "Ana", "tenant", "old", et.Json{}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := NewAuthorizationWith("app", "device", "replaced", "Ana", "tenant", "new", et.Json{}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if clm, err := Validate(old); err == nil || clm != nil {
+		t.Fatalf("replaced token accepted: %v, %v", clm, err)
+	}
+	clm, err := Validate(current)
+	if err != nil || clm == nil || clm.RoleID != "new" {
+		t.Fatalf("current token: %v, %v", clm, err)
+	}
+}

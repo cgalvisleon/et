@@ -209,7 +209,7 @@ func DeleteTokenByToken(token string) error {
 
 /**
 * Validate: Parses the token and checks it is the one stored for its key.
-* Returns (nil, nil) when the key is not in the cache; a different stored token deletes the key.
+* Returns (nil, nil) when the key is not in the cache; a token replaced by a newer one is rejected and the newer one stays valid.
 * @param token string
 * @return *claim.Claim, error
 **/
@@ -233,7 +233,6 @@ func Validate(token string) (*claim.Claim, error) {
 	}
 
 	if val != token {
-		cache.Delete(key)
 		return nil, errors.New(msg.MSG_TOKEN_INVALID)
 	}
 

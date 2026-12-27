@@ -502,7 +502,8 @@ func (m *sessions) load(ctx context.Context, id string) *record {
 }
 
 /**
-* create: A new session (a new id: a signin or an access never reuses the id of before) and its cookie
+* create: A new session (a new id: a signin or an access never reuses the id of before) and its cookie, which lasts
+* until MaxAge: the idle time and the pending one are of the store
 * @param ctx context.Context, w http.ResponseWriter, rec *record
 * @return string, error
 **/
@@ -513,7 +514,7 @@ func (m *sessions) create(ctx context.Context, w http.ResponseWriter, rec *recor
 		return "", err
 	}
 
-	m.setCookie(w, id+"."+m.sign(m.keys[0], id), int(m.ttlOf(rec, time.Now()).Seconds()))
+	m.setCookie(w, id+"."+m.sign(m.keys[0], id), int(time.Until(rec.Created.Add(m.MaxAge)).Seconds()))
 	return id, nil
 }
 

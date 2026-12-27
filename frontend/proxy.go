@@ -638,7 +638,7 @@ func (p *compiledProxy) serve(w http.ResponseWriter, r *http.Request, rest strin
 
 	// The platform no longer takes the token of the session (revoked, expired, a base of before): the session ends
 	if session != nil && res.StatusCode == http.StatusUnauthorized {
-		p.sessions.end(w, r, sessionId)
+		p.sessions.destroy(r.Context(), sessionId)
 		fail(http.StatusUnauthorized, MSG_UNAUTHORIZED, "upstream 401: session ended")
 		return
 	}

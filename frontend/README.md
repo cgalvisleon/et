@@ -67,10 +67,13 @@ POST <app>/auth/signout ───────▶  Origin ✓, CSRF ✓ → Authe
   `Grant` o, si no la dio, el `exp` del JWT—, con un candado corto por sesión para que dos réplicas no lo renueven a la
   vez (la plataforma guarda un solo token por app · device · usuario: el segundo invalidaría al primero).
 - **Expiración e invalidación**: una sesión vencida, una cookie con firma mala o una sesión que ya no está en el
-  almacén responden 401 (y borran la cookie); si la plataforma responde 401 a una petición del proxy (token revocado,
+  almacén responden 401; si la plataforma responde 401 a una petición del proxy (token revocado,
   base reiniciada), el BFF borra la sesión y responde 401: el Desk vuelve al signin. `signout` invalida el token en la
   plataforma; si la plataforma no responde, la sesión se borra igual (el token queda vivo hasta su `exp`: lo registra el
   log).
+- **La cookie** solo la escriben `signin` y `access`, y solo la borra `signout`. La respuesta a una petición que salió
+  antes de un `access` llega con la sesión de antes: si borrara o renovara la cookie, quitaría la nueva. Una cookie sin
+  sesión en el almacén no da acceso a nada.
 
 ### Rutas del BFF
 
@@ -104,7 +107,8 @@ haber enviado ni su primer byte. Los logs tienen la ruta, el estado y el motivo;
 ### Cookie y almacén
 
 - Cookie `__Host-sid` (app en la raíz) o `__Secure-sid` (bajo `/app/<app>`, `Path=<Path>`: cada app tiene su propia
-  sesión aunque compartan dominio), `HttpOnly`, `Secure`, `SameSite=Strict`, `Max-Age` = el TTL. El valor es
+  sesión aunque compartan dominio), `HttpOnly`, `Secure`, `SameSite=Strict`, `Max-Age` = lo que queda de `SESSION_MAX`
+  (el tiempo sin uso lo lleva el almacén). El valor es
   `<id>.<firma>`: 32 bytes aleatorios y su HMAC-SHA256 con una clave derivada de `SESSION_SECRET` (≥ 32 bytes; se valida
   en tiempo constante). Rotación: el secreto nuevo en `SESSION_SECRET` y el de antes en `SESSION_SECRET_PREVIOUS`
   (solo para leer) hasta que venzan las sesiones (`SESSION_MAX`).

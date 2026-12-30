@@ -32,7 +32,8 @@ func stage5Definition(url string) string {
 		{"name": "ultimo", "type": "rollup", "model": "ventas.orders", "field": "customer_id", "agg": "max", "of": "total"},
 		{"name": "sin", "type": "rollup", "model": "ventas.nada", "field": "x", "agg": "count"},
 		{"name": "puntaje", "type": "tag", "tag": {"url": "` + url + `/{{name}}", "headers": {"Authorization": "{{auth.Authorization}}"}, "result": "score"}},
-		{"name": "caido", "type": "tag", "tag": {"url": "` + url + `/falla", "result": "score", "default": -1}}
+		{"name": "caido", "type": "tag", "tag": {"url": "` + url + `/falla", "result": "score", "default": -1}},
+		{"name": "ficha", "type": "template", "template": "Nombre: {{name|upper}}"}
 	],
 	"expiration": {"behavior": "vencer", "days": 3, "field": "created_at"},
 	"processes": [
@@ -111,6 +112,9 @@ func TestCalculated(t *testing.T) {
 	}
 	if len(list.Result) != 2 || list.Result[0].Num("pagado") != 15 || list.Result[1].Num("pagado") != 0 || list.Result[1]["ultimo"] != nil || calls != 1 {
 		t.Errorf("lista: %v", list.Result)
+	}
+	if item.Result["ficha"] != "Nombre: ANA" || list.Result[0]["ficha"] != "Nombre: ANA" {
+		t.Errorf("template: %v, %v", item.Result["ficha"], list.Result[0]["ficha"])
 	}
 	if _, ok := list.Result[0]["puntaje"]; ok {
 		t.Error("una lista no consume las tags")
@@ -221,6 +225,10 @@ func TestValidateStage5(t *testing.T) {
 		rollup(`"model": "v.o", "field": "c", "agg": "count", "key": "secret"`):                          MSG_FIELD_HIDDEN,
 		`"calculated": [{"name": "status", "type": "rollup"}]}`:                                          MSG_CALC_NAME,
 		`"calculated": [{"name": "k", "type": "otro"}]}`:                                                 MSG_CALC_TYPE,
+		`"calculated": [{"name": "k", "type": "template", "template": "Estado: {{status|upper}}"}]}`:     "",
+		`"calculated": [{"name": "k", "type": "template"}]}`:                                             MSG_CALC_TEMPLATE,
+		`"calculated": [{"name": "k", "type": "template", "template": "{{secret}}"}]}`:                   jsql.MSG_TEMPLATE_FIELD_NOT_FOUND,
+		`"calculated": [{"name": "k", "type": "template", "template": "{{status|nada}}"}]}`:              jsql.MSG_TEMPLATE_FORMAT_UNKNOWN,
 		`"calculated": [{"name": "k", "type": "tag"}]}`:                                                  MSG_MUST_BE_OBJECT,
 		`"calculated": [{"name": "k", "type": "tag", "tag": {"url": "http://x/{{status}}"}}]}`:           "",
 		`"calculated": [{"name": "k", "type": "tag", "tag": {"url": "http://x/{{secret}}"}}]}`:           jsql.MSG_TAG_FIELD_NOT_FOUND,

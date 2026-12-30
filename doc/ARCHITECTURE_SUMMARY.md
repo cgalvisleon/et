@@ -51,9 +51,8 @@ Cada paquete de orquestación define su propia interfaz `Store` y el llamador la
 | Paquete | Métodos |
 | --- | --- |
 | `crontab`, `jia` | `Set(collection, id, ownerId, obj)`, `Get(collection, id, dest)`, `Delete(collection, id)`, `Query(query)` |
-| `envar` | `Get(name, def) (any, bool)`, `Set(name, value)` |
 
-`jwf` ya no tiene `Store`: los flujos viven en memoria y se persisten desde fuera con `WorkFlow.OnChange` / `Flow.OnChange`. `jflow` los guarda en modelos de `jsql`.
+`envar` ya no tiene `Store`: `envar.Load(values)` recibe los valores ya leídos y `envar.List()` devuelve los que hay en memoria. `jwf` ya no tiene `Store`: los flujos viven en memoria y se persisten desde fuera con `WorkFlow.OnChange` / `Flow.OnChange`. `jflow` los guarda en modelos de `jsql`.
 
 ### 3.3 Drivers auto-registrados (`jsql`)
 
@@ -101,7 +100,7 @@ Las rutas se guardan en Redis y se propagan entre réplicas por NATS (`EVENT_SET
 | `cmds.Step.RunSSH` | Ejecuta el comando localmente, igual que `RunOS` (en desuso desde el 2026-10-27). |
 | `jstore` hasta v1.0.57, motor con índices raw | Un store que solo recibe claves de `IndexRaw` puede perderlas tras dos caídas seguidas. Corregido el 2026-12-26 (sin publicar). |
 | `entity`, atributos únicos | El bloqueo que los protege vale entre réplicas solo en PostgreSQL; en los demás motores, dentro de un proceso. |
-| `dt` con `PRODUCTION=false` | El objeto no se persiste: vive solo en memoria. |
+| `dt` con `PRODUCTION=false` | No se escribe ni se lee la caché: el valor solo queda en el objeto que devuelve `Up`. |
 | `et` en memoria | `neg`, `not_in` e `is_not` con un valor nil dan `true` (en SQL, `NULL <> x` no es verdadero). |
 
 Resuelto el 2026-10-27 (fase 0 del plan de estabilidad, `spec.md` en la raíz): `jia` con los argumentos de `Store.Get`/`Delete` invertidos; `validator` (`Min`/`Max` con 0 o negativos, `Pattern` compilado una vez y sin pánico); `jwsp.SendReplyVideoMessageByURL` (ahora recibe `messageID`); `utility.More` eliminado; `resilience.Run` síncrono; `event.Log` respeta el canal; `utility.ValidStr`/`ValidIn` excluyen la lista.

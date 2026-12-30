@@ -9,48 +9,29 @@ import (
 )
 
 /**
-* getValueConfig
-* @param name string
-* @return interface{}, bool
-**/
-func getValueConfig(name string) (interface{}, bool) {
-	_mu.RLock()
-	result, exists := _config[name]
-	_mu.RUnlock()
-	return result, exists
-}
-
-/**
-* Get
+* Get: returns a variable from memory or, the first time, from the environment; the name is read in uppercase
 * @param name string, def interface{}
-* @return interface{}
+* @return interface{} (def if it is empty)
 **/
 func Get(name string, def interface{}) interface{} {
 	name = strings.ToUpper(name)
-	result, exists := getValueConfig(name)
-	if exists {
-		return result
+	result, exists := config.getValue(name)
+	if !exists {
+		result = os.Getenv(name)
+		config.setValue(name, result)
 	}
 
-	result = os.Getenv(name)
-	if _store != nil {
-		value, exists := _store.Get(name, def)
-		if !exists {
-			setValueConfig(name, result)
-			_store.Set(name, result)
-		} else {
-			result = value
-		}
+	if result == nil || result == "" {
+		return def
 	}
 
-	setValueConfig(name, result)
 	return result
 }
 
 /**
-* GetStr
+* GetStr: returns a variable as a string
 * @param name, def string
-* @return string
+* @return string (def if it is empty)
 **/
 func GetStr(name, def string) string {
 	result := Get(name, def)
@@ -62,9 +43,9 @@ func GetStr(name, def string) string {
 }
 
 /**
-* GetInt
+* GetInt: returns a variable as an int
 * @param name string, def int
-* @return int
+* @return int (def if it is empty or is not a number)
 **/
 func GetInt(name string, def int) int {
 	result := GetStr(name, strconv.Itoa(def))
@@ -77,9 +58,9 @@ func GetInt(name string, def int) int {
 }
 
 /**
-* GetInt64
+* GetInt64: returns a variable as an int64
 * @param name string, def int64
-* @return int64
+* @return int64 (def if it is empty or is not a number)
 **/
 func GetInt64(name string, def int64) int64 {
 	result := GetStr(name, strconv.FormatInt(def, 10))
@@ -92,9 +73,9 @@ func GetInt64(name string, def int64) int64 {
 }
 
 /**
-* GetFloat
+* GetFloat: returns a variable as a float64
 * @param name string, def float64
-* @return float64
+* @return float64 (def if it is empty or is not a number)
 **/
 func GetFloat(name string, def float64) float64 {
 	result := GetStr(name, strconv.FormatFloat(def, 'f', -1, 64))
@@ -107,9 +88,9 @@ func GetFloat(name string, def float64) float64 {
 }
 
 /**
-* GetBool
+* GetBool: returns a variable as a bool
 * @param name string, def bool
-* @return bool
+* @return bool (def if it is empty or is not a boolean)
 **/
 func GetBool(name string, def bool) bool {
 	result := GetStr(name, strconv.FormatBool(def))
@@ -122,59 +103,64 @@ func GetBool(name string, def bool) bool {
 }
 
 /**
-* GetDuration
+* GetDuration: returns a variable as a duration; a number without unit is taken as seconds (30 = 30s)
 * @param name string, def time.Duration
-* @return time.Duration
+* @return time.Duration (def if it is empty or is not a duration)
 **/
 func GetDuration(name string, def time.Duration) time.Duration {
-	result := GetStr(name, def.String())
+	result := strings.TrimSpace(GetStr(name, def.String()))
+	if _, err := strconv.ParseFloat(result, 64); err == nil {
+		result += "s"
+	}
+
 	val, err := time.ParseDuration(result)
 	if err != nil {
 		return def
 	}
+
 	return val
 }
 
 /**
-* Str
+* Str: returns a variable as a string
 * @param name string
-* @return string
+* @return string ("" if it is empty)
 **/
 func Str(name string) string {
 	return GetStr(name, "")
 }
 
 /**
-* Int
+* Int: returns a variable as an int
 * @param name string
-* @return int
+* @return int (0 if it is empty or is not a number)
 **/
 func Int(name string) int {
 	return GetInt(name, 0)
 }
 
 /**
-* Int64
+* Int64: returns a variable as an int64
 * @param name string
-* @return int64
+* @return int64 (0 if it is empty or is not a number)
 **/
 func Int64(name string) int64 {
 	return GetInt64(name, 0)
 }
 
 /**
-* Number
+* Float: returns a variable as a float64
 * @param name string
-* @return float64
+* @return float64 (0 if it is empty or is not a number)
 **/
 func Float(name string) float64 {
 	return GetFloat(name, 0)
 }
 
 /**
-* Bool
+* Bool: returns a variable as a bool
 * @param name string
-* @return bool
+* @return bool (false if it is empty or is not a boolean)
 **/
 func Bool(name string) bool {
 	return GetBool(name, false)

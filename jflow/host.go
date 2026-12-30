@@ -40,7 +40,7 @@ type Hooks struct {
 	Resources func(config, saved et.Json) error
 	// BeforeInsert: dentro de la transacción que crea un flujo (asignarlo a su tenant…)
 	BeforeInsert func(tx *jsql.Tx, row et.Json) error
-	// Module: revisa el module_id de un flujo al crearlo o al cambiárselo (vacío: de la app en general)
+	// Module: revisa el module_id de un flujo, un paso o un script al crearlo o al cambiárselo (vacío: de la app en general)
 	Module func(moduleId string) error
 	// Changed: un flujo se creó, cambió o se borró
 	Changed func(row et.Json)

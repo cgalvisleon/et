@@ -69,7 +69,9 @@ Los paquetes de infraestructura (`cache`, `event`, `jsql`) leen su configuració
 - Modo sesión de `frontend` (v1.0.56, F-87): el navegador guarda una cookie firmada `HttpOnly` en vez del token, y los eventos de NATS le llegan por SSE (ver «Modo sesión» más abajo). El modo por omisión (`token`) no cambia.
 - `ettp/v2` (v1.0.56): el gateway reenvía cada `Set-Cookie` una vez (antes, dos) y ya no corta un stream de eventos (`text/event-stream`) al cumplirse sus plazos.
 - **Seguridad** (v1.0.57): la lista `Deny` del proxy de `frontend` se podía saltar con una ruta de doble codificación (`%2561uth`). Si usas `Deny` con la v1.0.56, actualiza.
-- Arreglos sin publicar: `jstore` podía perder las claves de un índice raw tras dos caídas seguidas, en un store de un motor que solo recibe claves de índice (versiones publicadas hasta v1.0.57); `jwt.RenewToken` devuelve un error con un token vencido o borrado en vez de un pánico, y conserva el tenant y el rol; `dt.GetObject` lee cualquier valor guardado, no solo `[]byte`; una instancia de `jwf` que falla muestra `FAILED` y su error a la vez.
+- Arreglos sin publicar: `jstore` podía perder las claves de un índice raw tras dos caídas seguidas, en un store de un motor que solo recibe claves de índice (versiones publicadas hasta v1.0.57); `jwt.RenewToken` devuelve un error con un token vencido o borrado en vez de un pánico, y conserva el tenant y el rol; `dt` lee cada tipo como se guardó e informa si no pudo guardar (`Up` ahora devuelve `(*Object, error)`; ya no existen `GetObject` ni `Object.ToString`); una instancia de `jwf` que falla muestra `FAILED` y su error a la vez.
+- Sin publicar, `envar`: `Load` recibe ahora un mapa que reemplaza los valores en memoria, así que se llama al arrancar, antes de cualquier `Set*` o `Arg*`; `List` devuelve los valores en memoria; ya no existen la interfaz `Store` ni `GetConfig`; `Get` devuelve su valor por omisión si la variable no existe o está vacía; `GetDuration` toma como segundos un número sin unidad (`SHUTDOWN_DELAY=30`).
+- Sin publicar, `jflow`: los pasos y los scripts pueden cambiar su `module_id`, que se revisa con `Hooks.Module`; `RunFlowByTag` devuelve un error si el flujo no tiene Dispatcher (`flow:dispacher:trigger`). `jsql` en PostgreSQL: crear una base que otro proceso acaba de crear ya no es un error.
 - Sin publicar (F-92): `entity` (nuevo): registros de un modelo `jsql` con atributos, condiciones, estados, comportamientos, atributos calculados, vencimiento y procesos de plugins definidos como datos (ver «Entidades del negocio» más abajo). También `jflow.Store.CallFlow` (corre otro flujo desde un acceso del host, con la cadena de llamadas) y `DB.ForgetModel` de `jsql` (quita un modelo de la memoria sin tocar su tabla).
 
 ## Paquetes
@@ -85,7 +87,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 | `entity` | `Normalize`, `ModelOf(definition)`, `Validate(definition, model)` → `Report`; `New(name, version, definition, model)` → `Entity` (`Check`, `CheckDo`, `Sample`, `View`, `Flow`, `Params`, `Open`); `DefineHistory`; `RelatedModels`; `Records` (`Create`, `Update`, `Delete`, `Do`, `Get`, `Query`, `History`, `Processes`, `CountExpired`, `Expired`, `Expire`); `InvalidError` con un `Failure` por regla incumplida | `leads.Do(id, "win", params, actor)` |
 | `mem` | `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `Delete`, `Exists`, `Keys`, `Clear` | `mem.Set("k", "v", time.Minute)` |
 | `ephemeral` | `NewInstance(expiration)`, `Set`, `Get`, `Del` | `e := ephemeral.NewInstance(time.Minute)` |
-| `dt` | `Up(key, data)`, `Get(key).Json()`, `GetObject`, `Drop` | `dt.Up("cfg", et.Json{"a": 1})` |
+| `dt` | `Up(key, value)` → `(*Object, error)`, `Get(key)` + el método del tipo guardado (`Json`, `Item`, `Int`, `Time`…), `Drop` | `_, err := dt.Up("cfg", et.Json{"a": 1})` |
 | `race` | `NewValue(v)`, `Get`, `Set`, `Int`, `Increase`, `Map`, `Range` | `c := race.NewValue(0); c.Increase(1)` |
 
 ### HTTP y RPC
@@ -108,7 +110,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 
 | Paquete | API pública | Ejemplo |
 | --- | --- | --- |
-| `cache` | `Load`, `LoadTo(Params)` (una conexión propia), `Set`, `Get`, `GetStr`, `GetInt`, `GetJson`, `GetObject`, `SetObject`, `Delete`, `DeleteByPrefix`, `Incr`, `Exists`, `Expire`, `LPush`, `LRange`, `ObjectSet`/`ObjectGet`, `CollectionPut`/`CollectionFind` | `v, ok, err := cache.Get("key", "")` |
+| `cache` | `Load`, `LoadTo(Params)` (una conexión propia), `Set`, `SetText` (informa el fallo), `Get`, `GetStr`, `GetInt`, `GetJson`, `GetObject`, `SetObject`, `Delete`, `DeleteByPrefix`, `Incr`, `Exists`, `Expire`, `LPush`, `LRange`, `ObjectSet`/`ObjectGet`, `CollectionPut`/`CollectionFind` | `v, ok, err := cache.Get("key", "")` |
 | `event` | `Load`, `LoadTo(Params)` (una conexión propia), `Publish`, `Subscribe`, `Queue`, `Stack`, `Source`, `On`, `Unsubscribe`, `SubscribeWith`, `QueueWith`, `StackWith` (por clave: varios oyentes por canal), `UnsubscribeKey`, `HasKey`, `Close` | `event.Publish("user:created", data)` |
 | `graph` | `Load()` → `Conn` (`HealthCheck`, `Close`) | `conn, _ := graph.Load()` |
 | `queue` | `New[T](size, maxEvents, period, handler)`, `Push`, `Len`, `Close` | `q.Push(item)` |
@@ -150,7 +152,7 @@ Cada tabla lista la API pública principal de cada paquete. `go doc github.com/c
 
 | Paquete | API pública | Ejemplo |
 | --- | --- | --- |
-| `envar` | `GetStr`, `GetInt`, `GetInt64`, `GetBool`, `GetFloat`, `GetDuration`, `Set*`, `Arg*`, `Validate` | `port := envar.GetInt("PORT", 3000)` |
+| `envar` | `GetStr`, `GetInt`, `GetInt64`, `GetBool`, `GetFloat`, `GetDuration`, `Set*`, `Arg*`, `Load`, `List`, `Validate` | `port := envar.GetInt("PORT", 3000)` |
 | `logs` | `Info`, `Infof`, `Debug`, `Warn`, `Alert`, `Alertf`, `Error`, `Errorf`, `Fatal`, `Panic` | `logs.Errorf("failed: %v", err)` |
 | `stdrout`, `color` | `Printl`, `Traces`, `SetStdout`; `Red`, `Green`, `Yellow`, `Blue`… | `fmt.Println(color.Green("ok"))` |
 | `validator` | `New()`, `Field`, `Required`, `NotEmpty`, `Min`, `Max`, `Between`, `MinLength`, `MaxLength`, `Pattern`, `Values`, `IsEmail`, `IsPhone`, `IsMobile`, `IsName`, `IsText`, `IsUrl`, `IsUuid`, `IsDate`, `IsSlug`, `IsIdentifier`, `IsTableName`, `NoSqlInjection`, `NoCode`, `Strict`, `IsSQL`, `IsCode`, `Validate`, `ValidateFields`, `ByJson`, `ToJson`, `Wrapper` (goja) | `validator.New().Field("email").Required().IsEmail().Validate(body)` |
@@ -782,7 +784,7 @@ hits, _ := index.Search(ctx, tenantId, projectId, "reset the router", 5, 0.3, em
 | `graph` | `NEO4J_HOST`, `NEO4J_USER`, `NEO4J_PASSWORD` |
 | `claim` | `SECRET` (obligatorio: sin él el proceso termina) |
 | `jia`, `ia` | `OPENAI_API_KEY` (`ia.LoadIndex` no la necesita); `ia` además `IA_EMBEDDING_MODEL`, `IA_CHAT_MODEL`, `IA_CHUNK_SIZE`, `IA_CHUNK_OVERLAP`, `IA_TOP_K` |
-| `dt` | `PRODUCTION` (`true` guarda en Redis) |
+| `dt` | `PRODUCTION` (`true`, por defecto, escribe y lee la caché; `false` ninguna de las dos), `CACHE_DURATION` (`5m`) |
 | `jwf`, `jsql` | `MAX_AUDIT_LOG` (1000) |
 | `validator` | `LANG` |
 | `middleware` | `TELEMETRY_FORMAT` (`text` en una terminal, `json` en otro caso, `off`), `TELEMETRY_LOG` (`all`, `errors`), `LATENCY_LIMIT` (1000 ms, `WARN` por encima), `REQUESTS_LIMIT` (400 por segundo por método y ruta) |

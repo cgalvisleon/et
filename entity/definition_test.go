@@ -80,6 +80,11 @@ func TestValidateOk(t *testing.T) {
 	if definition["history"] != true {
 		t.Fatal("history must be on by default")
 	}
+	// El atributo de una llave puede llamarse como un campo del motor
+	linked := Validate(parse(t, `{"attributes": [{"name": "code", "type_data": "text", "required": true, "link": "keys"}]}`), testModel())
+	if len(linked.Errors) > 0 {
+		t.Fatalf("linked %v", linked.Errors)
+	}
 }
 
 /**

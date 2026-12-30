@@ -10,7 +10,7 @@ import (
 // APP_ID: la columna de la app dueña de un flujo o de un recurso en el formato de core-studio (compose.go)
 const APP_ID = "app_id"
 
-// MODULE_ID: la columna del módulo de la app al que pertenece un flujo, un paso o una ejecución (opcional: vacío, de la
+// MODULE_ID: la columna del módulo de la app al que pertenece un flujo, un paso, un script o una ejecución (opcional: vacío, de la
 // app en general)
 const MODULE_ID = "module_id"
 

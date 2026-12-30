@@ -960,6 +960,7 @@ type Tx struct {
 	Id           string    `json:"id"`
 	Status       string    `json:"status"`
 	Tx           *sql.Tx   `json:"-"`
+	onCommits    []func()  `json:"-"`
 }
 
 /**
@@ -1033,8 +1034,21 @@ func (s *Tx) commit() error {
 	}
 
 	s.setStatus(TxStatusCommitted)
+	fns := s.onCommits
+	s.onCommits = nil
+	for _, fn := range fns {
+		fn()
+	}
 
 	return nil
+}
+
+/**
+* onCommit: Adds a function to run after the commit; a rollback discards it
+* @param fn func()
+**/
+func (s *Tx) onCommit(fn func()) {
+	s.onCommits = append(s.onCommits, fn)
 }
 
 /**
@@ -1052,6 +1066,7 @@ func (s *Tx) rollback() error {
 	}
 
 	s.setStatus(TxStatusRolledBack)
+	s.onCommits = nil
 
 	return nil
 }

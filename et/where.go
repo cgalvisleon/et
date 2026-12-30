@@ -32,7 +32,7 @@ const (
 )
 
 /**
-* String
+* String: The kind of join as text ("inner", "left", "right", "full").
 * @return string
 **/
 func (j JoinType) String() string {
@@ -117,8 +117,8 @@ func (s *Wheres) IsDebug() *Wheres {
 }
 
 /**
-* ToJson
-* @return Json
+* ToJson: The query as a Json, with its conditions, selects, order and result.
+* @return Json, error
 **/
 func (s *Wheres) ToJson() (Json, error) {
 	bt, err := json.Marshal(s)
@@ -136,7 +136,7 @@ func (s *Wheres) ToJson() (Json, error) {
 }
 
 /**
-* Add
+* Add: Adds a condition; one without connector after the first is joined with AND.
 * @param condition *Condition
 * @return *Wheres
 **/
@@ -150,7 +150,7 @@ func (s *Wheres) Add(condition *Condition) *Wheres {
 }
 
 /**
-* Where
+* Where: Adds a condition (same as Add).
 * @param condition *Condition
 * @return *Wheres
 **/
@@ -159,7 +159,7 @@ func (s *Wheres) Where(condition *Condition) *Wheres {
 }
 
 /**
-* And
+* And: Adds a condition joined with AND.
 * @param condition *Condition
 * @return *Wheres
 **/
@@ -169,7 +169,7 @@ func (s *Wheres) And(condition *Condition) *Wheres {
 }
 
 /**
-* Or
+* Or: Adds a condition joined with OR.
 * @param condition *Condition
 * @return *Wheres
 **/
@@ -179,7 +179,7 @@ func (s *Wheres) Or(condition *Condition) *Wheres {
 }
 
 /**
-* Select
+* Select: Adds the fields to return: "field", "field->key" or "field:as"; without any, all of them.
 * @param fields ...string
 * @return *Wheres
 **/
@@ -194,7 +194,8 @@ func (s *Wheres) Select(fields ...string) *Wheres {
 }
 
 /**
-* join
+* join: Adds a join with the rows to under the alias as; an empty to is ignored. keys gives the right field of
+* each left one, both with their alias in lowercase ({"a.id": "b.user_id"}).
 * @param to []Json, as string, keys map[string]string, joinType JoinType
 * @return *Wheres
 **/
@@ -217,7 +218,7 @@ func (s *Wheres) join(to []Json, as string, keys map[string]string, joinType Joi
 }
 
 /**
-* Join
+* Join: Inner join with to: only the rows with a match on both sides (keys as in join).
 * @param to []Json, as string, keys map[string]string
 * @return *Wheres
 **/
@@ -226,7 +227,7 @@ func (s *Wheres) Join(to []Json, as string, keys map[string]string) *Wheres {
 }
 
 /**
-* LeftJoin
+* LeftJoin: Left join with to: every left row, with or without a match (keys as in join).
 * @param to []Json, as string, keys map[string]string
 * @return *Wheres
 **/
@@ -235,7 +236,7 @@ func (s *Wheres) LeftJoin(to []Json, as string, keys map[string]string) *Wheres 
 }
 
 /**
-* RightJoin
+* RightJoin: Right join with to: every row of to, with or without a match (keys as in join).
 * @param to []Json, as string, keys map[string]string
 * @return *Wheres
 **/
@@ -244,7 +245,7 @@ func (s *Wheres) RightJoin(to []Json, as string, keys map[string]string) *Wheres
 }
 
 /**
-* FullJoin
+* FullJoin: Full join with to: the rows of both sides, with or without a match (keys as in join).
 * @param to []Json, as string, keys map[string]string
 * @return *Wheres
 **/
@@ -253,7 +254,7 @@ func (s *Wheres) FullJoin(to []Json, as string, keys map[string]string) *Wheres 
 }
 
 /**
-* Hidden
+* Hidden: Adds the fields to leave out of the rows.
 * @param fields ...string
 * @return *Wheres
 **/
@@ -268,7 +269,7 @@ func (s *Wheres) Hidden(fields ...string) *Wheres {
 }
 
 /**
-* Asc
+* Asc: Orders by field, ascending; it is added to the previous orders.
 * @param field string
 * @return *Wheres
 **/
@@ -278,7 +279,7 @@ func (s *Wheres) Asc(field string) *Wheres {
 }
 
 /**
-* Desc
+* Desc: Orders by field, descending; it is added to the previous orders.
 * @param field string
 * @return *Wheres
 **/
@@ -288,8 +289,8 @@ func (s *Wheres) Desc(field string) *Wheres {
 }
 
 /**
-* Order
-* @param field string
+* Order: Orders by field, ascending when asc is true and descending when not.
+* @param field string, asc bool
 * @return *Wheres
 **/
 func (s *Wheres) Order(field string, asc bool) *Wheres {
@@ -300,7 +301,7 @@ func (s *Wheres) Order(field string, asc bool) *Wheres {
 }
 
 /**
-* Limit
+* Limit: Returns the given page (1-based) of rows records; rows 0 is no limit.
 * @param page int, rows int
 * @return *Wheres
 **/
@@ -315,7 +316,8 @@ func (s *Wheres) Limit(page int, rows int) *Wheres {
 }
 
 /**
-* addItem: Applies select/hidden transforms and appends item to Result without limit check.
+* addItem: Adds a row to Result with its hidden and selected fields applied, without checking the limit; a selected list
+* of objects gives one row per object.
 * @param item Json
 **/
 func (s *Wheres) addItem(item Json) {
@@ -341,7 +343,7 @@ func (s *Wheres) addItem(item Json) {
 }
 
 /**
-* AddResult: Adds item to the result; next is false when the limit is reached
+* AddResult: Adds a row to Result; next is false when the limit is reached.
 * @param item Json
 * @return next bool
 **/
@@ -367,7 +369,7 @@ func (s *Wheres) AdddResult(item Json) (next bool) {
 }
 
 /**
-* sortResult: Sorts Result in-place using OrderBy fields.
+* sortResult: Sorts Result in place by the OrderBy fields.
 **/
 func (s *Wheres) sortResult() {
 	if len(s.OrderBy) == 0 || len(s.Result) == 0 {
@@ -392,7 +394,7 @@ func (s *Wheres) sortResult() {
 }
 
 /**
-* All
+* All: Runs the query and returns its rows; their fields carry the alias of their source in lowercase ("a.name").
 * @return []Json
 **/
 func (s *Wheres) All() []Json {
@@ -489,7 +491,7 @@ func (s *Wheres) One(idx int) Json {
 }
 
 /**
-* First
+* First: The first row of the query; an empty Json when there are none.
 * @return Json
 **/
 func (s *Wheres) First() Json {
@@ -497,7 +499,7 @@ func (s *Wheres) First() Json {
 }
 
 /**
-* Last
+* Last: The last row of the query; an empty Json when there are none.
 * @return Json
 **/
 func (s *Wheres) Last() Json {
@@ -515,8 +517,8 @@ type Source struct {
 }
 
 /**
-* Next
-* @return (Json, bool)
+* Next: The next row, and false when there are no more.
+* @return Json, bool
 **/
 func (s *Source) Next() (Json, bool) {
 	if s.pos >= len(s.data) {
@@ -528,7 +530,7 @@ func (s *Source) Next() (Json, bool) {
 }
 
 /**
-* As
+* As: The alias of the source.
 * @return string
 **/
 func (s *Source) As() string {
@@ -536,7 +538,7 @@ func (s *Source) As() string {
 }
 
 /**
-* Add
+* Add: Appends a row.
 * @param item Json
 **/
 func (s *Source) Add(item Json) {
@@ -544,7 +546,7 @@ func (s *Source) Add(item Json) {
 }
 
 /**
-* Data
+* Data: The row at index (0-based); an empty Json when out of range.
 * @param index int
 * @return Json
 **/
@@ -556,7 +558,7 @@ func (s *Source) Data(index int) Json {
 }
 
 /**
-* LimitRows
+* LimitRows: The default page size, 1000 when it is not set.
 * @return int
 **/
 func (s *Source) LimitRows() int {
@@ -584,9 +586,9 @@ func From(items []Json, as ...string) *Wheres {
 }
 
 /**
-* getField
+* getField: Reads a selected field "a->b:as": its path and its alias (the field itself when it has none).
 * @param field string
-* @return keys []string, as string
+* @return []string, string
 **/
 func getField(field string) ([]string, string) {
 	if strings.Contains(field, ":") {
@@ -597,7 +599,7 @@ func getField(field string) ([]string, string) {
 }
 
 /**
-* selects
+* selects: A new Json with only the fields, each under its alias; the missing and null ones are left out.
 * @param fields []string, object Json
 * @return Json
 **/
@@ -615,7 +617,7 @@ func selects(fields []string, object Json) Json {
 }
 
 /**
-* hidden
+* hidden: A copy of object without the fields; object itself when there are none.
 * @param fields []string, object Json
 * @return Json
 **/
@@ -641,8 +643,8 @@ func hidden(fields []string, object Json) Json {
 }
 
 /**
-* MergeToKeyValue
-* @params left []Json, key string, value any
+* MergeToKeyValue: Sets key in every row of left, in place; with no rows, a new one with just that key.
+* @param left []Json, key string, value any
 * @return []Json
 **/
 func MergeToKeyValue(left []Json, key string, value any) []Json {
@@ -663,7 +665,7 @@ func MergeToKeyValue(left []Json, key string, value any) []Json {
 
 /**
 * MergeToMap: Cartesian product of left and right: one merged row per pair, the keys of left winning.
-* @params left, right []Json
+* @param left, right []Json
 * @return []Json
 **/
 func MergeToMap(left, right []Json) []Json {
@@ -681,7 +683,7 @@ func MergeToMap(left, right []Json) []Json {
 }
 
 /**
-* applyPrefix: Builds a new Json with lowercased keys and an already-lowercase prefix.
+* applyPrefix: A copy of item with its keys in lowercase and prefixed by prefix, which comes already in lowercase.
 * @param item Json, prefix string
 * @return Json
 **/
@@ -699,7 +701,7 @@ func applyPrefix(item Json, prefix string) Json {
 }
 
 /**
-* Prefixer
+* Prefixer: A copy of item with its keys in lowercase and prefixed by the alias as ("as.key").
 * @param item Json, as string
 * @return Json
 **/
@@ -708,8 +710,9 @@ func Prefixer(item Json, as string) Json {
 }
 
 /**
-* Joingy
-* @params left, right Iterator, keys map[string]string, joinType JoinType
+* Joingy: Joins two sources by keys (left field to right field) and gives a new one with the alias of left; the fields
+* carry the alias of their source in lowercase ("a.id") and keys must name them that way.
+* @param left, right Iterator, keys map[string]string, joinType JoinType
 * @return Iterator
 **/
 func Joingy(left, right Iterator, keys map[string]string, joinType JoinType) Iterator {
@@ -773,7 +776,7 @@ func Joingy(left, right Iterator, keys map[string]string, joinType JoinType) Ite
 
 /**
 * merge: A copy of left plus the keys of right that left does not have.
-* @params left, right Json
+* @param left, right Json
 * @return Json
 **/
 func merge(left, right Json) Json {
@@ -795,8 +798,8 @@ func merge(left, right Json) Json {
 }
 
 /**
-* buildKey
-* @params j Json, keys map[string]string, fromLeft bool
+* buildKey: The values of the join keys of a row as one text, to match the rows of both sides; NULL for a missing one.
+* @param j Json, keys map[string]string, fromLeft bool
 * @return string
 **/
 func buildKey(j Json, keys map[string]string, fromLeft bool) string {

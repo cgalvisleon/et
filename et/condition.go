@@ -192,7 +192,7 @@ type Value struct {
 }
 
 /**
-* Raw: Returns the underlying raw value.
+* Raw: The underlying raw value.
 * @return any
 **/
 func (v Value) Raw() any {
@@ -200,7 +200,7 @@ func (v Value) Raw() any {
 }
 
 /**
-* String: Returns the string representation of the value.
+* String: The value as text.
 * @return string
 **/
 func (v Value) String() string {
@@ -208,7 +208,7 @@ func (v Value) String() string {
 }
 
 /**
-* Is: Checks if the value is of the given type.
+* Is: Whether the value is of the given type (case insensitive).
 * @param tpData string
 * @return bool
 **/
@@ -221,7 +221,7 @@ func (v Value) Is(tpData string) bool {
 }
 
 /**
-* Fields: Returns the fields of the value.
+* Fields: The keys of the path "a->b" that a field name holds; empty when the value is not a TEXT.
 * @return []string
 **/
 func (v Value) Fields() []string {
@@ -251,9 +251,9 @@ func NewValue(v any) Value {
 }
 
 /**
-* valueType: Infers the logical type name for a raw value.
+* valueType: Infers the logical type of a raw value; the Go type name when it is none of the known ones.
 * @param v any
-* @return string
+* @return TypeData
 **/
 func valueType(v any) TypeData {
 	switch val := v.(type) {
@@ -528,7 +528,7 @@ func ToField(s string) (Field, bool) {
 }
 
 /**
-* Fld: Returns a Field.
+* Fld: The field of a reference (see ToField); a text that ToField does not read is kept as the name.
 * @param name string
 * @return Field
 **/
@@ -544,7 +544,7 @@ func Fld(name string) Field {
 }
 
 /**
-* Str: The field reference as text, as ToField reads it: [function(][source.]name[)][:as]
+* Str: The field reference as text, as ToField reads it: [function(][source.]name[)][:as].
 * @return string
 **/
 func (s Field) Str() string {
@@ -583,7 +583,7 @@ func (s Field) ValueOf(obj Json) any {
 /**
 * pathValue: The value of a path "a->b->c" in obj; nil when a key is missing. A list on the way gives the list of the
 * rest of the path in each item ("items->price" over [{price: 2}, {price: 3}] is [2, 3]), for the aggregates.
-* @param obj Json, path string
+* @param obj any, path string
 * @return any
 **/
 func pathValue(obj any, path string) any {
@@ -803,7 +803,7 @@ const (
 )
 
 /**
-* ToConnector: Reads a connector from "and"/"or"; anything else is NaC.
+* ToConnector: Reads a connector from "and"/"or" in lowercase; anything else is NaC.
 * @param s string
 * @return Connector
 **/
@@ -849,7 +849,8 @@ const (
 )
 
 /**
-* ToCondition: Converts a JSON object into a Condition.
+* ToCondition: Converts a JSON object, {field: {op: value}} or {where|and|or: {field: {op: value}}}, into a condition;
+* an unknown operator is read as eq.
 * @param params Json
 * @return *Condition, error
 **/
@@ -916,7 +917,8 @@ func ToCondition(params Json) (*Condition, error) {
 }
 
 /**
-* ToConditions: Converts a list of JSON objects into a list of Conditions; one without connector after the first is an AND (AddCondition).
+* ToConditions: Converts a list of JSON objects into a list of conditions; one without connector after the first
+* is joined with AND (AddCondition).
 * @param params []Json
 * @return []*Condition, error
 **/
@@ -933,7 +935,7 @@ func ToConditions(params []Json) ([]*Condition, error) {
 }
 
 /**
-* ToJson
+* ToJson: The condition as JSON: {field: {op: value}}, inside {and|or: ...} when it has a connector.
 * @return Json
 **/
 func (s *Condition) ToJson() Json {
@@ -955,7 +957,7 @@ func (s *Condition) ToJson() Json {
 }
 
 /**
-* And
+* And: Joins the condition to the previous one with AND.
 * @return *Condition
 **/
 func (s *Condition) And() *Condition {
@@ -964,7 +966,7 @@ func (s *Condition) And() *Condition {
 }
 
 /**
-* Or
+* Or: Joins the condition to the previous one with OR.
 * @return *Condition
 **/
 func (s *Condition) Or() *Condition {
@@ -973,8 +975,8 @@ func (s *Condition) Or() *Condition {
 }
 
 /**
-* condition
-* @param field, value interface{}, op string
+* condition: Builds a condition without a connector.
+* @param field, value interface{}, op Operator
 * @return *Condition
 **/
 func condition(field, value interface{}, op Operator) *Condition {
@@ -987,18 +989,18 @@ func condition(field, value interface{}, op Operator) *Condition {
 }
 
 /**
-* Where
+* Where: Condition field = value, the first of a list (same as Eq).
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func Where(field, value interface{}) *Condition {
 	return condition(field, value, EQ)
 }
 
 /**
-* And
-* @param field, operator Operator, value interface{}
-* @return Condition
+* And: Condition with the given operator, joined to the previous one with AND.
+* @param field interface{}, operator Operator, value interface{}
+* @return *Condition
 **/
 func And(field interface{}, operator Operator, value interface{}) *Condition {
 	result := condition(field, value, operator)
@@ -1007,9 +1009,9 @@ func And(field interface{}, operator Operator, value interface{}) *Condition {
 }
 
 /**
-* Or
-* @param field, operator Operator, value interface{}
-* @return Condition
+* Or: Condition with the given operator, joined to the previous one with OR.
+* @param field interface{}, operator Operator, value interface{}
+* @return *Condition
 **/
 func Or(field interface{}, operator Operator, value interface{}) *Condition {
 	result := condition(field, value, operator)
@@ -1018,63 +1020,63 @@ func Or(field interface{}, operator Operator, value interface{}) *Condition {
 }
 
 /**
-* Eq
+* Eq: Condition field = value.
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func Eq(field, value interface{}) *Condition {
 	return condition(field, value, EQ)
 }
 
 /**
-* Neg
+* Neg: Condition field != value.
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func Neg(field, value interface{}) *Condition {
 	return condition(field, value, NEG)
 }
 
 /**
-* Less
+* Less: Condition field < value.
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func Less(field, value interface{}) *Condition {
 	return condition(field, value, LESS)
 }
 
 /**
-* LessEq
+* LessEq: Condition field <= value.
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func LessEq(field, value interface{}) *Condition {
 	return condition(field, value, LESS_EQ)
 }
 
 /**
-* More
+* More: Condition field > value.
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func More(field, value interface{}) *Condition {
 	return condition(field, value, MORE)
 }
 
 /**
-* MoreEq
+* MoreEq: Condition field >= value.
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func MoreEq(field, value interface{}) *Condition {
 	return condition(field, value, MORE_EQ)
 }
 
 /**
-* Like
+* Like: Condition field like value, case insensitive: % (or *) is any text and _ one character (see MatchLike).
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func Like(field, value interface{}) *Condition {
 	return condition(field, value, LIKE)
@@ -1084,79 +1086,79 @@ func Like(field, value interface{}) *Condition {
 * Search: Text search condition: value is a text with the web syntax (words, "phrase", -excluded, or; see ToSearch)
 * or {"text": "…", "lang": "en"} with the lang of the search (SearchValue).
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func Search(field, value interface{}) *Condition {
 	return condition(field, value, SEARCH)
 }
 
 /**
-* In
+* In: Condition field in the list of values.
 * @param field string, value []interface{}
-* @return Condition
+* @return *Condition
 **/
 func In(field string, value []interface{}) *Condition {
 	return condition(field, value, IN)
 }
 
 /**
-* NotIn
+* NotIn: Condition field not in the list of values.
 * @param field string, value []interface{}
-* @return Condition
+* @return *Condition
 **/
 func NotIn(field string, value []interface{}) *Condition {
 	return condition(field, value, NOT_IN)
 }
 
 /**
-* Is
+* Is: Condition field is value; unlike Eq, nil is equal to nil.
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func Is(field, value interface{}) *Condition {
 	return condition(field, value, IS)
 }
 
 /**
-* IsNot
+* IsNot: Condition field is not value; unlike Neg, nil is equal to nil.
 * @param field, value interface{}
-* @return Condition
+* @return *Condition
 **/
 func IsNot(field, value interface{}) *Condition {
 	return condition(field, value, IS_NOT)
 }
 
 /**
-* Null
+* Null: Condition field is null.
 * @param field string
-* @return Condition
+* @return *Condition
 **/
 func Null(field string) *Condition {
 	return condition(field, nil, NULL)
 }
 
 /**
-* NotNull
+* NotNull: Condition field is not null.
 * @param field string
-* @return Condition
+* @return *Condition
 **/
 func NotNull(field string) *Condition {
 	return condition(field, nil, NOT_NULL)
 }
 
 /**
-* Between
-* @param field string, min any, max any
-* @return Condition
+* Between: Condition field between min and max, both included.
+* @param field string, min, max any
+* @return *Condition
 **/
 func Between(field string, min, max any) *Condition {
 	return condition(field, BetweenValue{Min: min, Max: max}, BETWEEN)
 }
 
 /**
-* NotBetween
-* @param field string, min any, max any
-* @return Condition
+* NotBetween: Condition field outside the range min to max.
+* @param field string, min, max any
+* @return *Condition
 **/
 func NotBetween(field string, min, max any) *Condition {
 	return condition(field, BetweenValue{Min: min, Max: max}, NOT_BETWEEN)
@@ -1169,7 +1171,7 @@ func NotBetween(field string, min, max any) *Condition {
 type WheRes []*Condition
 
 /**
-* ToWheRes
+* ToWheRes: Converts a list of JSON objects into a WheRes, with the connectors as they came.
 * @param params []Json
 * @return WheRes, error
 **/
@@ -1186,7 +1188,7 @@ func ToWheRes(params []Json) (WheRes, error) {
 }
 
 /**
-* Len
+* Len: How many conditions the list has.
 * @return int
 **/
 func (s WheRes) Len() int {
@@ -1194,7 +1196,7 @@ func (s WheRes) Len() int {
 }
 
 /**
-* Add
+* Add: Appends a condition as it is.
 * @param condition *Condition
 **/
 func (s *WheRes) Add(condition *Condition) {
@@ -1202,7 +1204,7 @@ func (s *WheRes) Add(condition *Condition) {
 }
 
 /**
-* ToJson
+* ToJson: The conditions as a list of JSON objects.
 * @return []Json
 **/
 func (s WheRes) ToJson() []Json {
@@ -1215,7 +1217,7 @@ func (s WheRes) ToJson() []Json {
 }
 
 /**
-* AddCondition: Appends a condition to the conditions list.
+* AddCondition: Appends a condition to the list; one without connector after the first is joined with AND, a nil one is ignored.
 * @param conditions []*Condition, cond *Condition
 * @return []*Condition
 **/
@@ -1233,7 +1235,8 @@ func AddCondition(conditions []*Condition, cond *Condition) []*Condition {
 }
 
 /**
-* ToWhere
+* ToWhere: Conditions in any form (a *Condition, a list of them, a WheRes, JSON objects) as a list of JSON objects;
+* an object gives one condition per key, where first; nil for anything else.
 * @param cond any
 * @return []Json
 **/

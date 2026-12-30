@@ -25,7 +25,7 @@ type entity struct {
 	deleted     *string
 	view        func(row et.Json) et.Json
 	statuses    []string
-	module      bool // si el module_id se cambia al actualizar (solo los flujos)
+	module      bool // si el module_id se cambia al actualizar (los flujos, los pasos y los scripts)
 }
 
 /**

@@ -28,25 +28,30 @@ func clampExpiration(d time.Duration) time.Duration {
 }
 
 /**
-* SetCtx
-* @params ctx context.Context, key string, val string, expiration time.Duration
-* @return string
+* setText: Stores val under key; an error if the cache is not loaded or Redis fails
+* @param ctx context.Context, key string, val string, expiration time.Duration
+* @return error
 **/
-func SetCtx(ctx context.Context, key, val string, expiration time.Duration) string {
+func setText(ctx context.Context, key, val string, expiration time.Duration) error {
 	if local != nil {
 		local.set(key, val, clampExpiration(expiration))
-		return val
+		return nil
 	}
 
 	if conn == nil {
-		return val
+		return errors.New(msg.MSG_NOT_CACHE_SERVICE)
 	}
 
-	err := conn.Set(ctx, key, val, clampExpiration(expiration)).Err()
-	if err != nil {
-		return val
-	}
+	return conn.Set(ctx, key, val, clampExpiration(expiration)).Err()
+}
 
+/**
+* SetCtx: Stores val under key; a failure is not reported (see SetText)
+* @param ctx context.Context, key string, val string, expiration time.Duration
+* @return string
+**/
+func SetCtx(ctx context.Context, key, val string, expiration time.Duration) string {
+	_ = setText(ctx, key, val, expiration)
 	return val
 }
 

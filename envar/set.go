@@ -8,33 +8,21 @@ import (
 )
 
 /**
-* setValueConfig
+* setEnvar: sets a variable in the environment and in memory; the name is kept in uppercase
 * @param name string, value interface{}
 * @return void
-**/
-func setValueConfig(name string, value interface{}) {
-	_mu.Lock()
-	_config[name] = value
-	_mu.Unlock()
-}
-
-/**
-* setEnvar
-* @param name string, value interface{}
-* @return error
 **/
 func setEnvar(name string, value interface{}) {
 	name = strings.ToUpper(name)
 	val := fmt.Sprintf("%v", value)
 	os.Setenv(name, val)
-
-	setValueConfig(name, value)
+	config.setValue(name, value)
 }
 
 /**
-* SetStrByArg
+* SetStrByArg: sets the variable name with the flag arg, only if the flag came in the command line
 * @param arg, name, def string
-* @return string
+* @return string (def without the flag)
 **/
 func SetStrByArg(arg, name, def string) string {
 	val, ok := ArgStr(arg, def)
@@ -46,9 +34,9 @@ func SetStrByArg(arg, name, def string) string {
 }
 
 /**
-* SetIntByArg
+* SetIntByArg: sets the variable name with the int of the flag arg, only if it came in the command line
 * @param arg, name string, def int
-* @return int
+* @return int (def without a valid flag)
 **/
 func SetIntByArg(arg, name string, def int) int {
 	val, ok := ArgInt(arg, def)
@@ -60,9 +48,9 @@ func SetIntByArg(arg, name string, def int) int {
 }
 
 /**
-* SetInt64ByArg
+* SetInt64ByArg: sets the variable name with the int64 of the flag arg, only if it came in the command line
 * @param arg, name string, def int64
-* @return int64
+* @return int64 (def without a valid flag)
 **/
 func SetInt64ByArg(arg, name string, def int64) int64 {
 	val, ok := ArgInt64(arg, def)
@@ -74,9 +62,9 @@ func SetInt64ByArg(arg, name string, def int64) int64 {
 }
 
 /**
-* SetBoolByArg
+* SetBoolByArg: sets the variable name with the bool of the flag arg, only if it came in the command line
 * @param arg, name string, def bool
-* @return bool
+* @return bool (def without a valid flag)
 **/
 func SetBoolByArg(arg, name string, def bool) bool {
 	val, ok := ArgBool(arg, def)
@@ -88,9 +76,9 @@ func SetBoolByArg(arg, name string, def bool) bool {
 }
 
 /**
-* Set
+* Set: sets a variable, stored as text
 * @param name string, value interface{}
-* @return interface{}
+* @return interface{} (the same value)
 **/
 func Set(name string, value interface{}) interface{} {
 	s := fmt.Sprintf("%v", value)
@@ -99,9 +87,9 @@ func Set(name string, value interface{}) interface{} {
 }
 
 /**
-* SetStr
+* SetStr: sets a string variable
 * @param name, value string
-* @return string
+* @return string (the same value)
 **/
 func SetStr(name string, value string) string {
 	Set(name, value)
@@ -109,9 +97,9 @@ func SetStr(name string, value string) string {
 }
 
 /**
-* SetInt
+* SetInt: sets an int variable
 * @param name string, value int
-* @return int
+* @return int (the same value)
 **/
 func SetInt(name string, value int) int {
 	Set(name, value)
@@ -119,9 +107,9 @@ func SetInt(name string, value int) int {
 }
 
 /**
-* SetInt64
+* SetInt64: sets an int64 variable
 * @param name string, value int64
-* @return int64
+* @return int64 (the same value)
 **/
 func SetInt64(name string, value int64) int64 {
 	Set(name, value)
@@ -129,9 +117,9 @@ func SetInt64(name string, value int64) int64 {
 }
 
 /**
-* SetNumber
+* SetNumber: sets a float64 variable
 * @param name string, value float64
-* @return float64
+* @return float64 (the same value)
 **/
 func SetNumber(name string, value float64) float64 {
 	Set(name, value)
@@ -139,9 +127,9 @@ func SetNumber(name string, value float64) float64 {
 }
 
 /**
-* SetBool
+* SetBool: sets a bool variable
 * @param name string, value bool
-* @return bool
+* @return bool (the same value)
 **/
 func SetBool(name string, value bool) bool {
 	Set(name, value)

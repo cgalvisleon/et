@@ -257,6 +257,15 @@ func Set(key string, val interface{}, expiration time.Duration) interface{} {
 }
 
 /**
+* SetText: Stores a text like Set, but reports the failure
+* @param key string, val string, expiration time.Duration
+* @return error
+**/
+func SetText(key, val string, expiration time.Duration) error {
+	return setText(bg(), key, val, expiration)
+}
+
+/**
 * SetObject
 * @params key string, val interface{}, expiration time.Duration
 * @return interface{}, error

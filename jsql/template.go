@@ -168,6 +168,27 @@ func renderTemplate(parts []templatePart, item et.Json) string {
 }
 
 /**
+* RenderTemplate: The text of a template ({{field|format:arg}}) for a row, as a TEMPLATE column builds it
+* @param template string, item et.Json
+* @return string, error
+**/
+func RenderTemplate(template string, item et.Json) (string, error) {
+	parts, err := parseTemplate(template)
+	if err != nil {
+		return "", err
+	}
+	for _, part := range parts {
+		for _, format := range part.formats {
+			if _, ok := formats[format.name]; !ok {
+				return "", fmt.Errorf(MSG_TEMPLATE_FORMAT_UNKNOWN, template, format.name)
+			}
+		}
+	}
+
+	return renderTemplate(parts, item), nil
+}
+
+/**
 * valueAt: The value of a path in a row: a key of an object or, in a list (a master or a detail), of its first item
 * @param item et.Json, path []string
 * @return any

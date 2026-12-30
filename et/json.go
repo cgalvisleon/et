@@ -26,7 +26,7 @@ var escapeHTMLPool = sync.Pool{
 
 /**
 * Json: The object of the whole library, a map read with typed accessors (Str, Int, Json...) and
-* nested paths given as variadic keys or "a->b".
+* nested paths given as variadic keys.
 **/
 type Json map[string]interface{}
 
@@ -135,8 +135,8 @@ func (s *Json) ScanRows(rows *sql.Rows) error {
 }
 
 /**
-* ToByte convert a json to a []byte
-* @return []byte
+* ToByte: The object encoded as JSON.
+* @return []byte, error
 **/
 func (s Json) ToByte() ([]byte, error) {
 	result, err := json.Marshal(s)
@@ -148,7 +148,7 @@ func (s Json) ToByte() ([]byte, error) {
 }
 
 /**
-* ToObject convert a json to a object
+* ToObject: Decodes the object into dest (a pointer to a struct, a map...) through its JSON.
 * @param dest any
 * @return error
 **/
@@ -162,7 +162,7 @@ func (s Json) ToObject(dest any) error {
 }
 
 /**
-* ToString convert a json to a string
+* ToString: The object as JSON text; empty when it cannot be encoded.
 * @return string
 **/
 func (s Json) ToString() string {
@@ -175,7 +175,7 @@ func (s Json) ToString() string {
 }
 
 /**
-* ToEscapeHTML convert a json to a string without escape html
+* ToEscapeHTML: The object as JSON text without escaping HTML (<, > and & stay as they are); empty when it cannot be encoded.
 * @return string
 **/
 func (s Json) ToEscapeHTML() string {
@@ -202,7 +202,7 @@ func (s Json) ToMap() map[string]interface{} {
 }
 
 /**
-* IsEmpty return if the json is empty
+* IsEmpty: Whether the object has no keys (a nil one has none).
 * @return bool
 **/
 func (s Json) IsEmpty() bool {
@@ -210,7 +210,7 @@ func (s Json) IsEmpty() bool {
 }
 
 /**
-* IsExist return if the json has the key
+* IsExist: Whether the object has the key, also when its value is null.
 * @param key string
 * @return bool
 **/
@@ -220,7 +220,7 @@ func (s Json) IsExist(key string) bool {
 }
 
 /**
-* Clone a json: a shallow copy, nested objects and lists are shared with s (DeepClone copies them too)
+* Clone: A shallow copy: nested objects and lists are shared with s (DeepClone copies them too).
 * @return Json
 **/
 func (s Json) Clone() Json {
@@ -231,7 +231,7 @@ func (s Json) Clone() Json {
 
 /**
 * DeepClone: A copy of s where nested objects (Json, map[string]interface{}) and lists ([]interface{}, []Json)
-* are copied as well; other values are kept as they are
+* are copied as well; other values are kept as they are.
 * @return Json
 **/
 func (s Json) DeepClone() Json {
@@ -247,7 +247,7 @@ func (s Json) DeepClone() Json {
 }
 
 /**
-* deepCloneValue: Copies a nested object or list for DeepClone
+* deepCloneValue: Copies a nested object or list for DeepClone; any other value is returned as it is.
 * @param v interface{}
 * @return interface{}
 **/
@@ -275,9 +275,9 @@ func deepCloneValue(v interface{}) interface{} {
 }
 
 /**
-* ValAny
+* ValAny: The value at the path atribs, one key per level, as it is stored; def when a key is missing or there is no path.
 * @param def interface{}, atribs ...string
-* @return any
+* @return interface{}
 **/
 func (s Json) ValAny(def interface{}, atribs ...string) (result interface{}) {
 	result = def
@@ -320,7 +320,7 @@ func (s Json) ValAny(def interface{}, atribs ...string) (result interface{}) {
 }
 
 /**
-* ValStr return string value of the key
+* ValStr: The value at the path as text (a time in RFC3339, a number with its own decimals); def when missing or null.
 * @param def string, atribs ...string
 * @return string
 **/
@@ -340,7 +340,7 @@ func (s Json) ValStr(def string, atribs ...string) string {
 }
 
 /**
-* ValInt return int value of the key
+* ValInt: The value at the path as int (a float is truncated, a text must hold an integer); def when missing, null or not a number.
 * @param def int, atribs ...string
 * @return int
 **/
@@ -359,7 +359,7 @@ func (s Json) ValInt(def int, atribs ...string) int {
 }
 
 /**
-* ValInt64 return int64 value of the key
+* ValInt64: The value at the path as int64, read as in ValInt; def when missing, null or not a number.
 * @param def int64, atribs ...string
 * @return int64
 **/
@@ -378,7 +378,7 @@ func (s Json) ValInt64(def int64, atribs ...string) int64 {
 }
 
 /**
-* ValNum return float64 value of the key
+* ValNum: The value at the path as float64, a number or a numeric text; def when missing, null or not a number.
 * @param def float64, atribs ...string
 * @return float64
 **/
@@ -397,7 +397,7 @@ func (s Json) ValNum(def float64, atribs ...string) float64 {
 }
 
 /**
-* ValBool return bool value of the key
+* ValBool: The value at the path as bool: a bool, 1/0 or a text like "true", "yes" or "on"; def when missing or anything else.
 * @param def bool, atribs ...string
 * @return bool
 **/
@@ -417,7 +417,8 @@ func (s Json) ValBool(def bool, atribs ...string) bool {
 }
 
 /**
-* ValTime return time value of the key
+* ValTime: The value at the path as a time: a time.Time or a date text (RFC3339, "2006-01-02 15:04:05", "2006-01-02"...);
+* def when missing or unreadable.
 * @param def time.Time, atribs ...string
 * @return time.Time
 **/
@@ -473,7 +474,7 @@ func (s Json) ValDuration(_default time.Duration, atribs ...string) time.Duratio
 }
 
 /**
-* ValJson
+* ValJson: The object at the path; a JSON text is decoded and a struct goes through its JSON; def when missing or not an object.
 * @param def Json, atribs ...string
 * @return Json
 **/
@@ -514,7 +515,8 @@ func (s Json) ValJson(def Json, atribs ...string) Json {
 }
 
 /**
-* ValArray
+* ValArray: The list at the path; a typed list ([]string, []Json...) is converted and a JSON text decoded;
+* def when missing or not a list.
 * @param def []interface{}, atribs ...string
 * @return []interface{}
 **/
@@ -602,17 +604,16 @@ func (s Json) ValArray(def []interface{}, atribs ...string) []interface{} {
 }
 
 /**
-* Any return any value of the key
-* @param def any
-* @param atribs ...string
-* @return *Any
+* Any: The value at the path as it is stored; def when missing (same as ValAny).
+* @param def interface{}, atribs ...string
+* @return interface{}
 **/
 func (s Json) Any(def interface{}, atribs ...string) interface{} {
 	return s.ValAny(def, atribs...)
 }
 
 /**
-* Str return the value of the key
+* Str: The value at the path as text; empty when missing (see ValStr).
 * @param atribs ...string
 * @return string
 **/
@@ -621,7 +622,7 @@ func (s Json) Str(atribs ...string) string {
 }
 
 /**
-* String return the value of the key
+* String: Same as Str; without a path it is empty, not the text of the object (use ToString).
 * @param atribs ...string
 * @return string
 **/
@@ -630,7 +631,7 @@ func (s Json) String(atribs ...string) string {
 }
 
 /**
-* FromBase64 decode base64 value to string
+* FromBase64: The text at the path decoded from base64; as it is when it is not base64.
 * @param atribs ...string
 * @return string
 **/
@@ -651,7 +652,7 @@ func (s Json) FromBase64(atribs ...string) string {
 }
 
 /**
-* ToBase64 encode string value to base64
+* ToBase64: The text at the path encoded in base64.
 * @param atribs ...string
 * @return string
 **/
@@ -660,7 +661,7 @@ func (s Json) ToBase64(atribs ...string) string {
 }
 
 /**
-* Int return the value of the key
+* Int: The value at the path as int; 0 when missing or not a number (see ValInt).
 * @param atribs ...string
 * @return int
 **/
@@ -669,7 +670,7 @@ func (s Json) Int(atribs ...string) int {
 }
 
 /**
-* Int64 return the value of the key
+* Int64: The value at the path as int64; 0 when missing or not a number (see ValInt64).
 * @param atribs ...string
 * @return int64
 **/
@@ -678,7 +679,7 @@ func (s Json) Int64(atribs ...string) int64 {
 }
 
 /**
-* Num return the value of the key
+* Num: The value at the path as float64; 0 when missing or not a number (see ValNum).
 * @param atribs ...string
 * @return float64
 **/
@@ -687,7 +688,7 @@ func (s Json) Num(atribs ...string) float64 {
 }
 
 /**
-* Bool return the value of the key
+* Bool: The value at the path as bool; false when missing or not a bool (see ValBool).
 * @param atribs ...string
 * @return bool
 **/
@@ -696,9 +697,9 @@ func (s Json) Bool(atribs ...string) bool {
 }
 
 /**
-* Byte return the value of the key
+* Byte: The value at the path as bytes: []byte and texts as they are, anything else as JSON; empty when missing.
 * @param atribs ...string
-* @return []byte
+* @return []byte, error
 **/
 func (s Json) Byte(atribs ...string) ([]byte, error) {
 	value := s.ValAny([]byte{}, atribs...)
@@ -719,7 +720,7 @@ func (s Json) Byte(atribs ...string) ([]byte, error) {
 }
 
 /**
-* Time return the value of the key
+* Time: The value at the path as a time; the current time when missing or unreadable (see ValTime).
 * @param atribs ...string
 * @return time.Time
 **/
@@ -728,7 +729,7 @@ func (s Json) Time(atribs ...string) time.Time {
 }
 
 /**
-* Json return the value of the key
+* Json: The object at the key; an empty one when missing or not an object (see ValJson).
 * @param atrib string
 * @return Json
 **/
@@ -737,7 +738,21 @@ func (s Json) Json(atrib string) Json {
 }
 
 /**
-* MapStr return the value of the key as a map[string]string
+* MapInterfase: The object at the key as a new map[string]interface{} (a shallow copy); empty when missing.
+* @param atrib string
+* @return map[string]interface{}
+**/
+func (s Json) MapInterfase(atrib string) map[string]interface{} {
+	result := map[string]interface{}{}
+	jsonValue := s.ValJson(Json{}, atrib)
+	for k, v := range jsonValue {
+		result[k] = v
+	}
+	return result
+}
+
+/**
+* MapStr: The object at the key as a map of texts; empty when missing.
 * @param atrib string
 * @return map[string]string
 **/
@@ -751,7 +766,7 @@ func (s Json) MapStr(atrib string) map[string]string {
 }
 
 /**
-* MapInt return the value of the key as a map[string]int
+* MapInt: The object at the key as a map of ints; the values that are not numbers are left out.
 * @param atrib string
 * @return map[string]int
 **/
@@ -767,7 +782,7 @@ func (s Json) MapInt(atrib string) map[string]int {
 }
 
 /**
-* MapFloat return the value of the key as a map[string]float64
+* MapFloat: The object at the key as a map of floats; the values that are not numbers are left out.
 * @param atrib string
 * @return map[string]float64
 **/
@@ -783,7 +798,7 @@ func (s Json) MapFloat(atrib string) map[string]float64 {
 }
 
 /**
-* Array: The list at the path; empty when missing.
+* Array: The list at the path; empty when missing (see ValArray).
 * @param atrib ...string
 * @return []interface{}
 **/
@@ -792,7 +807,7 @@ func (s Json) Array(atrib ...string) []interface{} {
 }
 
 /**
-* ArrayBytes
+* ArrayBytes: The list at the path with each item as the bytes of its text; empty when missing.
 * @param atribs ...string
 * @return [][]byte
 **/
@@ -807,7 +822,8 @@ func (s Json) ArrayBytes(atribs ...string) [][]byte {
 }
 
 /**
-* ArrayStr
+* ArrayStr: The list at the path with each item as text; empty when missing.
+* @param atribs ...string
 * @return []string
 **/
 func (s Json) ArrayStr(atribs ...string) []string {
@@ -821,7 +837,7 @@ func (s Json) ArrayStr(atribs ...string) []string {
 }
 
 /**
-* ArrayInt
+* ArrayInt: The list at the path as ints; the items that are not numbers are left out.
 * @param atribs ...string
 * @return []int
 **/
@@ -838,7 +854,7 @@ func (s Json) ArrayInt(atribs ...string) []int {
 }
 
 /**
-* ArrayInt64
+* ArrayInt64: The list at the path as int64; the items that are not numbers are left out.
 * @param atribs ...string
 * @return []int64
 **/
@@ -855,7 +871,7 @@ func (s Json) ArrayInt64(atribs ...string) []int64 {
 }
 
 /**
-* ArrayNumber
+* ArrayNumber: The list at the path as float64; the items that are not numbers are left out.
 * @param atribs ...string
 * @return []float64
 **/
@@ -872,7 +888,7 @@ func (s Json) ArrayNumber(atribs ...string) []float64 {
 }
 
 /**
-* ArrayJson
+* ArrayJson: The list at the path as objects; JSON texts are decoded and the items that are not objects are left out.
 * @param atribs ...string
 * @return []Json
 **/
@@ -907,7 +923,7 @@ func (s Json) ArrayJson(atribs ...string) []Json {
 }
 
 /**
-* TrimString trim the string value of the key
+* TrimString: The text at the path without surrounding spaces.
 * @param atribs ...string
 * @return string
 **/
@@ -916,7 +932,7 @@ func (s Json) TrimString(atribs ...string) string {
 }
 
 /**
-* LowerString convert the trimmed string value of the key to lowercase
+* LowerString: The text at the path without surrounding spaces, in lowercase.
 * @param atribs ...string
 * @return string
 **/
@@ -925,7 +941,7 @@ func (s Json) LowerString(atribs ...string) string {
 }
 
 /**
-* UpperString convert the trimmed string value of the key to uppercase
+* UpperString: The text at the path without surrounding spaces, in uppercase.
 * @param atribs ...string
 * @return string
 **/
@@ -958,8 +974,9 @@ func (s Json) Compare(from Json) Json {
 }
 
 /**
-* Append: This method append the values in from to s. If the key exist in s, the value is not replaced.
+* Append: Adds to s the keys of from that s does not have; the existing ones keep their value. Returns s itself.
 * @param from Json
+* @return Json
 **/
 func (s Json) Append(from Json) Json {
 	for key, value := range from {
@@ -972,7 +989,7 @@ func (s Json) Append(from Json) Json {
 }
 
 /**
-* IsChanged: This method return true if the values in s are different to the values in from.
+* IsChanged: Whether some key of from is missing in s or has another value; the keys only s has do not count.
 * @param from Json
 * @return bool
 **/
@@ -988,9 +1005,8 @@ func (s Json) IsChanged(from Json) bool {
 }
 
 /**
-* IsDifferent return true if the attribute does not exist or its value differs from val
-* @param atrib string
-* @param val interface{}
+* IsDifferent: Whether the key is missing or its value differs from val.
+* @param atrib string, val interface{}
 * @return bool
 **/
 func (s Json) IsDifferent(atrib string, val interface{}) bool {
@@ -1003,13 +1019,15 @@ func (s Json) IsDifferent(atrib string, val interface{}) bool {
 
 /**
 * IsDeferent: Deprecated: use IsDifferent.
+* @param atrib string, val interface{}
+* @return bool
 **/
 func (s Json) IsDeferent(atrib string, val interface{}) bool {
 	return s.IsDifferent(atrib, val)
 }
 
 /**
-* Clear: This method clear the values of s.
+* Clear: Removes every key of s, in the same map, and returns it.
 * @return Json
 **/
 func (s Json) Clear() Json {
@@ -1018,7 +1036,7 @@ func (s Json) Clear() Json {
 }
 
 /**
-* Put: Replaces the content of s with val, in the same map; into itself or a nil Json it does nothing
+* Put: Replaces the content of s with val, in the same map; into itself or a nil Json it does nothing.
 * @param val Json
 * @return Json
 **/
@@ -1033,7 +1051,7 @@ func (s Json) Put(val Json) Json {
 }
 
 /**
-* Get
+* Get: The value at the path keys, one key per level; nil when missing.
 * @param keys ...string
 * @return interface{}
 **/
@@ -1076,7 +1094,8 @@ func (s Json) Get(keys ...string) (result interface{}) {
 }
 
 /**
-* SetNested: Sets value at the path keys, creating the objects on the way; with no keys it does nothing
+* SetNested: Sets value at the path keys, creating the objects on the way (a step that is not an object is replaced);
+* with no keys it does nothing.
 * @param keys []string, value interface{}
 **/
 func (j Json) SetNested(keys []string, value interface{}) {
@@ -1108,9 +1127,8 @@ func (j Json) SetNested(keys []string, value interface{}) {
 }
 
 /**
-* Set a value in the key ("a->b" sets a nested one); a nil Json cannot be written.
-* @param key string
-* @param val interface{}
+* Set: Sets a value in the key ("a->b" sets a nested one); an empty key does nothing and a nil Json panics.
+* @param key string, val interface{}
 **/
 func (s Json) Set(key string, val interface{}) {
 	if key == "" {
@@ -1148,7 +1166,7 @@ func (s Json) Delete(keys []string) bool {
 }
 
 /**
-* Omit: A copy of s without the keys (s does not change); in scripts, obj.Omit("password", "token")
+* Omit: A copy of s without the keys (s does not change); in scripts, obj.Omit("password", "token").
 * @param keys ...string
 * @return Json
 **/
@@ -1165,13 +1183,15 @@ func (s Json) Omit(keys ...string) Json {
 
 /**
 * Exist: Deprecated: use IsExist.
+* @param key string
+* @return bool
 **/
 func (s Json) Exist(key string) bool {
 	return s.IsExist(key)
 }
 
 /**
-* Remove
+* Remove: Deletes the keys from s; the missing ones are ignored.
 * @param keys ...string
 **/
 func (s Json) Remove(keys ...string) {
@@ -1181,7 +1201,7 @@ func (s Json) Remove(keys ...string) {
 }
 
 /**
-* Select
+* Select: A new Json with only the given keys; the missing ones are left out.
 * @param keys []string
 * @return Json
 **/
@@ -1198,7 +1218,7 @@ func (s Json) Select(keys []string) Json {
 }
 
 /**
-* Hidden
+* Hidden: A copy of s without the keys (same as Omit, with a list).
 * @param keys []string
 * @return Json
 **/
@@ -1228,7 +1248,7 @@ func (s Json) From(as string) *Wheres {
 }
 
 /**
-* Query
+* Query: Whether the object meets the condition.
 * @param condition *Condition
 * @return bool
 **/
@@ -1237,9 +1257,9 @@ func (s Json) Query(condition *Condition) bool {
 }
 
 /**
-* GetItem
+* GetItem: The item at index (0-based) of items and whether it exists; s is not used.
 * @param items []Json, index int
-* @return Json
+* @return Json, bool
 **/
 func (s Json) GetItem(items []Json, index int) (Json, bool) {
 	if index < 0 || index >= len(items) {
@@ -1292,7 +1312,7 @@ func decodeJSON(data []byte, dest any) error {
 }
 
 /**
-* normalizeMap: Replaces the json.Number values of a decoded object, in place (see numberValue)
+* normalizeMap: Replaces the json.Number values of a decoded object, in place (see numberValue).
 * @param m map[string]any
 **/
 func normalizeMap(m map[string]any) {
@@ -1302,7 +1322,7 @@ func normalizeMap(m map[string]any) {
 }
 
 /**
-* normalizeNumbers: Replaces the json.Number values of a decoded value (see numberValue)
+* normalizeNumbers: Replaces the json.Number values of a decoded value (see numberValue).
 * @param v any
 * @return any
 **/
@@ -1328,7 +1348,7 @@ func normalizeNumbers(v any) any {
 
 /**
 * numberValue: A JSON number as float64, or as int64 when it is an integer beyond 2^53, or as is
-* when it doesn't fit an int64 either
+* when it doesn't fit an int64 either.
 * @param n json.Number
 * @return any
 **/
@@ -1380,7 +1400,7 @@ func parseJSON(src string, dest any) error {
 }
 
 /**
-* decodeFresh: decodeJSON into a new value; dest only changes when it decodes
+* decodeFresh: decodeJSON into a new value; dest only changes when it decodes.
 * @param data []byte, dest any
 * @return error
 **/
@@ -1400,7 +1420,7 @@ func decodeFresh(data []byte, dest any) error {
 
 /**
 * repairJSON: One repair step for parseJSON: unwraps a JSON string literal, unescapes a text escaped
-* once more, or escapes the control characters inside string literals
+* once more, or escapes the control characters inside string literals.
 * @param text string
 * @return string, bool
 **/
@@ -1428,7 +1448,7 @@ func repairJSON(text string) (string, bool) {
 
 /**
 * escapeControlChars: Escapes the raw control characters (\n, \r, \t…) found inside string literals,
-* which JSON does not allow; whitespace between tokens is left as is
+* which JSON does not allow; whitespace between tokens is left as is.
 * @param text string
 * @return string
 **/
@@ -1468,7 +1488,7 @@ func escapeControlChars(text string) string {
 }
 
 /**
-* formatFloat: A float as text with its own decimals: 1 → "1", 3.10 → "3.1", 0.1234567 → "0.1234567"
+* formatFloat: A float as text with its own decimals: 1 → "1", 3.10 → "3.1", 0.1234567 → "0.1234567".
 * @param f float64, bitSize int
 * @return string
 **/
@@ -1477,7 +1497,7 @@ func formatFloat(f float64, bitSize int) string {
 }
 
 /**
-* stringOf: A value as text; numbers without added or lost decimals
+* stringOf: A value as text; numbers without added or lost decimals.
 * @param val any
 * @return string
 **/
@@ -1508,7 +1528,7 @@ func stringOf(val any) string {
 
 /**
 * intOf: A value as int64: any integer type, a float (truncated, as before), a json.Number, or a text
-* holding an integer ("42", " 42 ", "42.0")
+* holding an integer ("42", " 42 ", "42.0").
 * @param val any
 * @return int64, bool
 **/
@@ -1541,7 +1561,7 @@ func intOf(val any) (int64, bool) {
 }
 
 /**
-* intOfText: A text holding an integer, also written with a zero fraction ("42.0") or exponent ("1e3")
+* intOfText: A text holding an integer, also written with a zero fraction ("42.0") or exponent ("1e3").
 * @param s string
 * @return int64, bool
 **/
@@ -1558,7 +1578,7 @@ func intOfText(s string) (int64, bool) {
 }
 
 /**
-* floatOfAny: A value as float64: any number type, a json.Number or a numeric text
+* floatOfAny: A value as float64: any number type, a json.Number or a numeric text.
 * @param val any
 * @return float64, bool
 **/
@@ -1578,7 +1598,7 @@ func floatOfAny(val any) (float64, bool) {
 
 /**
 * boolOf: A value as bool: a bool, the numbers 1 and 0, or the texts true/false, t/f, 1/0, yes/no,
-* y/n, si/sí/no, on/off (any case, surrounding spaces ignored); anything else is not a bool
+* y/n, si/sí/no, on/off (any case, surrounding spaces ignored); anything else is not a bool.
 * @param val any
 * @return bool, bool
 **/
@@ -1612,7 +1632,7 @@ func boolOf(val any) (bool, bool) {
 }
 
 /**
-* Serialize convert a interface to a []byte
+* Serialize: Encodes any value as JSON.
 * @param src any
 * @return []byte, error
 **/
@@ -1626,7 +1646,7 @@ func Serialize(src any) ([]byte, error) {
 }
 
 /**
-* ToJson convert a string to a json
+* ToJson: Decodes a JSON text into a Json, repairing the common damages (see parseJSON).
 * @param src string
 * @return Json, error
 **/
@@ -1657,7 +1677,7 @@ func ToString(vals interface{}) string {
 }
 
 /**
-* sameMap: Whether a and b are the same Go map (not just equal)
+* sameMap: Whether a and b are the same Go map (not just equal).
 * @param a, b Json
 * @return bool
 **/
@@ -1666,7 +1686,7 @@ func sameMap(a, b Json) bool {
 }
 
 /**
-* asJson: The Json of a value that is one: a Json, a map[string]any or an object of a script (its same map)
+* asJson: The Json of a value that is one: a Json, a map[string]any or an object of a script (its same map).
 * @param value any
 * @return Json, bool
 **/

@@ -256,7 +256,7 @@ func (v *validator) named(origin string, value any) []et.Json {
 }
 
 /**
-* attributes: Revisa los atributos {name, type_data, label?, required?, editable?, visible?, unique?} y los suma a los campos
+* attributes: Revisa los atributos {name, type_data, label?, required?, editable?, visible?, unique?, link?} y los suma a los campos
 * @param value any
 **/
 func (v *validator) attributes(value any) {
@@ -267,7 +267,10 @@ func (v *validator) attributes(value any) {
 	for _, item := range list {
 		name, kind := item.Str("name"), item.Str("type_data")
 		if slices.Contains(reserved, name) {
-			v.fail(MSG_FIELD_RESERVED, "attributes", name)
+			// El de una llave o una dirección (link) puede llamarse así: solo la describe, el campo lo sigue poniendo el motor
+			if item.Str("link") == "" {
+				v.fail(MSG_FIELD_RESERVED, "attributes", name)
+			}
 			continue
 		}
 		v.flag(name, item, "required", "editable", "visible", "unique")

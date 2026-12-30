@@ -117,6 +117,10 @@ func New(name, version string, definition et.Json, model Model) (*Entity, error)
 	result := &Entity{Name: name, Version: version, Definition: definition, model: model, history: definition.Bool("history")}
 	rows, _ := objects(definition["attributes"])
 	for _, row := range rows {
+		// El de una llave que se llama como un campo del motor solo la describe
+		if slices.Contains(reserved, row.Str("name")) {
+			continue
+		}
 		item := attribute{
 			name: row.Str("name"), label: row.Str("label"), kind: row.Str("type_data"),
 			required: row.Bool("required"), unique: row.Bool("unique"),

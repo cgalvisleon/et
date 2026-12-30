@@ -305,7 +305,7 @@ func (s *Store) RunFlow(scope Scope, flowId, triggerId, instanceId string, ctx, 
 }
 
 /**
-* RunFlowByTag: Ejecuta el flujo activo de ese tag por su flow:dispacher:trigger
+* RunFlowByTag: Ejecuta el flujo activo de ese tag por su flow:dispacher:trigger; sin él, error
 * @param scope Scope, tag string, ctx et.Json
 * @return et.Json, error
 **/
@@ -315,7 +315,14 @@ func (s *Store) RunFlowByTag(scope Scope, tag string, ctx et.Json) (et.Json, err
 		return et.Json{}, err
 	}
 
-	return s.RunFlow(scope, current.Result.Str(jsql.ID), "", "", ctx, et.Json{})
+	// Por su tag solo se llama a los que lo ofrecen
+	config := current.Result.Json("config")
+	if !HasDispatcher(config) {
+		return et.Json{}, fmt.Errorf(MSG_FLOW_TAG_DISPATCHER, tag)
+	}
+
+	flowId := current.Result.Str(jsql.ID)
+	return s.RunFlow(scope, flowId, TagDispatcherTrigger, "", ctx, et.Json{})
 }
 
 /**

@@ -14,7 +14,7 @@ type SafeMap struct {
 }
 
 /**
-* NewSafeMap: A SafeMap ready to use
+* NewSafeMap: An empty SafeMap ready to use.
 * @return *SafeMap
 **/
 func NewSafeMap() *SafeMap {
@@ -106,7 +106,7 @@ func (s *SafeData) Get(index int) (Json, bool) {
 }
 
 /**
-* Set: Replaces the item at index; an index out of range is ignored (false)
+* Set: Replaces the item at index (0-based); an index out of range is ignored (false).
 * @param index int, value Json
 * @return bool
 **/
@@ -134,7 +134,7 @@ func (s *SafeData) Add(value Json) {
 }
 
 /**
-* Delete: Removes the item at index; out of range is ignored.
+* Delete: Removes the item at index (0-based); out of range is ignored.
 * @param index int
 **/
 func (s *SafeData) Delete(index int) {
@@ -149,7 +149,7 @@ func (s *SafeData) Delete(index int) {
 }
 
 /**
-* Trim: Keeps only the last max items (the newest ones, for a log); max <= 0 empties the list
+* Trim: Keeps only the last max items (the newest ones, for a log); max <= 0 empties the list.
 * @param max int
 * @return int: how many were removed
 **/
@@ -170,7 +170,7 @@ func (s *SafeData) Trim(max int) int {
 }
 
 /**
-* All: A copy of the list (safe to read while others add); empty on a nil SafeData
+* All: A copy of the list (safe to read while others add); empty on a nil SafeData.
 * @return []Json
 **/
 func (s *SafeData) All() []Json {
@@ -187,7 +187,7 @@ func (s *SafeData) All() []Json {
 }
 
 /**
-* MarshalJSON: The list itself ([...]), not {data: [...]}
+* MarshalJSON: The list itself ([...]), not {data: [...]}.
 * @return []byte, error
 **/
 func (s *SafeData) MarshalJSON() ([]byte, error) {
@@ -195,7 +195,7 @@ func (s *SafeData) MarshalJSON() ([]byte, error) {
 }
 
 /**
-* UnmarshalJSON: A list, or {data: [...]} as it was saved before
+* UnmarshalJSON: Reads a list, or {data: [...]} as it was saved before.
 * @param data []byte
 * @return error
 **/

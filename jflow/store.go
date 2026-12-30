@@ -187,7 +187,7 @@ func stepsDefinition(schema string) jsql.Define {
 		),
 		PrimaryKeys: indexes(jsql.ID),
 		Indexes:     indexes(jsql.TENANT_ID, MODULE_ID, jsql.CODE, jsql.KIND, "tag", "version", "name", "is_default"),
-		OmitUpdates: []string{jsql.ID, jsql.TENANT_ID, MODULE_ID, jsql.CREATED_AT, jsql.IDX, jsql.CODE},
+		OmitUpdates: []string{jsql.ID, jsql.TENANT_ID, jsql.CREATED_AT, jsql.IDX, jsql.CODE},
 		IdxField:    jsql.IDX,
 		SourceField: jsql.SOURCE,
 	}

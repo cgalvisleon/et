@@ -105,7 +105,7 @@ q := queue.New[T](size, maxEvents, period, handler)
 - Concatenar SQL a mano fuera de un driver.
 - Llamar `cache.Load()`/`event.Load()` en cada request.
 - Copiar ejemplos con APIs eliminadas: `jval`, `stores`, `cache.New`, `event.New`, `jsql.Store`, `jsql.Def`, `jwf.Load`, `jwf.Store`, `NewFloW`, `resilience.New(store)`, `cache.ErrNotFound`.
-- Confiar en `dt` sin `PRODUCTION=true` (no persiste) o usar `jsql.LoadDb` sin llamar `Init` después (reconstruye la `DB` sin conectarla).
+- Confiar en `dt` sin `PRODUCTION=true` (no guarda ni lee la caché) o usar `jsql.LoadDb` sin llamar `Init` después (reconstruye la `DB` sin conectarla).
 - Configurar `DB_TENANT_ID` o `DB_POOL_CONN_LIFETIME`: `jsql` no los lee (las de pool son `DB_POOL_LIFETIME` / `DB_POOL_IDLE_TIME`).
 - Filtrar en memoria contando con el orden de izquierda a derecha: `a OR b AND c` es `a OR (b AND c)`, como en SQL.
 - Usar `*` como comodín de `like`: funciona, pero lo estándar es `%` y `_`.

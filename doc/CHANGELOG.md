@@ -19,6 +19,49 @@ Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las
 - `jflow.Store.CallFlow`: corre otro flujo desde un acceso del host con la cadena de llamadas. `jsql.DB.ForgetModel`: quita
   un modelo de la memoria sin tocar su tabla (`RemoveModel` la borra).
 
+### `entity` (2026-12-29)
+
+- Calculado `template`: agrupa campos en un texto con una plantilla (`jsql.RenderTemplate`, nuevo), también en las listas. Un
+  atributo con `link` (`keys` o `addresses`) puede llamarse como un campo reservado, por ejemplo `code`: solo lo describe.
+
+### `dt` y `cache.SetText` (2026-12-29)
+
+- `Get` devuelve cada tipo como se guardó. Antes, `Int`, `Int64`, `Time`, `Duration`, `Item`, `Items`, `List` y las listas con
+  tipo fallaban al volver de la caché, y un entero mayor que 2^53 perdía dígitos. `Json` lee también un struct y `Array`
+  cualquier lista; `Byte` ya no acepta un texto.
+- **Cambia la API**: `Up` devuelve `(*Object, error)` (valor que no se puede pasar a JSON, caché sin cargar o Redis caído; antes
+  callaba). Se quitaron `GetObject` (usa `Get(key).Json()`) y `Object.ToString`.
+- Con `PRODUCTION=false`, `Get` y `Drop` tampoco tocan la caché; antes `Get` podía dar un valor viejo. `Get` nunca devuelve `nil`.
+- `cache.SetText` (nuevo): guarda un texto e informa el fallo, que `Set` y `SetCtx` callan.
+- Probado: `go test -race ./dt` (caché en memoria) y `TestSetText` (Redis caído). No se probó contra un Redis real.
+
+### `jflow` (2026-12-28)
+
+- `RunFlowByTag` (y `POST /flows/run`): solo corre un flujo con un nodo Dispatcher (`flow:dispacher:trigger`); sin él responde
+  `MSG_FLOW_TAG_DISPATCHER`. Antes, uno con un solo disparador, por ejemplo el manual, también corría.
+
+- `module_id` de pasos y scripts (2026-12-27): se puede cambiar al actualizar y `Hooks.Module` lo revisa, como en los flujos. En
+  los scripts va en `_source`: su tabla no tiene esa columna.
+
+### `jsql`: `Tx.OnCommit` (2026-12-29)
+
+- `tx.OnCommit(fn)`: corre `fn` después del `Commit`, en orden; un `Rollback` lo descarta. Para lo que un trigger debe hacer con lo
+  ya guardado, por ejemplo borrar una copia en caché. Prueba: `TestOnCommit`.
+
+### `jsql`, PostgreSQL
+
+- `CreateDatabase`: si otro proceso crea la base entre la revisión y el `CREATE DATABASE`, ya no es un error. Sin prueba propia.
+
+### `envar` (2026-12-28)
+
+- `GetDuration`: un número sin unidad se toma como segundos (`SHUTDOWN_DELAY=30` = 30s) y se ignoran los espacios alrededor; antes, los dos
+  casos devolvían el valor por omisión sin avisar.
+- `Load` recibe ahora un mapa de valores, que reemplaza a los que hay en memoria (los nombres se guardan en mayúsculas, como
+  los busca `Get`). Ya no existen la interfaz `Store` ni `GetConfig`.
+- `List` (nuevo): devuelve una copia de los valores en memoria, con los secretos.
+- `Get` devuelve su valor por omisión si la variable no existe o está vacía; antes devolvía `""`.
+- Probado: `go test -race ./envar` (`TestGetDuration`, `TestLoad`, `TestLoadConcurrent`, `TestGetDefault`, `TestValidate`).
+
 ### Documentación (2026-12-26)
 
 - `README.md` y `doc/README.es.md`: secciones nuevas de `entity`, `report` y el modo sesión de `frontend`; versiones en
@@ -52,7 +95,7 @@ un programa aparte para paquetes sin pruebas. Fallos encontrados y corregidos el
 - `jwt.RenewToken`: con un token vencido o borrado devuelve `MSG_TOKEN_EXPIRED`; antes, un pánico. El token renovado conserva el tenant y el
   rol; antes los perdía (`jwt_test.go`).
 - `version.sh`: actualiza también `doc/README.es.md`; lo buscaba en la raíz.
-- `dt.GetObject`: lee cualquier valor guardado con `Up`, no solo `[]byte` (`handler_test.go`).
+- `dt.GetObject`: leía solo `[]byte`; se corrigió y el 2026-12-29 se quitó (ver `dt`).
 - `create`: el `Dockerfile` generado usa Go 1.26.
 - Se borró `soak` de la raíz: un binario de la prueba de resistencia del motor `store`, ya retirado.
 

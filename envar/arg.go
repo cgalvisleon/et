@@ -7,9 +7,9 @@ import (
 )
 
 /**
-* ArgStr
+* ArgStr: returns the value that follows the flag name in the command line and keeps it in the config; the flag is compared in lowercase
 * @param name, defaultVal string
-* @return string, bool
+* @return string, bool (false if the flag or its value is missing)
 **/
 func ArgStr(name, defaultVal string) (string, bool) {
 	for i, arg := range os.Args[1:] {
@@ -19,7 +19,7 @@ func ArgStr(name, defaultVal string) (string, bool) {
 				return defaultVal, false
 			}
 			value := os.Args[i+2]
-			setValueConfig(name, value)
+			config.setValue(name, value)
 			return value, true
 		}
 	}
@@ -28,9 +28,9 @@ func ArgStr(name, defaultVal string) (string, bool) {
 }
 
 /**
-* ArgInt
-* @param name, defaultVal int
-* @return int, bool
+* ArgInt: returns a command line flag as an int
+* @param name string, defaultVal int
+* @return int, bool (false if it is missing or is not a number)
 **/
 func ArgInt(name string, defaultVal int) (int, bool) {
 	val, ok := ArgStr(name, strconv.Itoa(defaultVal))
@@ -47,9 +47,9 @@ func ArgInt(name string, defaultVal int) (int, bool) {
 }
 
 /**
-* ArgInt64
-* @param name, defaultVal int64
-* @return int64, bool
+* ArgInt64: returns a command line flag as an int64
+* @param name string, defaultVal int64
+* @return int64, bool (false if it is missing or is not a number)
 **/
 func ArgInt64(name string, defaultVal int64) (int64, bool) {
 	s := strconv.FormatInt(defaultVal, 10)
@@ -67,9 +67,9 @@ func ArgInt64(name string, defaultVal int64) (int64, bool) {
 }
 
 /**
-* ArgFloat64
-* @param name, defaultVal float64
-* @return float64, bool
+* ArgFloat64: returns a command line flag as a float64
+* @param name string, defaultVal float64
+* @return float64, bool (false if it is missing or is not a number)
 **/
 func ArgFloat64(name string, defaultVal float64) (float64, bool) {
 	s := strconv.FormatFloat(defaultVal, 'f', -1, 64)
@@ -87,9 +87,9 @@ func ArgFloat64(name string, defaultVal float64) (float64, bool) {
 }
 
 /**
-* ArgBool
-* @param name, defaultVal bool
-* @return bool, bool
+* ArgBool: returns a command line flag as a bool; the flag needs a value (-debug true)
+* @param name string, defaultVal bool
+* @return bool, bool (false if it is missing or is not a boolean)
 **/
 func ArgBool(name string, defaultVal bool) (bool, bool) {
 	s := strconv.FormatBool(defaultVal)

@@ -252,6 +252,24 @@ func (s *Store) changed(row et.Json) {
 }
 
 /**
+* moduleOf: Limpia el module_id si viene y lo revisa con Hooks.Module (un flujo, un paso o un script)
+* @param data et.Json
+* @return error
+**/
+func (s *Store) moduleOf(data et.Json) error {
+	if _, ok := data[MODULE_ID]; !ok {
+		return nil
+	}
+
+	data[MODULE_ID] = data.TrimString(MODULE_ID)
+	if s.hooks.Module == nil {
+		return nil
+	}
+
+	return s.hooks.Module(data.Str(MODULE_ID))
+}
+
+/**
 * NewFlow: Crea un flujo del tenant y el módulo de quien pide (un tenant_id o module_id del cuerpo mandan si el Host lo deja)
 * @param scope Scope, data et.Json
 * @return et.Item, error
@@ -265,10 +283,8 @@ func (s *Store) NewFlow(scope Scope, data et.Json) (et.Item, error) {
 	data[jsql.TENANT_ID] = tenantId
 	data[MODULE_ID] = cmp.Or(scope.ModuleId, data.TrimString(MODULE_ID))
 	delete(data, jsql.CODE)
-	if s.hooks.Module != nil {
-		if err := s.hooks.Module(data.Str(MODULE_ID)); err != nil {
-			return et.Item{}, err
-		}
+	if err := s.moduleOf(data); err != nil {
+		return et.Item{}, err
 	}
 
 	name := nameOf(data)
@@ -356,13 +372,8 @@ func (s *Store) UpdateFlow(scope Scope, id string, data et.Json) (et.Item, error
 		data["name"] = name
 	}
 
-	if _, ok := data[MODULE_ID]; ok {
-		data[MODULE_ID] = data.TrimString(MODULE_ID)
-		if s.hooks.Module != nil {
-			if err := s.hooks.Module(data.Str(MODULE_ID)); err != nil {
-				return et.Item{}, err
-			}
-		}
+	if err := s.moduleOf(data); err != nil {
+		return et.Item{}, err
 	}
 
 	if data["config"] != nil {

@@ -23,12 +23,13 @@ func (s *Store) scriptsCrud() entity {
 		notFound:    &MSG_SCRIPT_NOT_FOUND,
 		notEditable: &MSG_SCRIPT_NOT_EDITABLE,
 		deleted:     &MSG_SCRIPT_DELETED_SUCCESSFULLY,
+		module:      true,
 	}
 }
 
 /**
 * scriptData: Los atributos de un script que vienen, revisados: name, language (javascript), version (1 o más),
-* description y config (con el código en config.code)
+* description, module_id (en _source: la tabla no lo tiene de columna) y config (con el código en config.code)
 * @param data et.Json
 * @return et.Json, error
 **/
@@ -59,6 +60,10 @@ func scriptData(data et.Json) (et.Json, error) {
 
 	if _, has := data["description"]; has {
 		row["description"] = data.TrimString("description")
+	}
+
+	if _, has := data[MODULE_ID]; has {
+		row[MODULE_ID] = data.TrimString(MODULE_ID)
 	}
 
 	if raw, has := data["config"]; has {
@@ -134,6 +139,11 @@ func (s *Store) NewScript(data et.Json) (et.Item, error) {
 		row["version"] = 1
 	}
 
+	row[MODULE_ID] = row.Str(MODULE_ID)
+	if err := s.moduleOf(row); err != nil {
+		return et.Item{}, err
+	}
+
 	row[jsql.ID] = fmt.Sprintf(`script:%s`, name)
 	row["name"] = name
 	row["config"] = withScript(row.Json("config"), row)
@@ -167,6 +177,10 @@ func (s *Store) UpdateScript(id string, data et.Json) (et.Item, error) {
 	delete(data, "name")
 	row, err := scriptData(data)
 	if err != nil {
+		return et.Item{}, err
+	}
+
+	if err := s.moduleOf(row); err != nil {
 		return et.Item{}, err
 	}
 

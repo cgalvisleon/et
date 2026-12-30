@@ -1,100 +1,67 @@
-// Package dt caches objects by key: in memory always and, when PRODUCTION is true (the default), also in Redis under
-// "object:<key>" for CACHE_DURATION (5 minutes by default). With PRODUCTION false nothing reaches Redis. Use it for
-// records read often from a database; mem is memory only with a TTL and ephemeral expires unread keys.
+// Package dt keeps objects by key in the cache, under "object:<key>" for CACHE_DURATION (5 minutes by default), and
+// reads them back with the type they were stored with. With PRODUCTION false (true by default) the cache is neither
+// written nor read: the value lives only in the object Up returns. Use it for records read often from a database; mem
+// is memory only with a TTL and ephemeral expires unread keys.
 package dt
 
 import (
-	"encoding/json"
-	"fmt"
-
 	"github.com/cgalvisleon/et/cache"
 	"github.com/cgalvisleon/et/envar"
 )
 
 /**
-* Up
-* @param key string, data et.Item
-* @return Object
-**/
-func Up(key string, data any) Object {
-	key = fmt.Sprintf("object:%s", key)
-	obj := newObject(key)
-	production := envar.GetBool("PRODUCTION", true)
-	obj.up(data, production)
-
-	return *obj
-}
-
-/**
-* GetObject: Reads into dest what Up stored: a []byte is taken as JSON text and any other value as itself
-* @param key string, dest any
-* @return bool, error
-**/
-func GetObject(key string, dest any) (bool, error) {
-	key = fmt.Sprintf("object:%s", key)
-	// Value stays as it was stored: through any, a big integer would lose digits
-	var result struct {
-		Value json.RawMessage `json:"value"`
-		Ok    bool            `json:"ok"`
-		Type  string          `json:"type"`
-	}
-	exists, err := cache.GetObject(key, &result)
-	if err != nil {
-		return false, err
-	}
-
-	if !exists || !result.Ok {
-		return false, nil
-	}
-
-	bt := []byte(result.Value)
-	if result.Type == typeBytes {
-		// bytes are base64 text inside the stored JSON
-		var text []byte
-		if err := json.Unmarshal(result.Value, &text); err != nil {
-			return false, err
-		}
-		bt = text
-	}
-
-	err = json.Unmarshal(bt, dest)
-	if err != nil {
-		return false, err
-	}
-
-	return exists, nil
-}
-
-/**
-* Get
+* keyOf: The cache key of an object
 * @param key string
-* @return Object
+* @return string
+**/
+func keyOf(key string) string {
+	return "object:" + key
+}
+
+/**
+* useCache: Whether the objects go to the cache (PRODUCTION)
+* @return bool
+**/
+func useCache() bool {
+	return envar.GetBool("PRODUCTION", true)
+}
+
+/**
+* Up: Stores value under key; an empty et.Json, et.Item, et.Items or et.List removes the key
+* @param key string, value any
+* @return *Object, error (the object, never nil, keeps the value even if the cache could not store it)
+**/
+func Up(key string, value any) (*Object, error) {
+	result := newObject(keyOf(key))
+	err := result.up(value)
+	return result, err
+}
+
+/**
+* Get: Reads what Up stored under key
+* @param key string
+* @return *Object (never nil; Ok is false if the key is missing or could not be read)
 **/
 func Get(key string) *Object {
-	key = fmt.Sprintf("object:%s", key)
-	var result *Object
-	exists, err := cache.GetObject(key, &result)
-	if err != nil {
+	key = keyOf(key)
+	if !useCache() {
 		return newObject(key)
 	}
 
-	if !exists {
+	var data stored
+	exists, err := cache.GetObject(key, &data)
+	if err != nil || !exists || !data.Ok {
 		return newObject(key)
 	}
 
-	return result
+	return data.object(key)
 }
 
 /**
-* Drop
+* Drop: Removes key from the cache
 * @param key string
+* @return error
 **/
 func Drop(key string) error {
-	key = fmt.Sprintf("object:%s", key)
-	_, err := cache.Delete(key)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return newObject(keyOf(key)).drop()
 }

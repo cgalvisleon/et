@@ -302,6 +302,7 @@ func (r *Records) do(id, name string, params et.Json, actor Actor, guard func(tx
 	}
 	r.notify(ActionDo, name, id, changes, actor)
 	r.rollups([]et.Json{row}, []et.Json{view})
+	r.texts([]et.Json{row}, []et.Json{view})
 
 	return et.Item{Ok: true, Result: view}, nil
 }
@@ -353,6 +354,7 @@ func (r *Records) read(id string, tags bool) (et.Item, error) {
 	}
 	view := r.entity.View(row)
 	r.rollups([]et.Json{row}, []et.Json{view})
+	r.texts([]et.Json{row}, []et.Json{view})
 	if tags {
 		r.tags(row, view)
 	}
@@ -423,6 +425,7 @@ func (r *Records) Query(query et.Json) (et.List, error) {
 		views[i] = r.entity.View(row)
 	}
 	r.rollups(items.Result, views)
+	r.texts(items.Result, views)
 	items.Result = views
 
 	return items.ToList(all, page, limit), nil

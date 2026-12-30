@@ -25,6 +25,7 @@ func (s *Store) stepsCrud() entity {
 		notEditable: &MSG_STEP_NOT_EDITABLE,
 		deleted:     &MSG_STEP_DELETED_SUCCESSFULLY,
 		statuses:    []string{jsql.OF_SYSTEM},
+		module:      true,
 	}
 }
 
@@ -86,6 +87,9 @@ func (s *Store) NewStep(scope Scope, data et.Json) (et.Item, error) {
 	data[jsql.TENANT_ID] = tenantId
 	data[MODULE_ID] = cmp.Or(scope.ModuleId, data.TrimString(MODULE_ID))
 	delete(data, jsql.CODE)
+	if err := s.moduleOf(data); err != nil {
+		return et.Item{}, err
+	}
 
 	kind, err := stepKind(data)
 	if err != nil {
@@ -141,6 +145,10 @@ func (s *Store) UpdateStep(scope Scope, id string, data et.Json) (et.Item, error
 	}
 
 	if err := guard(scope, current.Result); err != nil {
+		return et.Item{}, err
+	}
+
+	if err := s.moduleOf(data); err != nil {
 		return et.Item{}, err
 	}
 

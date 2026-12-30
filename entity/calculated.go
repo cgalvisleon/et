@@ -14,13 +14,15 @@ import (
 )
 
 // Los atributos calculados: se leen con el registro y no se guardan ni se escriben. Un rollup agrega los registros de otro
-// modelo que apuntan a este; una tag toma su valor de un consumo REST y solo se calcula al pedir un registro (Get). Uno que
+// modelo que apuntan a este; una tag toma su valor de un consumo REST y solo se calcula al pedir un registro (Get); un
+// template arma un texto con otros campos del registro ("Nombre: {{nombre}}"), como una columna TEMPLATE de jsql. Uno que
 // falla queda nulo y se dice en _errors: la lectura no falla
 
 // Los tipos de un calculado y la clave donde van los que fallaron
 const (
-	CalcRollup = "rollup"
-	CalcTag    = "tag"
+	CalcRollup   = "rollup"
+	CalcTag      = "tag"
+	CalcTemplate = "template"
 
 	fieldErrors   = "_errors"
 	maxCalculated = 20
@@ -38,6 +40,7 @@ type calculated struct {
 	key, agg, column string
 	where            []*et.Condition
 	tag              jsql.TagConfig
+	template         string
 }
 
 /**
@@ -48,7 +51,7 @@ type calculated struct {
 func calculatedOf(row et.Json) (calculated, error) {
 	result := calculated{
 		name: row.Str("name"), kind: row.Str("type"), model: row.Str("model"), field: row.Str("field"),
-		key: row.Str("key"), agg: row.Str("agg"), column: row.Str("of"),
+		key: row.Str("key"), agg: row.Str("agg"), column: row.Str("of"), template: row.Str("template"),
 	}
 	if result.key == "" {
 		result.key = fieldId
@@ -117,7 +120,7 @@ func RelatedModels(definition et.Json) []string {
 }
 
 /**
-* calculated: Revisa los calculados {name, label?, type rollup|tag, model, field, key?, agg, of?, where? | tag}
+* calculated: Revisa los calculados {name, label?, type rollup|tag|template, model, field, key?, agg, of?, where? | tag | template}
 * @param value any
 * @return []string: sus nombres
 **/
@@ -144,6 +147,13 @@ func (v *validator) calculated(value any) []string {
 			} else if err := tagOf(tag, &config); err != nil {
 				v.fail("%s: %s", name, err.Error())
 			} else if _, err := tagModel(v.open()).DefineTag(name, config); err != nil {
+				v.fail("%s", err.Error())
+			}
+		case CalcTemplate:
+			// Sin los ocultos: su texto los mostraría
+			if template := item.Str("template"); strings.TrimSpace(template) == "" {
+				v.fail(MSG_CALC_TEMPLATE, name)
+			} else if _, err := tagModel(v.open()).DefineTemplate(name, template); err != nil {
 				v.fail("%s", err.Error())
 			}
 		default:
@@ -337,6 +347,26 @@ func (r *Records) aggregate(item calculated, rows []et.Json) (map[string]any, er
 	}
 
 	return result, nil
+}
+
+/**
+* texts: Pone en unos registros el texto de sus templates
+* @param rows, views []et.Json: las filas y lo que se devuelve de cada una
+**/
+func (r *Records) texts(rows, views []et.Json) {
+	for _, item := range r.entity.calculated {
+		if item.kind != CalcTemplate {
+			continue
+		}
+		for i, row := range rows {
+			text, err := jsql.RenderTemplate(item.template, row)
+			if err != nil {
+				r.failed(views[i], item.name, err)
+				continue
+			}
+			views[i][item.name] = text
+		}
+	}
 }
 
 /**

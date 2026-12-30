@@ -1,7 +1,6 @@
 package dt
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,347 +11,426 @@ import (
 	"github.com/cgalvisleon/et/et"
 )
 
-// typeBytes: The Type of an Object that holds a []byte
-const typeBytes = "[]uint8"
-
+// Object: A value with its key; read it with the method of the type it was stored with (Type)
 type Object struct {
-	Value  any           `json:"value"`
-	Ok     bool          `json:"ok"`
-	Type   string        `json:"type"`
-	Key    string        `json:"key"`
-	Expire time.Duration `json:"duration"`
+	Key    string          `json:"key"`
+	Value  any             `json:"value"`
+	Ok     bool            `json:"ok"`
+	Type   string          `json:"type"`
+	Expire time.Duration   `json:"duration"`
+	raw    json.RawMessage // the value as JSON: what a read from the cache converts to Type
+}
+
+// stored: An Object as it is written in the cache
+type stored struct {
+	Key    string          `json:"key"`
+	Value  json.RawMessage `json:"value"`
+	Ok     bool            `json:"ok"`
+	Type   string          `json:"type"`
+	Expire time.Duration   `json:"duration"`
 }
 
 /**
-* newObject
+* object: The Object of what was read from the cache
 * @param key string
 * @return *Object
 **/
-func newObject(key string) *Object {
-	duration := envar.GetDuration("CACHE_DURATION", 5*time.Minute)
+func (s stored) object(key string) *Object {
 	return &Object{
 		Key:    key,
-		Expire: duration,
+		Value:  decodeValue(s.Value),
+		Ok:     s.Ok,
+		Type:   s.Type,
+		Expire: s.Expire,
+		raw:    s.Value,
 	}
 }
 
-/**
-* ToString
-* @return string
-**/
-func (s *Object) ToString() string {
-	bt, err := json.Marshal(s)
-	if err != nil {
-		return ""
-	}
-	return string(bt)
-}
+// record: An et.Json that keeps its big integers when it is decoded
+type record et.Json
 
 /**
-* save
-* @return bool
-**/
-func (s *Object) save() bool {
-	production := envar.GetBool("PRODUCTION", true)
-	if !production {
-		return false
-	}
-
-	cache.Set(s.Key, s.ToString(), s.Expire)
-	return true
-}
-
-/**
-* up
-* @param data any, save bool
-**/
-func (s *Object) up(data any, save bool) {
-	switch v := data.(type) {
-	case et.Item:
-		if !v.Ok {
-			s.drop()
-			return
-		}
-	case et.Items:
-		if !v.Ok {
-			s.drop()
-			return
-		}
-	case et.Json:
-		if v.IsEmpty() {
-			s.drop()
-			return
-		}
-	case et.List:
-		if v.Count == 0 {
-			s.drop()
-			return
-		}
-	}
-
-	s.Value = data
-	s.Ok = true
-	s.Type = fmt.Sprintf("%T", data)
-	if save {
-		s.save()
-	}
-}
-
-/**
-* drop
+* UnmarshalJSON: Decodes an object with decodeValue
+* @param data []byte
 * @return error
 **/
-func (s *Object) drop() error {
-	_, err := cache.Delete(s.Key)
-	if err != nil {
-		return err
+func (s *record) UnmarshalJSON(data []byte) error {
+	value := decodeValue(data)
+	result, ok := value.(map[string]any)
+	if !ok && value != nil {
+		return errors.New(MSG_VALUE_IS_NOT_JSON)
 	}
-
+	*s = result
 	return nil
 }
 
 /**
-* byte
-* @return []byte
+* recordsOf: The records as et.Json
+* @param values []record
+* @return []et.Json
 **/
-func (s *Object) Byte() ([]byte, error) {
-	switch v := s.Value.(type) {
-	case []byte:
-		return v, nil
-	case string: // bytes come back from JSON as base64 text
-		return base64.StdEncoding.DecodeString(v)
-	default:
-		return nil, errors.New(MSG_VALUE_IS_NOT_BYTE)
+func recordsOf(values []record) []et.Json {
+	if values == nil {
+		return nil
+	}
+	result := make([]et.Json, len(values))
+	for i, value := range values {
+		result[i] = et.Json(value)
+	}
+	return result
+}
+
+/**
+* decodeValue: Decodes a JSON value like et.ToJson does: an integer that a float64 can't hold comes back as int64
+* @param raw []byte
+* @return any (nil if it is not JSON)
+**/
+func decodeValue(raw []byte) any {
+	result, err := et.ToJson(`{"value":` + string(raw) + `}`)
+	if err != nil {
+		return nil
+	}
+	return result["value"]
+}
+
+/**
+* valueAs: The value as T, only if it was stored with that type
+* @param s *Object, message string
+* @return T, error
+**/
+func valueAs[T any](s *Object, message string) (T, error) {
+	var result T
+	if s.Type != fmt.Sprintf("%T", result) {
+		return result, errors.New(message)
+	}
+	if value, ok := s.Value.(T); ok {
+		return value, nil
+	}
+	err := s.decode(&result, message)
+	return result, err
+}
+
+/**
+* newObject: An empty object that lasts CACHE_DURATION
+* @param key string
+* @return *Object
+**/
+func newObject(key string) *Object {
+	return &Object{
+		Key:    key,
+		Expire: envar.GetDuration("CACHE_DURATION", 12*time.Hour),
 	}
 }
 
 /**
-* String
-* @return string
+* decode: Converts the JSON of the value into dest
+* @param dest any, message string
+* @return error
 **/
-func (s *Object) String() (string, error) {
-	result, ok := s.Value.(string)
-	if !ok {
-		return "", errors.New(MSG_VALUE_IS_NOT_STRING)
+func (s *Object) decode(dest any, message string) error {
+	if err := json.Unmarshal(s.raw, dest); err != nil {
+		return fmt.Errorf("%s: %w", message, err)
 	}
-	return result, nil
+	return nil
 }
 
 /**
-* Int
-* @return int
+* save: Writes the object in the cache
+* @return error
 **/
-func (s *Object) Int() (int, error) {
-	result, ok := s.Value.(int)
-	if !ok {
-		return 0, errors.New(MSG_VALUE_IS_NOT_INT)
+func (s *Object) save() error {
+	if !useCache() {
+		return nil
 	}
-	return result, nil
+
+	text, err := json.Marshal(stored{Key: s.Key, Value: s.raw, Ok: s.Ok, Type: s.Type, Expire: s.Expire})
+	if err != nil {
+		return err
+	}
+	return cache.SetText(s.Key, string(text), s.Expire)
 }
 
 /**
-* Int64
-* @return int64
-**/
-func (s *Object) Int64() (int64, error) {
-	result, ok := s.Value.(int64)
-	if !ok {
-		return 0, errors.New(MSG_VALUE_IS_NOT_INT64)
-	}
-	return result, nil
-}
-
-/**
-* Float
-* @return float64
-**/
-func (s *Object) Float() (float64, error) {
-	result, ok := s.Value.(float64)
-	if !ok {
-		return 0, errors.New(MSG_VALUE_IS_NOT_FLOAT)
-	}
-	return result, nil
-}
-
-/**
-* Bool
+* isEmpty: Whether data is an et value without content
+* @param data any
 * @return bool
 **/
-func (s *Object) Bool() (bool, error) {
-	result, ok := s.Value.(bool)
-	if !ok {
-		return false, errors.New(MSG_VALUE_IS_NOT_BOOL)
+func isEmpty(data any) bool {
+	switch v := data.(type) {
+	case et.Item:
+		return !v.Ok
+	case et.Items:
+		return !v.Ok
+	case et.Json:
+		return v.IsEmpty()
+	case et.List:
+		return v.Count == 0
+	default:
+		return false
 	}
-	return result, nil
 }
 
 /**
-* Time
-* @return time.Time
+* up: Puts data in the object and saves it; an empty one removes the key
+* @param data any
+* @return error
+**/
+func (s *Object) up(data any) error {
+	if isEmpty(data) {
+		return s.drop()
+	}
+
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+
+	s.raw = raw
+	s.Value = data
+	s.Ok = true
+	s.Type = fmt.Sprintf("%T", data)
+	return s.save()
+}
+
+/**
+* drop: Removes the key from the cache
+* @return error
+**/
+func (s *Object) drop() error {
+	if !useCache() {
+		return nil
+	}
+
+	_, err := cache.Delete(s.Key)
+	return err
+}
+
+/**
+* Byte: The value stored as []byte
+* @return []byte, error
+**/
+func (s *Object) Byte() ([]byte, error) {
+	return valueAs[[]byte](s, MSG_VALUE_IS_NOT_BYTE)
+}
+
+/**
+* String: The value stored as string
+* @return string, error
+**/
+func (s *Object) String() (string, error) {
+	return valueAs[string](s, MSG_VALUE_IS_NOT_STRING)
+}
+
+/**
+* Int: The value stored as int
+* @return int, error
+**/
+func (s *Object) Int() (int, error) {
+	return valueAs[int](s, MSG_VALUE_IS_NOT_INT)
+}
+
+/**
+* Int64: The value stored as int64
+* @return int64, error
+**/
+func (s *Object) Int64() (int64, error) {
+	return valueAs[int64](s, MSG_VALUE_IS_NOT_INT64)
+}
+
+/**
+* Float: The value stored as float64
+* @return float64, error
+**/
+func (s *Object) Float() (float64, error) {
+	return valueAs[float64](s, MSG_VALUE_IS_NOT_FLOAT)
+}
+
+/**
+* Bool: The value stored as bool
+* @return bool, error
+**/
+func (s *Object) Bool() (bool, error) {
+	return valueAs[bool](s, MSG_VALUE_IS_NOT_BOOL)
+}
+
+/**
+* Time: The value stored as time.Time
+* @return time.Time, error
 **/
 func (s *Object) Time() (time.Time, error) {
-	result, ok := s.Value.(time.Time)
-	if !ok {
-		return time.Time{}, errors.New(MSG_VALUE_IS_NOT_TIME)
-	}
-	return result, nil
+	return valueAs[time.Time](s, MSG_VALUE_IS_NOT_TIME)
 }
 
 /**
-* Duration
-* @return time.Duration
+* Duration: The value stored as time.Duration
+* @return time.Duration, error
 **/
 func (s *Object) Duration() (time.Duration, error) {
-	result, ok := s.Value.(time.Duration)
-	if !ok {
-		return 0, errors.New(MSG_VALUE_IS_NOT_DURATION)
-	}
-	return result, nil
+	return valueAs[time.Duration](s, MSG_VALUE_IS_NOT_DURATION)
 }
 
 /**
-* Array
-* @return []any
+* Array: The value as a list; any type that is a list in JSON serves
+* @return []any, error
 **/
 func (s *Object) Array() ([]any, error) {
-	result, ok := s.Value.([]any)
-	if !ok {
-		return nil, errors.New(MSG_VALUE_IS_NOT_ARRAY)
+	if result, ok := s.Value.([]any); ok {
+		return result, nil
 	}
-	return result, nil
+	if result, ok := decodeValue(s.raw).([]any); ok {
+		return result, nil
+	}
+	return nil, errors.New(MSG_VALUE_IS_NOT_ARRAY)
 }
 
 /**
-* Json
-* @return et.Json
+* Json: The value as an object; any type that is an object in JSON serves, a struct too
+* @return et.Json, error
 **/
 func (s *Object) Json() (et.Json, error) {
 	switch v := s.Value.(type) {
 	case et.Json:
 		return v, nil
-	case map[string]any: // an object comes back from JSON as a plain map
+	case map[string]any:
 		return et.Json(v), nil
-	default:
-		return et.Json{}, errors.New(MSG_VALUE_IS_NOT_JSON)
 	}
+	if result, ok := decodeValue(s.raw).(map[string]any); ok {
+		return et.Json(result), nil
+	}
+	return et.Json{}, errors.New(MSG_VALUE_IS_NOT_JSON)
 }
 
 /**
-* Item
-* @return et.Item
+* Item: The value stored as et.Item
+* @return et.Item, error
 **/
 func (s *Object) Item() (et.Item, error) {
-	result, ok := s.Value.(et.Item)
-	if !ok {
+	if s.Type != "et.Item" {
 		return et.Item{}, errors.New(MSG_VALUE_IS_NOT_ITEM)
 	}
-	return result, nil
+	if result, ok := s.Value.(et.Item); ok {
+		return result, nil
+	}
+
+	var data struct {
+		Ok     bool   `json:"ok"`
+		Result record `json:"result"`
+	}
+	if err := s.decode(&data, MSG_VALUE_IS_NOT_ITEM); err != nil {
+		return et.Item{}, err
+	}
+	return et.Item{Ok: data.Ok, Result: et.Json(data.Result)}, nil
 }
 
 /**
-* Items
-* @return et.Items
+* Items: The value stored as et.Items
+* @return et.Items, error
 **/
 func (s *Object) Items() (et.Items, error) {
-	result, ok := s.Value.(et.Items)
-	if !ok {
+	if s.Type != "et.Items" {
 		return et.Items{}, errors.New(MSG_VALUE_IS_NOT_ITEMS)
 	}
-	return result, nil
+	if result, ok := s.Value.(et.Items); ok {
+		return result, nil
+	}
+
+	var data struct {
+		Ok     bool     `json:"ok"`
+		Count  int      `json:"count"`
+		Result []record `json:"result"`
+	}
+	if err := s.decode(&data, MSG_VALUE_IS_NOT_ITEMS); err != nil {
+		return et.Items{}, err
+	}
+	return et.Items{Ok: data.Ok, Count: data.Count, Result: recordsOf(data.Result)}, nil
 }
 
 /**
-* List
-* @return et.List
+* List: The value stored as et.List
+* @return et.List, error
 **/
 func (s *Object) List() (et.List, error) {
-	result, ok := s.Value.(et.List)
-	if !ok {
+	if s.Type != "et.List" {
 		return et.List{}, errors.New(MSG_VALUE_IS_NOT_LIST)
 	}
-	return result, nil
+	if result, ok := s.Value.(et.List); ok {
+		return result, nil
+	}
+
+	var data struct {
+		et.List
+		Result []record `json:"result"`
+	}
+	if err := s.decode(&data, MSG_VALUE_IS_NOT_LIST); err != nil {
+		return et.List{}, err
+	}
+	data.List.Result = recordsOf(data.Result)
+	return data.List, nil
 }
 
 /**
-* ArrayStr
-* @return []string
+* ArrayStr: The value stored as []string
+* @return []string, error
 **/
 func (s *Object) ArrayStr() ([]string, error) {
-	result, ok := s.Value.([]string)
-	if !ok {
-		return nil, errors.New(MSG_VALUE_IS_NOT_ARRAY_STR)
-	}
-	return result, nil
+	return valueAs[[]string](s, MSG_VALUE_IS_NOT_ARRAY_STR)
 }
 
 /**
-* ArrayInt
-* @return []int
+* ArrayInt: The value stored as []int
+* @return []int, error
 **/
 func (s *Object) ArrayInt() ([]int, error) {
-	result, ok := s.Value.([]int)
-	if !ok {
-		return nil, errors.New(MSG_VALUE_IS_NOT_ARRAY_INT)
-	}
-	return result, nil
+	return valueAs[[]int](s, MSG_VALUE_IS_NOT_ARRAY_INT)
 }
 
 /**
-* ArrayInt64
-* @return []int64
+* ArrayInt64: The value stored as []int64
+* @return []int64, error
 **/
 func (s *Object) ArrayInt64() ([]int64, error) {
-	result, ok := s.Value.([]int64)
-	if !ok {
-		return nil, errors.New(MSG_VALUE_IS_NOT_ARRAY_INT64)
-	}
-	return result, nil
+	return valueAs[[]int64](s, MSG_VALUE_IS_NOT_ARRAY_INT64)
 }
 
 /**
-* ArrayFloat
-* @return []float64
+* ArrayFloat: The value stored as []float64
+* @return []float64, error
 **/
 func (s *Object) ArrayFloat() ([]float64, error) {
-	result, ok := s.Value.([]float64)
-	if !ok {
-		return nil, errors.New(MSG_VALUE_IS_NOT_ARRAY_FLOAT)
-	}
-	return result, nil
+	return valueAs[[]float64](s, MSG_VALUE_IS_NOT_ARRAY_FLOAT)
 }
 
 /**
-* ArrayTime
-* @return []time.Time
+* ArrayTime: The value stored as []time.Time
+* @return []time.Time, error
 **/
 func (s *Object) ArrayTime() ([]time.Time, error) {
-	result, ok := s.Value.([]time.Time)
-	if !ok {
-		return nil, errors.New(MSG_VALUE_IS_NOT_ARRAY_TIME)
-	}
-	return result, nil
+	return valueAs[[]time.Time](s, MSG_VALUE_IS_NOT_ARRAY_TIME)
 }
 
 /**
-* ArrayDuration
-* @return []time.Duration
+* ArrayDuration: The value stored as []time.Duration
+* @return []time.Duration, error
 **/
 func (s *Object) ArrayDuration() ([]time.Duration, error) {
-	result, ok := s.Value.([]time.Duration)
-	if !ok {
-		return nil, errors.New(MSG_VALUE_IS_NOT_ARRAY_DURATION)
-	}
-	return result, nil
+	return valueAs[[]time.Duration](s, MSG_VALUE_IS_NOT_ARRAY_DURATION)
 }
 
 /**
-* ArrayJson
-* @return []et.Json
+* ArrayJson: The value stored as []et.Json
+* @return []et.Json, error
 **/
 func (s *Object) ArrayJson() ([]et.Json, error) {
-	result, ok := s.Value.([]et.Json)
-	if !ok {
+	if s.Type != "[]et.Json" {
 		return nil, errors.New(MSG_VALUE_IS_NOT_ARRAY_JSON)
 	}
-	return result, nil
+	if result, ok := s.Value.([]et.Json); ok {
+		return result, nil
+	}
+
+	var data []record
+	if err := s.decode(&data, MSG_VALUE_IS_NOT_ARRAY_JSON); err != nil {
+		return nil, err
+	}
+	return recordsOf(data), nil
 }

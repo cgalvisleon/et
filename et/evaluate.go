@@ -255,9 +255,9 @@ func applyFunction(fn Function, val any) any {
 }
 
 /**
-* fieldValue
+* fieldValue: The value of the condition field in data, following its path "a->b"; nil when missing.
 * @param data Json
-* @return any, error
+* @return any
 **/
 func (s *Condition) fieldValue(data Json) (result any) {
 	result = data
@@ -290,7 +290,7 @@ func (s *Condition) fieldValue(data Json) (result any) {
 }
 
 /**
-* applyOpEq
+* applyOpEq: Whether val equals the condition value; false with nil. A list value takes its first element.
 * @param val any
 * @return bool
 **/
@@ -329,7 +329,7 @@ func (s *Condition) applyOpEq(val any) bool {
 }
 
 /**
-* applyOpNeg
+* applyOpNeg: Whether val does not equal the condition value (the opposite of applyOpEq, so true with nil).
 * @param val any
 * @return bool
 **/
@@ -372,7 +372,7 @@ func (s *Condition) applyOpOrdered(val any, test func(int) bool) bool {
 }
 
 /**
-* applyOpLess
+* applyOpLess: Whether val is less than the condition value; false with nil.
 * @param val any
 * @return bool
 **/
@@ -381,7 +381,7 @@ func (s *Condition) applyOpLess(val any) bool {
 }
 
 /**
-* applyOpLessEq
+* applyOpLessEq: Whether val is less than or equal to the condition value; false with nil.
 * @param val any
 * @return bool
 **/
@@ -390,7 +390,7 @@ func (s *Condition) applyOpLessEq(val any) bool {
 }
 
 /**
-* applyOpMore
+* applyOpMore: Whether val is greater than the condition value; false with nil.
 * @param val any
 * @return bool
 **/
@@ -399,7 +399,7 @@ func (s *Condition) applyOpMore(val any) bool {
 }
 
 /**
-* applyOpMoreEq
+* applyOpMoreEq: Whether val is greater than or equal to the condition value; false with nil.
 * @param val any
 * @return bool
 **/
@@ -408,7 +408,8 @@ func (s *Condition) applyOpMoreEq(val any) bool {
 }
 
 /**
-* applyOpLike
+* applyOpLike: Whether val, a text, matches the pattern of the condition (MatchLike); false with anything else.
+* A list or an object as pattern takes its first value.
 * @param val any
 * @return bool
 **/
@@ -487,7 +488,7 @@ func (s *Condition) applyOpSearch(val any) bool {
 }
 
 /**
-* applyOpIn
+* applyOpIn: Whether val is in the list of the condition; false with nil or when the condition value is not a list.
 * @param val any
 * @return bool
 **/
@@ -525,7 +526,7 @@ func (s *Condition) applyOpIn(val any) bool {
 }
 
 /**
-* applyOpNotIn
+* applyOpNotIn: The opposite of applyOpIn, so true with nil.
 * @param val any
 * @return bool
 **/
@@ -535,7 +536,7 @@ func (s *Condition) applyOpNotIn(val any) bool {
 }
 
 /**
-* applyOpIs
+* applyOpIs: Whether val equals the condition value, nil being equal to nil.
 * @param val any
 * @return bool
 **/
@@ -556,7 +557,7 @@ func (s *Condition) applyOpIs(val any) bool {
 }
 
 /**
-* applyOpNull
+* applyOpNull: Whether val is nil.
 * @param val any
 * @return bool
 **/
@@ -565,7 +566,7 @@ func (s *Condition) applyOpNull(val any) bool {
 }
 
 /**
-* applyOpNotNull
+* applyOpNotNull: Whether val is not nil.
 * @param val any
 * @return bool
 **/
@@ -575,7 +576,7 @@ func (s *Condition) applyOpNotNull(val any) bool {
 }
 
 /**
-* applyOpBetween
+* applyOpBetween: Whether val is inside the range, both ends included; false with nil or an unreadable range.
 * @param val any
 * @return bool
 **/
@@ -585,7 +586,7 @@ func (s *Condition) applyOpBetween(val any) bool {
 }
 
 /**
-* applyOpNotBetween: As SQL, nil or an unreadable range is false
+* applyOpNotBetween: Whether val is outside the range; as in SQL, false with nil or an unreadable range.
 * @param val any
 * @return bool
 **/
@@ -595,7 +596,7 @@ func (s *Condition) applyOpNotBetween(val any) bool {
 }
 
 /**
-* between: Whether val is inside the range; ok is false with nil or a range that does not compare
+* between: Whether val is inside the range; ok is false with nil or a range that does not compare.
 * @param val any
 * @return in bool, ok bool
 **/
@@ -623,7 +624,7 @@ func (s *Condition) between(val any) (in bool, ok bool) {
 }
 
 /**
-* ToBetween: Reads the range: a BetweenValue, {min, max} or [min, max]
+* ToBetween: Reads the range: a BetweenValue, {min, max} or [min, max].
 * @param v any
 * @return BetweenValue, bool
 **/
@@ -633,7 +634,7 @@ func ToBetween(v any) (BetweenValue, bool) {
 }
 
 /**
-* getBetweenRange: Gets the min and max values from a between range
+* getBetweenRange: The min and max of a range (see ToBetween); ok is false when it is not one.
 * @param v any
 * @return min any, max any, ok bool
 **/
@@ -672,9 +673,8 @@ func getBetweenRange(v any) (min any, max any, ok bool) {
 }
 
 /**
-* coerceForComparison: Normalizes val and the condition value so that a
-* datetime can be compared against its string representation, regardless of
-* which side carries the time.Time and which carries the string.
+* coerceForComparison: When one side is a time and the other a date text, turns the text into a time so they compare;
+* otherwise both stay as they are.
 * @param val any, cv Value
 * @return any, Value
 **/
@@ -698,7 +698,7 @@ func coerceForComparison(val any, cv Value) (any, Value) {
 }
 
 /**
-* ApplyToIndex
+* ApplyToIndex: The keys of an index that meet the condition; none when its field is not a name.
 * @param keys []string
 * @return []string
 **/
@@ -817,7 +817,7 @@ func (n number) float() float64 {
 
 /**
 * compareNumbers: Compares two numbers, integers exactly; NaN does not compare.
-* @param a any, b any
+* @param a, b any
 * @return int, bool
 **/
 func compareNumbers(a, b any) (int, bool) {
@@ -859,7 +859,7 @@ func compareNumbers(a, b any) (int, bool) {
 
 /**
 * MatchLike: SQL LIKE, case insensitive (%, _, \\ escapes; * as %).
-* @param value string, pattern string
+* @param value, pattern string
 * @return bool
 **/
 func MatchLike(value, pattern string) bool {
@@ -911,8 +911,9 @@ func MatchLike(value, pattern string) bool {
 }
 
 /**
-* equalsAny: Compares two values
-* @param a any, b any
+* equalsAny: Whether two values are equal: times by instant, numbers exactly across types, the rest only with the same type;
+* the error is always nil.
+* @param a, b any
 * @return bool, error
 **/
 func equalsAny(a, b any) (bool, error) {
@@ -957,8 +958,8 @@ func equalsAny(a, b any) (bool, error) {
 }
 
 /**
-* compareAnyOrdered: Compares two values
-* @param a any, b any
+* compareAnyOrdered: Compares two times, two texts or two numbers: -1, 0 or 1; false when they do not compare.
+* @param a, b any
 * @return int, bool
 **/
 func compareAnyOrdered(a, b any) (int, bool) {
@@ -994,7 +995,7 @@ func compareAnyOrdered(a, b any) (int, bool) {
 }
 
 /**
-* firstOfSlice: Returns the first element of a slice/array value.
+* firstOfSlice: The first element of a list; false when v is not a list or is empty.
 * @param v any
 * @return any, bool
 **/

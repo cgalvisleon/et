@@ -186,3 +186,51 @@ func TestSeriesConcurrent(t *testing.T) {
 		})
 	}
 }
+
+/**
+* TestOnCommit: What a trigger leaves with OnCommit runs once, after the commit and with the row already visible; a rollback discards it.
+* @param t *testing.T
+**/
+func TestOnCommit(t *testing.T) {
+	for _, tg := range localTargets() {
+		t.Run(tg.name, func(t *testing.T) {
+			db := connect(t, tg)
+			model := defineCoded(t, db, tg.schema, "on_commit")
+			calls := 0
+			model.AfterInsert(func(tx *jsql.Tx, old, new et.Json) error {
+				tx.OnCommit(func() {
+					calls++
+					if saved, err := model.Where(jsql.Eq("id", new.Str("id"))).Exists(); err != nil || !saved {
+						t.Errorf("not visible: %v, %v", saved, err)
+					}
+				})
+				return nil
+			})
+
+			for i, commit := range []bool{false, true} {
+				tx := jsql.NewTx()
+				if _, err := model.Insert(et.Json{"id": fmt.Sprintf("c%d", i)}).ExecTx(tx); err != nil {
+					t.Fatal(err)
+				}
+				if calls != 0 {
+					t.Fatal("it ran before the commit")
+				}
+				end := tx.Rollback
+				if commit {
+					end = tx.Commit
+				}
+				if err := end(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if calls != 1 {
+				t.Errorf("%d calls, want 1", calls)
+			}
+
+			// Without a transaction of the caller, the one of the command
+			if _, err := model.Insert(et.Json{"id": "c2"}).Exec(); err != nil || calls != 2 {
+				t.Errorf("%d calls, %v", calls, err)
+			}
+		})
+	}
+}

@@ -1,12 +1,14 @@
 package cache
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/cgalvisleon/et/envar"
+	"github.com/redis/go-redis/v9"
 )
 
 // TestLoadFallsBackToMemory checks that without REDIS_HOST the package-level
@@ -155,5 +157,30 @@ func TestLoadRedisDown(t *testing.T) {
 	})
 	if err := Load(); err == nil || IsLoad() {
 		t.Fatalf("Load with Redis down = %v, loaded %v; want an error", err, IsLoad())
+	}
+}
+
+// TestSetText checks that SetText stores a text and reports a cache that is not loaded or a Redis that fails.
+func TestSetText(t *testing.T) {
+	Close()
+	if err := SetText("a", "x", time.Minute); err == nil {
+		t.Error("no error without a loaded cache")
+	}
+
+	conn = &Conn{Client: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1}), ctx: context.Background()}
+	err := SetText("a", "x", time.Minute)
+	conn.Client.Close()
+	conn = nil
+	if err == nil {
+		t.Error("no error with Redis down")
+	}
+
+	local = newMemStore()
+	t.Cleanup(Close)
+	if err := SetText("a", "x", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if got, exists, err := Get("a", ""); err != nil || !exists || got != "x" {
+		t.Errorf("Get = %q, %v, %v; want x", got, exists, err)
 	}
 }

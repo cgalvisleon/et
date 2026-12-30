@@ -14,7 +14,7 @@ import (
 )
 
 /**
-* Json in goja (jrex, jwf): one representation both ways.
+* Json in goja (jwf): one representation both ways.
 *
 * Go → JavaScript (ToJS): a Json (or a map[string]any, an Item, an Items, a List) is an object over the same Go map: its
 * keys are properties (obj.name, obj.user.email, obj.name = "x", delete obj.name, Object.keys, JSON.stringify) and the
@@ -41,13 +41,18 @@ type jsObject struct {
 }
 
 /**
-* JsonValue: The Json behind the object (the same Go map); with it, Json reads a nested object that goja exported as is
+* JsonValue: The Json behind the object (the same Go map); with it, Json reads a nested object that goja exported as is.
 * @return Json
 **/
 func (o *jsObject) JsonValue() Json {
 	return o.data
 }
 
+/**
+* Get: The value of a key for JavaScript, a nested object always as the same one; nil sends goja to the prototype (the methods).
+* @param key string
+* @return goja.Value
+**/
 func (o *jsObject) Get(key string) goja.Value {
 	value, ok := o.data[key]
 	if !ok {
@@ -66,38 +71,64 @@ func (o *jsObject) Get(key string) goja.Value {
 	return ToJS(o.vm, value)
 }
 
+/**
+* Set: Stores a JavaScript value in the Go map (FromJS).
+* @param key string, val goja.Value
+* @return bool
+**/
 func (o *jsObject) Set(key string, val goja.Value) bool {
 	o.data[key] = FromJS(val)
 	delete(o.kids, key)
 	return true
 }
 
+/**
+* Has: Whether the Go map has the key (the "in" operator).
+* @param key string
+* @return bool
+**/
 func (o *jsObject) Has(key string) bool {
 	_, ok := o.data[key]
 	return ok
 }
 
+/**
+* Delete: Removes the key from the Go map.
+* @param key string
+* @return bool
+**/
 func (o *jsObject) Delete(key string) bool {
 	delete(o.data, key)
 	delete(o.kids, key)
 	return true
 }
 
+/**
+* Keys: The keys in alphabetical order (Object.keys, for...in).
+* @return []string
+**/
 func (o *jsObject) Keys() []string {
 	return slices.Sorted(maps.Keys(o.data))
 }
 
-// String and MarshalJSON: the object handed to Go as is (a log, json.Marshal) shows its data
+/**
+* String: The data as JSON text, for the object handed to Go as is (a log).
+* @return string
+**/
 func (o *jsObject) String() string {
 	return o.data.ToString()
 }
 
+/**
+* MarshalJSON: The data as JSON, for the object handed to Go as is (json.Marshal).
+* @return []byte, error
+**/
 func (o *jsObject) MarshalJSON() ([]byte, error) {
 	return json.Marshal(o.data)
 }
 
 /**
-* newJsObject: The object of a Json in a runtime, with the prototype of the methods
+* newJsObject: The object of a Json in a runtime, with the prototype of the methods.
 * @param vm *goja.Runtime, data Json
 * @return *jsObject
 **/
@@ -113,7 +144,7 @@ func newJsObject(vm *goja.Runtime, data Json) *jsObject {
 
 /**
 * ToJS: A Go value as JavaScript: a Json, a map[string]any, an Item, an Items or a List as an object over its map with
-* the methods of Json; a list as an array of values converted the same way; the rest as goja converts it
+* the methods of Json; a list as an array of values converted the same way; the rest as goja converts it.
 * @param vm *goja.Runtime, value any
 * @return goja.Value
 **/
@@ -194,7 +225,7 @@ func ToJS(vm *goja.Runtime, value any) goja.Value {
 
 /**
 * isGojaFunc: Whether a function has the signature goja calls as is (its first argument a goja.FunctionCall or a
-* goja.ConstructorCall)
+* goja.ConstructorCall).
 * @param tp reflect.Type
 * @return bool
 **/
@@ -209,7 +240,7 @@ func isGojaFunc(tp reflect.Type) bool {
 /**
 * FromJS: A JavaScript value as Go data: an object of ToJS gives its Json (the same map), another object a new Json,
 * an array a []any (each value converted the same way), a Date a time.Time, undefined and null nil, the rest as goja
-* exports it (integers as int64, other numbers as float64)
+* exports it (integers as int64, other numbers as float64).
 * @param value goja.Value
 * @return any
 **/
@@ -218,7 +249,7 @@ func FromJS(value goja.Value) any {
 }
 
 /**
-* fromJS: FromJS with the objects already converted (a cycle gives back the same value)
+* fromJS: FromJS with the objects already converted (a cycle gives back the same value).
 * @param value goja.Value, seen map[*goja.Object]any
 * @return any
 **/
@@ -269,7 +300,7 @@ func fromJS(value goja.Value, seen map[*goja.Object]any) any {
 }
 
 /**
-* JsonOf: The Json of a JavaScript value (FromJS); false if it is not an object
+* JsonOf: The Json of a JavaScript value (FromJS); false if it is not an object.
 * @param value goja.Value
 * @return Json, bool
 **/
@@ -278,7 +309,7 @@ func JsonOf(value goja.Value) (Json, bool) {
 }
 
 /**
-* JsonPrototype: The prototype of the Json objects of a runtime (the methods of Json), to add methods of its own
+* JsonPrototype: The prototype of the Json objects of a runtime (the methods of Json), to add methods of its own.
 * @param vm *goja.Runtime
 * @return *goja.Object
 **/
@@ -288,7 +319,7 @@ func JsonPrototype(vm *goja.Runtime) *goja.Object {
 
 /**
 * jsonPrototype: The prototype of the Json objects of a runtime: every method of Json by its Go name (except the ones
-* of database/sql), made the first time it is asked for
+* of database/sql), made the first time it is asked for.
 * @param vm *goja.Runtime
 * @return *goja.Object
 **/
@@ -313,7 +344,7 @@ func jsonPrototype(vm *goja.Runtime) *goja.Object {
 
 /**
 * jsonMethod: A method of Json called from JavaScript on this: the arguments go to its Go types, a returned error is
-* thrown (try/catch, e.message) and the results come back with ToJS (several, an array)
+* thrown (try/catch, e.message) and the results come back with ToJS (several, an array).
 * @param vm *goja.Runtime, name string
 * @return func(call goja.FunctionCall) goja.Value
 **/
@@ -330,7 +361,7 @@ func jsonMethod(vm *goja.Runtime, name string) func(call goja.FunctionCall) goja
 }
 
 /**
-* callGo: Calls a Go function with JavaScript arguments converted to its types (GoArg)
+* callGo: Calls a Go function with JavaScript arguments converted to its types (GoArg).
 * @param vm *goja.Runtime, fn reflect.Value, args []goja.Value
 * @return goja.Value
 **/
@@ -376,7 +407,7 @@ func callGo(vm *goja.Runtime, fn reflect.Value, args []goja.Value) goja.Value {
 
 /**
 * GoArg: A JavaScript argument as a Go value of type tp: FromJS and then that type (a Json, a []Json, numbers of any
-* kind…); undefined and null, the zero value. A value that does not fit is a TypeError
+* kind…); undefined and null, the zero value. A value that does not fit is a TypeError.
 * @param vm *goja.Runtime, arg goja.Value, tp reflect.Type
 * @return reflect.Value
 **/
@@ -398,7 +429,7 @@ func GoArg(vm *goja.Runtime, arg goja.Value, tp reflect.Type) reflect.Value {
 
 /**
 * convertTo: value as a Go value of type tp when it fits: the same type or an interface it meets, a map to a map type
-* (Json ↔ map[string]any), a number to another kind of number, a list element by element
+* (Json ↔ map[string]any), a number to another kind of number, a list element by element.
 * @param value any, tp reflect.Type
 * @return reflect.Value, bool
 **/
@@ -433,7 +464,7 @@ func convertTo(value any, tp reflect.Type) (reflect.Value, bool) {
 }
 
 /**
-* isNumber: Whether a kind is an integer or a float
+* isNumber: Whether a kind is an integer or a float.
 * @param kind reflect.Kind
 * @return bool
 **/
@@ -447,6 +478,11 @@ type goObject struct {
 	value reflect.Value
 }
 
+/**
+* Get: An exported method or field of the struct by its Go name; undefined when there is none.
+* @param key string
+* @return goja.Value
+**/
 func (o *goObject) Get(key string) goja.Value {
 	if method := o.value.MethodByName(key); method.IsValid() {
 		return o.vm.ToValue(func(call goja.FunctionCall) goja.Value {
@@ -461,7 +497,11 @@ func (o *goObject) Get(key string) goja.Value {
 	return ToJS(o.vm, field.Interface())
 }
 
-// Set: only an exported field, with a value of its type
+/**
+* Set: Sets an exported field with a value of its type; false when there is none.
+* @param key string, val goja.Value
+* @return bool
+**/
 func (o *goObject) Set(key string, val goja.Value) bool {
 	field := o.value.Elem().FieldByName(key)
 	if !field.IsValid() || !field.CanSet() {
@@ -471,6 +511,11 @@ func (o *goObject) Set(key string, val goja.Value) bool {
 	return true
 }
 
+/**
+* Has: Whether the struct has an exported method or field with that name.
+* @param key string
+* @return bool
+**/
 func (o *goObject) Has(key string) bool {
 	if o.value.MethodByName(key).IsValid() {
 		return true
@@ -479,12 +524,20 @@ func (o *goObject) Has(key string) bool {
 	return field.IsValid() && field.CanInterface()
 }
 
+/**
+* Delete: Never removes anything: a struct keeps its fields.
+* @param key string
+* @return bool
+**/
 func (o *goObject) Delete(key string) bool {
 	return false
 }
 
-// Keys: the exported fields that are data (JSON.stringify, console.log); not the ones that point to other objects
-// (db.Models → model.db…), which would never end
+/**
+* Keys: The exported fields that are data (JSON.stringify, console.log); not the ones that point to other objects
+* (db.Models → model.db...), which would never end.
+* @return []string
+**/
 func (o *goObject) Keys() []string {
 	tp := o.value.Elem().Type()
 	result := make([]string, 0, tp.NumField())
@@ -498,7 +551,7 @@ func (o *goObject) Keys() []string {
 }
 
 /**
-* isData: Whether a type holds data and not references to other objects (pointers, interfaces, functions, channels)
+* isData: Whether a type holds data and not references to other objects (pointers, interfaces, functions, channels).
 * @param tp reflect.Type
 * @return bool
 **/
@@ -522,7 +575,7 @@ func isData(tp reflect.Type) bool {
 }
 
 /**
-* EvaluateObjectWrapper: EvaluateObject as a script (goja, jrex/jwf) sees it: evaluateObject(obj, where) is true when
+* EvaluateObjectWrapper: EvaluateObject as a script (goja, jwf) sees it: evaluateObject(obj, where) is true when
 * obj meets the conditions. where is a list of conditions as JSON, as in a jsql where; an invalid condition comes back
 * as a Go error, which goja throws as a JavaScript Error:
 *
@@ -542,7 +595,7 @@ func EvaluateObjectWrapper() func(obj Json, where []Json) (bool, error) {
 }
 
 /**
-* EvaluateValueWrapper: EvaluateValue as a script (goja, jrex/jwf) sees it: evaluateValue(value, where, obj?) is true
+* EvaluateValueWrapper: EvaluateValue as a script (goja, jwf) sees it: evaluateValue(value, where, obj?) is true
 * when value meets the conditions. where is a list of conditions as JSON, as in a jsql where; their field name is not
 * used. A field reference ({field: "min_age"}, field("min_age"), sum("items")…) is read from obj; without obj it does
 * not hold. An invalid condition is thrown as an Error:
@@ -568,7 +621,7 @@ func EvaluateValueWrapper() func(value any, where []Json, obj ...Json) (bool, er
 }
 
 /**
-* FieldWrapper: The field references of a script (goja, jrex/jwf), to set as globals: field(name) and the aggregates
+* FieldWrapper: The field references of a script (goja, jwf), to set as globals: field(name) and the aggregates
 * count, sum, avg, min, max, year, month, day, hour, minute, second, intValue and floatValue. Each gives the JSON of a
 * reference, {field: "sum(items)"}, so it can go in a condition, be stored and be printed:
 *

@@ -129,6 +129,7 @@ func SetD(key string, val interface{}, expiration int) interface{}
 func SetH(key string, val interface{}, expiration int) interface{}
 func SetM(key string, val interface{}, expiration int) interface{}
 func SetObject(key string, val interface{}, expiration time.Duration) (interface{}, error)
+func SetText(key, val string, expiration time.Duration) error
 func SetVerify(device, key, val string, expiration time.Duration) interface{}
 func SetW(key string, val interface{}, expiration int) interface{}
 func SetWithDuration(key string, val interface{}, expiration time.Duration) interface{}
@@ -290,15 +291,14 @@ func (s *CsvReader) GetRows() ([][]string, error)
 
 ## `dt`
 
-Objetos en Redis (`PRODUCTION=true`, por defecto) o solo en memoria.
+Objetos en la caché (`PRODUCTION=true`, por defecto), que vuelven con el tipo con que se guardaron.
 
 Funciones y métodos:
 
 ```go
 func Drop(key string) error
-func GetObject(key string, dest any) (bool, error)
 func Get(key string) *Object
-func Up(key string, data any) Object
+func Up(key string, value any) (*Object, error)
 func (s *Object) Array() ([]any, error)
 func (s *Object) ArrayDuration() ([]time.Duration, error)
 func (s *Object) ArrayFloat() ([]float64, error)
@@ -319,7 +319,6 @@ func (s *Object) Json() (et.Json, error)
 func (s *Object) List() (et.List, error)
 func (s *Object) String() (string, error)
 func (s *Object) Time() (time.Time, error)
-func (s *Object) ToString() string
 ```
 
 ## `entity`
@@ -365,15 +364,6 @@ func (r *Report) Err() error
 
 Variables de entorno con default, args de CLI y validación.
 
-Interfaces:
-
-```go
-type Store interface {
-	Get(name string, def interface{}) (interface{}, bool)
-	Set(name string, value interface{})
-}
-```
-
 Funciones y métodos:
 
 ```go
@@ -386,7 +376,6 @@ func Bool(name string) bool
 func Float(name string) float64
 func Get(name string, def interface{}) interface{}
 func GetBool(name string, def bool) bool
-func GetConfig() map[string]interface{}
 func GetDuration(name string, def time.Duration) time.Duration
 func GetFloat(name string, def float64) float64
 func GetInt(name string, def int) int
@@ -394,7 +383,8 @@ func GetInt64(name string, def int64) int64
 func GetStr(name, def string) string
 func Int(name string) int
 func Int64(name string) int64
-func Load(store Store)
+func List() (map[string]interface{}, error)
+func Load(values map[string]interface{}) error
 func Set(name string, value interface{}) interface{}
 func SetBool(name string, value bool) bool
 func SetBoolByArg(arg, name string, def bool) bool

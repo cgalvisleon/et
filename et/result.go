@@ -15,7 +15,7 @@ type Item struct {
 }
 
 /**
-* NewItem
+* NewItem: Wraps a record as a found result (Ok true).
 * @param data Json
 * @return Item
 **/
@@ -36,7 +36,7 @@ func (s Item) ToObject(dest any) error {
 }
 
 /**
-* ToByte convert a json to a []byte
+* ToByte: The item encoded as JSON.
 * @return []byte, error
 **/
 func (s Item) ToByte() ([]byte, error) {
@@ -44,7 +44,7 @@ func (s Item) ToByte() ([]byte, error) {
 }
 
 /**
-* ToJson convert a json to a Json
+* ToJson: The item as a Json {ok, result}; empty when it cannot be encoded.
 * @return Json
 **/
 func (s Item) ToJson() Json {
@@ -62,7 +62,7 @@ func (s Item) ToJson() Json {
 }
 
 /**
-* ToString convert a json to a string
+* ToString: The item as JSON text.
 * @return string
 **/
 func (s Item) ToString() string {
@@ -70,7 +70,7 @@ func (s Item) ToString() string {
 }
 
 /**
-* IsEmpty return true if the json is empty
+* IsEmpty: Whether Result has no keys.
 * @return bool
 **/
 func (s *Item) IsEmpty() bool {
@@ -78,7 +78,7 @@ func (s *Item) IsEmpty() bool {
 }
 
 /**
-* ToMap convert a json to a map
+* ToMap: The item as a map {ok, result}; result is the same map, not a copy.
 * @return map[string]interface{}
 **/
 func (s Item) ToMap() map[string]interface{} {
@@ -90,7 +90,7 @@ func (s Item) ToMap() map[string]interface{} {
 }
 
 /**
-* ValAny return any value of the key
+* ValAny: The value at the path of Result as it is stored; def when missing.
 * @param def interface{}, atribs ...string
 * @return interface{}
 **/
@@ -99,7 +99,7 @@ func (s *Item) ValAny(def interface{}, atribs ...string) interface{} {
 }
 
 /**
-* ValStr return string value of the key
+* ValStr: The value at the path of Result as text; def when missing.
 * @param def string, atribs ...string
 * @return string
 **/
@@ -108,7 +108,7 @@ func (s *Item) ValStr(def string, atribs ...string) string {
 }
 
 /**
-* ValInt return int value of the key
+* ValInt: The value at the path of Result as int; def when missing or not a number.
 * @param def int, atribs ...string
 * @return int
 **/
@@ -117,7 +117,7 @@ func (s *Item) ValInt(def int, atribs ...string) int {
 }
 
 /**
-* ValInt64 return int64 value of the key
+* ValInt64: The value at the path of Result as int64; def when missing or not a number.
 * @param def int64, atribs ...string
 * @return int64
 **/
@@ -126,7 +126,7 @@ func (s Item) ValInt64(def int64, atribs ...string) int64 {
 }
 
 /**
-* ValNum return float64 value of the key
+* ValNum: The value at the path of Result as float64; def when missing or not a number.
 * @param def float64, atribs ...string
 * @return float64
 **/
@@ -135,7 +135,7 @@ func (s *Item) ValNum(def float64, atribs ...string) float64 {
 }
 
 /**
-* ValBool return bool value of the key
+* ValBool: The value at the path of Result as bool; def when missing or not a bool.
 * @param def bool, atribs ...string
 * @return bool
 **/
@@ -144,7 +144,7 @@ func (s *Item) ValBool(def bool, atribs ...string) bool {
 }
 
 /**
-* ValTime return time.Time value of the key
+* ValTime: The value at the path of Result as a time; def when missing or unreadable.
 * @param def time.Time, atribs ...string
 * @return time.Time
 **/
@@ -153,7 +153,7 @@ func (s *Item) ValTime(def time.Time, atribs ...string) time.Time {
 }
 
 /**
-* ValJson return Json value of the key
+* ValJson: The value at the path of Result as an object; def when missing or not an object.
 * @param def Json, atribs ...string
 * @return Json
 **/
@@ -162,7 +162,7 @@ func (s *Item) ValJson(def Json, atribs ...string) Json {
 }
 
 /**
-* ValArray return []interface{} value of the key
+* ValArray: The value at the path of Result as a list; def when missing or not a list.
 * @param def []interface{}, atribs ...string
 * @return []interface{}
 **/
@@ -171,7 +171,7 @@ func (s Item) ValArray(def []interface{}, atribs ...string) []interface{} {
 }
 
 /**
-* Any return any value of the key
+* Any: The value at the path of Result as it is stored; def when missing.
 * @param def interface{}, atribs ...string
 * @return interface{}
 **/
@@ -180,7 +180,7 @@ func (s Item) Any(def interface{}, atribs ...string) interface{} {
 }
 
 /**
-* Str return the value of the key
+* Str: The value at the path of Result as text; empty when missing.
 * @param atribs ...string
 * @return string
 **/
@@ -189,7 +189,7 @@ func (s Item) Str(atribs ...string) string {
 }
 
 /**
-* String return the value of the key
+* String: Same as Str; without a path it is empty (use ToString for the whole item).
 * @param atribs ...string
 * @return string
 **/
@@ -216,7 +216,7 @@ func (s Item) FromBase64(atribs ...string) string {
 }
 
 /**
-* Int return the value of the key
+* Int: The value at the path of Result as int; 0 when missing or not a number.
 * @param atribs ...string
 * @return int
 **/
@@ -225,7 +225,7 @@ func (s Item) Int(atribs ...string) int {
 }
 
 /**
-* Int64 return the value of the key
+* Int64: The value at the path of Result as int64; 0 when missing or not a number.
 * @param atribs ...string
 * @return int64
 **/
@@ -234,7 +234,7 @@ func (s Item) Int64(atribs ...string) int64 {
 }
 
 /**
-* Num return the value of the key
+* Num: The value at the path of Result as float64; 0 when missing or not a number.
 * @param atribs ...string
 * @return float64
 **/
@@ -243,7 +243,7 @@ func (s Item) Num(atribs ...string) float64 {
 }
 
 /**
-* Bool return the value of the key
+* Bool: The value at the path of Result as bool; false when missing or not a bool.
 * @param atribs ...string
 * @return bool
 **/
@@ -252,16 +252,16 @@ func (s Item) Bool(atribs ...string) bool {
 }
 
 /**
-* Byte return the value of the key
+* Byte: The value at the path of Result as bytes: []byte and texts as they are, anything else as JSON.
 * @param atribs ...string
-* @return []byte
+* @return []byte, error
 **/
 func (s Item) Byte(atribs ...string) ([]byte, error) {
 	return s.Result.Byte(atribs...)
 }
 
 /**
-* Time return the value of the key
+* Time: The value at the path of Result as a time; the current time when missing or unreadable.
 * @param atribs ...string
 * @return time.Time
 **/
@@ -270,7 +270,7 @@ func (s Item) Time(atribs ...string) time.Time {
 }
 
 /**
-* Json return the value of the key
+* Json: The object at the key of Result; an empty one when missing.
 * @param atrib string
 * @return Json
 **/
@@ -279,7 +279,7 @@ func (s Item) Json(atrib string) Json {
 }
 
 /**
-* Array: The list at the key; empty when missing.
+* Array: The list at the key of Result; empty when missing.
 * @param atrib string
 * @return []interface{}
 **/
@@ -288,7 +288,7 @@ func (s Item) Array(atrib string) []interface{} {
 }
 
 /**
-* ArrayStr
+* ArrayStr: The value at the path of Result as a list of texts; empty when missing.
 * @param atribs ...string
 * @return []string
 **/
@@ -297,7 +297,7 @@ func (s Item) ArrayStr(atribs ...string) []string {
 }
 
 /**
-* ArrayInt
+* ArrayInt: The value at the path of Result as a list of ints, without the items that are not numbers.
 * @param atribs ...string
 * @return []int
 **/
@@ -306,7 +306,7 @@ func (s Item) ArrayInt(atribs ...string) []int {
 }
 
 /**
-* ArrayInt64
+* ArrayInt64: The value at the path of Result as a list of int64, without the items that are not numbers.
 * @param atribs ...string
 * @return []int64
 **/
@@ -315,7 +315,7 @@ func (s Item) ArrayInt64(atribs ...string) []int64 {
 }
 
 /**
-* ArrayJson
+* ArrayJson: The value at the path of Result as a list of objects, without the items that are not objects.
 * @param atribs ...string
 * @return []Json
 **/
@@ -324,7 +324,7 @@ func (s Item) ArrayJson(atribs ...string) []Json {
 }
 
 /**
-* Get
+* Get: The value of the key of Result; nil when missing.
 * @param key string
 * @return interface{}
 **/
@@ -333,10 +333,8 @@ func (s Item) Get(key string) interface{} {
 }
 
 /**
-* Set a value in the key
-* @param key string
-* @param val interface{}
-* @return bool
+* Set: Sets a value in the key of Result ("a->b" sets a nested one); a nil Result is created.
+* @param key string, val interface{}
 **/
 func (s *Item) Set(key string, val interface{}) {
 	if s.Result == nil {
@@ -356,7 +354,7 @@ func (s Item) Delete(keys []string) bool {
 }
 
 /**
-* Exist return if the key exist
+* Exist: Whether Result has the key.
 * @param key string
 * @return bool
 **/
@@ -373,6 +371,9 @@ func (s Item) From(as string) *Wheres {
 	return From([]Json{s.Result}, as)
 }
 
+/**
+* Items: The result of several records: Ok when there is at least one, Count and the records in Result.
+**/
 type Items struct {
 	Ok     bool   `json:"ok"`
 	Count  int    `json:"count"`
@@ -394,7 +395,7 @@ func NewItems(data []Json) Items {
 }
 
 /**
-* ToByte convert a json to a []byte
+* ToByte: The items encoded as JSON.
 * @return []byte, error
 **/
 func (s Items) ToByte() ([]byte, error) {
@@ -402,7 +403,7 @@ func (s Items) ToByte() ([]byte, error) {
 }
 
 /**
-* ToJson convert a json
+* ToJson: The items as a Json {ok, count, result}; empty when they cannot be encoded.
 * @return Json
 **/
 func (s Items) ToJson() Json {
@@ -420,7 +421,7 @@ func (s Items) ToJson() Json {
 }
 
 /**
-* ToString convert a json to a string
+* ToString: The items as JSON text.
 * @return string
 **/
 func (s Items) ToString() string {
@@ -428,8 +429,8 @@ func (s Items) ToString() string {
 }
 
 /**
-* Add add an item to the items
-* @param item Json
+* Add: Appends one or more records and updates Count and Ok.
+* @param item ...Json
 **/
 func (s *Items) Add(item ...Json) {
 	if s.Result == nil {
@@ -441,7 +442,7 @@ func (s *Items) Add(item ...Json) {
 }
 
 /**
-* AddMany add a slice of items with pre-allocated capacity
+* AddMany: Appends a list of records and updates Count and Ok; an empty list changes nothing.
 * @param items []Json
 **/
 func (s *Items) AddMany(items []Json) {
@@ -457,7 +458,7 @@ func (s *Items) AddMany(items []Json) {
 }
 
 /**
-* ToMap convert a json to a map
+* ToMap: The items as a map {ok, count, result}; the records are the same maps, not copies.
 * @return map[string]interface{}
 **/
 func (s *Items) ToMap() map[string]interface{} {
@@ -474,9 +475,9 @@ func (s *Items) ToMap() map[string]interface{} {
 }
 
 /**
-* ValAny return the value of the key
+* ValAny: The value at the path of item idx (0-based) as it is stored; def when missing or idx is out of range.
 * @param idx int, def any, atribs ...string
-* @return any
+* @return interface{}
 **/
 func (s *Items) ValAny(idx int, def any, atribs ...string) interface{} {
 	item := s.at(idx)
@@ -488,7 +489,7 @@ func (s *Items) ValAny(idx int, def any, atribs ...string) interface{} {
 }
 
 /**
-* ValStr return the value of the key
+* ValStr: The value at the path of item idx (0-based) as text; def when missing or idx is out of range.
 * @param idx int, def string, atribs ...string
 * @return string
 **/
@@ -502,7 +503,7 @@ func (s *Items) ValStr(idx int, def string, atribs ...string) string {
 }
 
 /**
-* ValInt return int value of the key
+* ValInt: The value at the path of item idx (0-based) as int; def when missing or idx is out of range or not a number.
 * @param idx int, def int, atribs ...string
 * @return int
 **/
@@ -516,7 +517,7 @@ func (s *Items) ValInt(idx int, def int, atribs ...string) int {
 }
 
 /**
-* ValInt64 return int64 value of the key
+* ValInt64: The value at the path of item idx (0-based) as int64; def when missing or idx is out of range or not a number.
 * @param idx int, def int64, atribs ...string
 * @return int64
 **/
@@ -530,7 +531,7 @@ func (s *Items) ValInt64(idx int, def int64, atribs ...string) int64 {
 }
 
 /**
-* ValNum return float64 value of the key
+* ValNum: The value at the path of item idx (0-based) as float64; def when missing or idx is out of range or not a number.
 * @param idx int, def float64, atribs ...string
 * @return float64
 **/
@@ -544,7 +545,7 @@ func (s *Items) ValNum(idx int, def float64, atribs ...string) float64 {
 }
 
 /**
-* ValBool return bool value of the key
+* ValBool: The value at the path of item idx (0-based) as bool; def when missing or idx is out of range or not a bool.
 * @param idx int, def bool, atribs ...string
 * @return bool
 **/
@@ -558,7 +559,7 @@ func (s *Items) ValBool(idx int, def bool, atribs ...string) bool {
 }
 
 /**
-* ValTime return time.Time value of the key
+* ValTime: The value at the path of item idx (0-based) as a time; def when missing or idx is out of range or unreadable.
 * @param idx int, def time.Time, atribs ...string
 * @return time.Time
 **/
@@ -572,7 +573,7 @@ func (s *Items) ValTime(idx int, def time.Time, atribs ...string) time.Time {
 }
 
 /**
-* ValJson return the value of the key
+* ValJson: The value at the path of item idx (0-based) as an object; def when missing or idx is out of range or not an object.
 * @param idx int, def Json, atribs ...string
 * @return Json
 **/
@@ -586,7 +587,7 @@ func (s *Items) ValJson(idx int, def Json, atribs ...string) Json {
 }
 
 /**
-* ValArray return the value of the key
+* ValArray: The value at the path of item idx (0-based) as a list; def when missing or idx is out of range or not a list.
 * @param idx int, def []interface{}, atribs ...string
 * @return []interface{}
 **/
@@ -599,7 +600,7 @@ func (s *Items) ValArray(idx int, def []interface{}, atribs ...string) []interfa
 }
 
 /**
-* Any return the value of the key
+* Any: The value at the path of item idx (0-based) as it is stored; def when missing or idx is out of range.
 * @param idx int, def interface{}, atribs ...string
 * @return interface{}
 **/
@@ -613,8 +614,8 @@ func (s *Items) Any(idx int, def interface{}, atribs ...string) interface{} {
 }
 
 /**
-* Str return the value of the key
-* @param idx int, atribs ...string
+* Str: The value at the path of item idx (0-based) as text; empty when missing or idx is out of range.
+* @param dx int, atribs ...string
 * @return string
 **/
 func (s Items) Str(dx int, atribs ...string) string {
@@ -627,7 +628,7 @@ func (s Items) Str(dx int, atribs ...string) string {
 }
 
 /**
-* String return the value of the key
+* String: Same as Str.
 * @param idx int, atribs ...string
 * @return string
 **/
@@ -636,7 +637,7 @@ func (s Items) String(idx int, atribs ...string) string {
 }
 
 /**
-* Int return the value of the key
+* Int: The value at the path of item idx (0-based) as int; 0 when missing or idx is out of range or not a number.
 * @param idx int, atribs ...string
 * @return int
 **/
@@ -650,7 +651,7 @@ func (s Items) Int(idx int, atribs ...string) int {
 }
 
 /**
-* Int64 return the value of the key
+* Int64: The value at the path of item idx (0-based) as int64; 0 when missing or idx is out of range or not a number.
 * @param idx int, atribs ...string
 * @return int64
 **/
@@ -664,7 +665,7 @@ func (s Items) Int64(idx int, atribs ...string) int64 {
 }
 
 /**
-* Num return the value of the key
+* Num: The value at the path of item idx (0-based) as float64; 0 when missing or idx is out of range or not a number.
 * @param idx int, atribs ...string
 * @return float64
 **/
@@ -678,7 +679,7 @@ func (s Items) Num(idx int, atribs ...string) float64 {
 }
 
 /**
-* Bool return the value of the key
+* Bool: The value at the path of item idx (0-based) as bool; false when missing or idx is out of range or not a bool.
 * @param idx int, atribs ...string
 * @return bool
 **/
@@ -692,7 +693,8 @@ func (s Items) Bool(idx int, atribs ...string) bool {
 }
 
 /**
-* Time return the value of the key
+* Time: The value at the path of item idx (0-based) as a time; the current time when missing or unreadable,
+* the zero time when idx is out of range.
 * @param idx int, atribs ...string
 * @return time.Time
 **/
@@ -706,7 +708,7 @@ func (s Items) Time(idx int, atribs ...string) time.Time {
 }
 
 /**
-* Json return the value of the key
+* Json: The object at the key of item idx (0-based); an empty one when missing or idx is out of range.
 * @param idx int, atrib string
 * @return Json
 **/
@@ -720,7 +722,7 @@ func (s Items) Json(idx int, atrib string) Json {
 }
 
 /**
-* Array: The list at the key of item idx; empty when missing.
+* Array: The list at the key of item idx (0-based); empty when missing or idx is out of range.
 * @param idx int, atrib string
 * @return []interface{}
 **/
@@ -734,7 +736,7 @@ func (s Items) Array(idx int, atrib string) []interface{} {
 }
 
 /**
-* ArrayStr
+* ArrayStr: The value at the path of item idx (0-based) as a list of texts; empty when missing or idx is out of range.
 * @param idx int, atribs ...string
 * @return []string
 **/
@@ -748,7 +750,7 @@ func (s Items) ArrayStr(idx int, atribs ...string) []string {
 }
 
 /**
-* ArrayInt
+* ArrayInt: The value at the path of item idx (0-based) as a list of ints, without the items that are not numbers.
 * @param idx int, atribs ...string
 * @return []int
 **/
@@ -762,7 +764,7 @@ func (s Items) ArrayInt(idx int, atribs ...string) []int {
 }
 
 /**
-* ArrayInt64
+* ArrayInt64: The value at the path of item idx (0-based) as a list of int64, without the items that are not numbers.
 * @param idx int, atribs ...string
 * @return []int64
 **/
@@ -776,7 +778,7 @@ func (s Items) ArrayInt64(idx int, atribs ...string) []int64 {
 }
 
 /**
-* ArrayJson
+* ArrayJson: The value at the path of item idx (0-based) as a list of objects, without the items that are not objects.
 * @param idx int, atribs ...string
 * @return []Json
 **/
@@ -790,7 +792,7 @@ func (s Items) ArrayJson(idx int, atribs ...string) []Json {
 }
 
 /**
-* Get
+* Get: The value of the key of item idx (0-based); nil when missing or idx is out of range.
 * @param idx int, key string
 * @return interface{}
 **/
@@ -804,9 +806,8 @@ func (s Items) Get(idx int, key string) interface{} {
 }
 
 /**
-* Set a value in the key
+* Set: Sets a value in the key of item idx (0-based); idx out of range is ignored.
 * @param idx int, key string, val interface{}
-* @return bool
 **/
 func (s *Items) Set(idx int, key string, val interface{}) {
 	item := s.at(idx)
@@ -818,7 +819,7 @@ func (s *Items) Set(idx int, key string, val interface{}) {
 }
 
 /**
-* Delete a value in the key
+* Delete: Removes the keys from item idx (0-based); true when at least one existed.
 * @param idx int, keys []string
 * @return bool
 **/
@@ -832,7 +833,7 @@ func (s *Items) Delete(idx int, keys []string) bool {
 }
 
 /**
-* Exist: Whether item idx has the key.
+* Exist: Whether item idx (0-based) has the key; false when idx is out of range.
 * @param idx int, key string
 * @return bool
 **/
@@ -867,7 +868,7 @@ func (s Items) One(idx int) (Item, error) {
 }
 
 /**
-* First
+* First: The first item; error when there are none.
 * @return Item, error
 **/
 func (s *Items) First() (Item, error) {
@@ -875,7 +876,7 @@ func (s *Items) First() (Item, error) {
 }
 
 /**
-* Last
+* Last: The last item; error when there are none.
 * @return Item, error
 **/
 func (s *Items) Last() (Item, error) {
@@ -883,7 +884,7 @@ func (s *Items) Last() (Item, error) {
 }
 
 /**
-* at: The item idx of Result, or nil when it is out of range
+* at: The record idx (0-based) of Result, or nil when it is out of range.
 * @param idx int
 * @return Json
 **/
@@ -895,8 +896,9 @@ func (s Items) at(idx int) Json {
 }
 
 /**
-* ToList return the value type List
-* @param all int, page int, rows int
+* ToList: The items as one page of a paginated list: all is the total of records, page the page number (1-based)
+* and rows its size; Start and End are the positions of the page in the total.
+* @param all, page, rows int
 * @return List
 **/
 func (s *Items) ToList(all, page, rows int) List {
@@ -939,7 +941,10 @@ func (s Items) From(as string) *Wheres {
 	return From(s.Result, as)
 }
 
-/* List struct to use in et */
+/**
+* List: One page of a query: Rows is the page size, All the total of records, Count the ones of this page,
+* Page its number and Start/End its positions in the total.
+**/
 type List struct {
 	Rows   int    `json:"rows"`
 	All    int    `json:"all"`
@@ -959,7 +964,7 @@ func (s *List) ToByte() ([]byte, error) {
 }
 
 /**
-* ToJson
+* ToJson: The list as a Json; empty when it cannot be encoded.
 * @return Json
 **/
 func (s *List) ToJson() Json {
@@ -977,7 +982,7 @@ func (s *List) ToJson() Json {
 }
 
 /**
-* ToString
+* ToString: The list as JSON text.
 * @return string
 **/
 func (s *List) ToString() string {
@@ -985,7 +990,7 @@ func (s *List) ToString() string {
 }
 
 /**
-* ToMap
+* ToMap: The list as a map with its JSON keys; the records are the same maps, not copies.
 * @return map[string]interface{}
 **/
 func (s *List) ToMap() map[string]interface{} {

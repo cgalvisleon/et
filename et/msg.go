@@ -13,6 +13,9 @@ var (
 	MSG_INVALID_CONDITION              = "invalid condition"
 )
 
+/**
+* init: Puts the messages in Spanish when LANG is "es".
+**/
 func init() {
 	lang := envar.GetStr("LANG", "en")
 	if lang == "es" {

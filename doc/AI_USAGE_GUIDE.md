@@ -81,10 +81,10 @@ Si terminas en 4 o 5, dilo en la respuesta: «No usé `et` para X porque Y».
 - **`entity`**: el estado y el discriminador no cambian con `Update`, solo con `Do`; `Do` no corre el flujo del comportamiento (usa `Entity.Flow(name)` después de guardar). Los atributos `calculated` no se guardan ni filtran; uno que falla queda nulo y se nombra en `_errors`. El vencimiento no corre solo: quien usa la entidad llama `Expired` y `Expire`.
 - **`jsql`**: `DB.RemoveModel` borra la tabla; para olvidar solo la definición usa `DB.ForgetModel` (sin publicar).
 - **`jwt.Validate`** da `(nil, nil)` si el token ya no está en la caché: revisa el `nil`. Hasta la v1.0.57, `RenewToken` entra en pánico en ese caso.
-- **`dt.GetObject`**: hasta la v1.0.57 solo lee lo guardado como `[]byte`; para un objeto usa `dt.Get(key).Json()`.
+- **`dt`**: lee con el método del tipo guardado (`dt.Get(key).Item()`); `Json` sirve también para un struct y `Array` para cualquier lista. Hasta la v1.0.57 solo volvían bien `String`, `Float`, `Bool`, `Byte`, `Json` y `Array`, y `Up` no devolvía error.
 - **`frontend` con `Proxy.Deny`**: en v1.0.56 se puede saltar con doble codificación; usa v1.0.57.
 - **`report.ExportFile`** devuelve `(archivo, datos, motor del pdf, error)`: el nombre del archivo lo da `report.FileName`.
-- **`dt` con `PRODUCTION=false`** no persiste nada.
+- **`dt` con `PRODUCTION=false`** no guarda ni lee la caché: `Get` siempre da `Ok` falso.
 - **`cmds.RunSSH`** ejecuta localmente.
 - **`jsql.LoadDb`** reconstruye la `DB` sin conectarla: llama `Init` después.
 - **`DB_POOL_*`** ajusta el pool en las cinco conexiones (sin ellos, sqlite usa 10 y los demás 3/1/30/2). `DB_TENANT_ID` ya no existe.

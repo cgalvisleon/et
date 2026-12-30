@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -242,6 +243,11 @@ func CreateDatabase(ctx context.Context, db *sql.DB, name string) error {
 
 	sql := fmt.Sprintf(`CREATE DATABASE %s;`, pq.QuoteIdentifier(name))
 	_, err = db.ExecContext(ctx, sql)
+	// Another process created it after the check: duplicate_database or duplicate key in pg_database
+	var pgErr *pq.Error
+	if errors.As(err, &pgErr) && (pgErr.Code == "42P04" || pgErr.Constraint == "pg_database_datname_index") {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

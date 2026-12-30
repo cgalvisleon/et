@@ -1805,7 +1805,7 @@ func (s *Model) AfterInsertOrUpdate(fn TriggerFunction) *Model {
 }
 
 // =============================================================================
-// 8. Transacciones (4)
+// 8. Transacciones (5)
 // =============================================================================
 
 /**
@@ -1822,6 +1822,14 @@ func NewTx() *Tx {
 **/
 func (s *Tx) Commit() error {
 	return s.commit()
+}
+
+/**
+* OnCommit: Adds a function to run after the commit, in order; a rollback discards it. Use it in a trigger for what must see the saved data.
+* @param fn func()
+**/
+func (s *Tx) OnCommit(fn func()) {
+	s.onCommit(fn)
 }
 
 /**

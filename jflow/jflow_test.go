@@ -1,6 +1,7 @@
 package jflow
 
 import (
+	"github.com/cgalvisleon/et/jsql"
 	"testing"
 
 	"github.com/cgalvisleon/et/et"
@@ -72,5 +73,21 @@ func TestParamsOfTriggers(t *testing.T) {
 	}
 	if _, err := atOf("mañana"); err == nil {
 		t.Fatal("fecha mala sin error")
+	}
+}
+
+/**
+* TestFlowColumns: las columnas del proyecto van en su modelo de flujos, con índice; sin ellas, la definición no cambia
+* @param t *testing.T
+**/
+func TestFlowColumns(t *testing.T) {
+	base := flowsDefinition("a")
+	own := flowsDefinition("a", text(jsql.KIND))
+	if len(own.Columns) != len(base.Columns)+1 || len(own.Indexes) != len(base.Indexes)+1 {
+		t.Fatalf("columnas %d y %d, índices %d y %d", len(base.Columns), len(own.Columns), len(base.Indexes), len(own.Indexes))
+	}
+	last := own.Indexes[len(own.Indexes)-1].Name
+	if last != jsql.KIND {
+		t.Fatalf("falta el índice de la columna propia: %s", last)
 	}
 }

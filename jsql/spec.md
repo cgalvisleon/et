@@ -86,6 +86,8 @@ type Column struct {
 
 `id`, `_idx`, `_source`, `status`, `version`, `tenant_id`, `project_id`, `created_at`, `updated_at` y `result` (alias de la columna JSON devuelta por los `SELECT` con `SourceField`).
 
+**Fechas** (2026-12-30, `zone.go`): una columna `DATETIME` no guarda la zona: queda la hora de `TIMEZONE` (`America/Bogota` por omisión). Al guardar o comparar, un `time.Time` o un texto RFC 3339 con zona se convierte a ella (el texto, solo en columnas `DATETIME`); un texto sin zona ya está en ella. Al leer, la fecha de una columna sin zona sale en esa zona (`10:00-05:00`, antes `10:00Z`); las `timestamptz` no cambian. Con `SourceField` la fila es un JSON y sus fechas son textos sin zona. Todos los servicios de una misma base necesitan el mismo `TIMEZONE`.
+
 ### 2.3 Relaciones
 
 | Relación | Definición                                                                                                                                                                                                                                             | Resultado en la fila                                                                                                                                                                                                                                                                                        |

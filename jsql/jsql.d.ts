@@ -33,6 +33,7 @@ type JsqlTypeData =
   | "memo"
   | "int"
   | "float"
+  | "currency"
   | "bool"
   | "datetime"
   | "json"

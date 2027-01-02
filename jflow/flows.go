@@ -131,6 +131,18 @@ func flowConfig(value any) (et.Json, error) {
 		}
 	}
 
+	if raw, has := config["transaction"]; has && raw != nil {
+		transaction, ok := raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf(MSG_INVALID_FLOW_CONFIG, "transaction")
+		}
+		if transaction {
+			if err := checkTransaction(steps); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	return config, nil
 }
 
@@ -239,12 +251,11 @@ func owned(query Query, tenantId string) Query {
 }
 
 /**
-* changed: Avisa que un flujo cambió: lo saca de los cargados, rehace sus disparadores y llama a Hooks.Changed
+* changed: Avisa que un flujo cambió: rehace sus disparadores y llama a Hooks.Changed
 * @param row et.Json
 **/
 func (s *Store) changed(row et.Json) {
 	id := row.Str(jsql.ID)
-	s.loaded.Delete(id)
 	s.triggers.syncFlow(id)
 	if s.hooks.Changed != nil {
 		s.hooks.Changed(row)
@@ -334,7 +345,8 @@ func (s *Store) NewFlow(scope Scope, data et.Json) (et.Item, error) {
 	}
 
 	s.changed(result.Result)
-	return s.flowsCrud().viewOf(result), nil
+	result = s.flowsCrud().viewOf(result)
+	return s.detailOf(result)
 }
 
 /**
@@ -397,7 +409,7 @@ func (s *Store) UpdateFlow(scope Scope, id string, data et.Json) (et.Item, error
 	}
 
 	s.changed(result.Result)
-	return result, nil
+	return s.detailOf(result)
 }
 
 /**
@@ -430,7 +442,30 @@ func (s *Store) StatusFlow(scope Scope, id, status string) (et.Item, error) {
 * @return et.Item, error
 **/
 func (s *Store) GetFlow(id string) (et.Item, error) {
-	return s.flowsCrud().get(id)
+	result, err := s.flowsCrud().get(id)
+	if err != nil {
+		return et.Item{}, err
+	}
+
+	return s.detailOf(result)
+}
+
+/**
+* detailOf: Un flujo con lo que le suma el proyecto (Hooks.Detail)
+* @param item et.Item
+* @return et.Item, error
+**/
+func (s *Store) detailOf(item et.Item) (et.Item, error) {
+	if s.hooks.Detail == nil || !item.Ok {
+		return item, nil
+	}
+
+	row, err := s.hooks.Detail(item.Result)
+	if err != nil {
+		return et.Item{}, err
+	}
+	item.Result = row
+	return item, nil
 }
 
 /**
@@ -469,7 +504,25 @@ func (s *Store) GetFlowByTag(tag string) (et.Item, error) {
 * @return et.List, error
 **/
 func (s *Store) QueryFlows(scope Scope, query Query) (et.List, error) {
+	query, err := s.queryOf(query)
+	if err != nil {
+		return et.List{}, err
+	}
+
 	return s.flowsCrud().query(owned(query, scope.TenantId))
+}
+
+/**
+* queryOf: Una consulta de flujos preparada por el proyecto (Hooks.Query)
+* @param query Query
+* @return Query, error
+**/
+func (s *Store) queryOf(query Query) (Query, error) {
+	if s.hooks.Query == nil {
+		return query, nil
+	}
+
+	return s.hooks.Query(query)
 }
 
 /**
@@ -478,6 +531,11 @@ func (s *Store) QueryFlows(scope Scope, query Query) (et.List, error) {
 * @return et.List, error
 **/
 func (s *Store) DefaultFlows(scope Scope, query Query) (et.List, error) {
+	query, err := s.queryOf(query)
+	if err != nil {
+		return et.List{}, err
+	}
+
 	query = owned(query, scope.TenantId)
 	query.Wheres = append(query.Wheres, et.Json{"and": et.Json{"is_default": et.Json{"eq": true}}})
 	return s.flowsCrud().query(query)

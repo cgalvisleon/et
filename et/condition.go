@@ -122,6 +122,7 @@ const (
 	MEMO           TypeData = "memo"
 	INT            TypeData = "int"
 	FLOAT          TypeData = "float"
+	CURRENCY       TypeData = "currency"
 	BOOL           TypeData = "bool"
 	DATETIME       TypeData = "datetime"
 	JSON           TypeData = "json"
@@ -157,6 +158,7 @@ var TypeValues = map[string]TypeData{
 	MEMO.Str():           MEMO,
 	INT.Str():            INT,
 	FLOAT.Str():          FLOAT,
+	CURRENCY.Str():       CURRENCY,
 	BOOL.Str():           BOOL,
 	DATETIME.Str():       DATETIME,
 	JSON.Str():           JSON,

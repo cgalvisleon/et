@@ -89,6 +89,8 @@ func pgAttribCast(tp et.TypeData) string {
 		return "BIGINT"
 	case et.FLOAT:
 		return "DOUBLE PRECISION"
+	case et.CURRENCY:
+		return "NUMERIC"
 	case et.BOOL:
 		return "BOOLEAN"
 	case et.DATETIME:

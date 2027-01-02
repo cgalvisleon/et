@@ -24,10 +24,14 @@ const (
 	OnUpdate = "update"
 )
 
-// AttributeTypes: los tipos de dato de un atributo; ParamTypes: los de un parámetro de un comportamiento
+// Currency: una moneda; se guarda en una columna currency, en una float o en el SourceField, y su código (COP, USD…) va en currency del atributo
+const Currency = string(et.CURRENCY)
+
+// AttributeTypes: los tipos de dato de un atributo; ParamTypes: los de un parámetro de un comportamiento (number y boolean, los de
+// antes, valen como float y bool)
 var (
-	AttributeTypes = []string{"text", "memo", "key", "int", "float", "bool", "datetime", "json", "array", "array_string", "array_json"}
-	ParamTypes     = []string{"text", "number", "boolean", "date", "json", "array"}
+	AttributeTypes = []string{"text", "memo", "key", "int", "float", Currency, "bool", "datetime", "json", "array", "array_string", "array_json"}
+	ParamTypes     = []string{"text", "int", "float", "bool", "date", "datetime", "json", "array", "number", "boolean"}
 )
 
 // operators: los operadores de una condición (los de et.ToOperator, que lee uno desconocido como eq)
@@ -256,6 +260,18 @@ func (v *validator) named(origin string, value any) []et.Json {
 }
 
 /**
+* storedType: El tipo con que se lee un atributo: una moneda, como un número
+* @param kind string
+* @return string
+**/
+func storedType(kind string) string {
+	if kind == Currency {
+		return et.FLOAT.Str()
+	}
+	return kind
+}
+
+/**
 * attributes: Revisa los atributos {name, type_data, label?, required?, editable?, visible?, unique?, link?} y los suma a los campos
 * @param value any
 **/
@@ -281,7 +297,7 @@ func (v *validator) attributes(value any) {
 			// El tipo de la columna siempre vale, aunque no sea de los que se declaran
 		case !slices.Contains(AttributeTypes, kind):
 			v.fail(MSG_TYPE_INVALID, name, kind, strings.Join(AttributeTypes, ", "))
-		case isColumn && column != "" && column != "any" && column != kind:
+		case isColumn && column != "" && column != "any" && column != storedType(kind):
 			v.fail(MSG_TYPE_DIFFERENT, name, kind, column)
 		case !isColumn && v.model.Strict:
 			v.fail(MSG_MODEL_STRICT, name)

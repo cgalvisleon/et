@@ -21,6 +21,8 @@ func sqliteType(tp et.TypeData) string {
 		return "INTEGER"
 	case et.FLOAT:
 		return "REAL"
+	case et.CURRENCY:
+		return "NUMERIC"
 	case et.KEY, et.TEXT, et.MEMO, et.DATETIME:
 		return "TEXT"
 	case et.JSON, et.ARRAY, et.ARRAY_JSON, et.ARRAY_STRING, et.ARRAY_INT, et.ARRAY_FLOAT, et.ARRAY_BOOL, et.ARRAY_DATETIME, et.VAL_BETWEEN:
@@ -41,7 +43,7 @@ func sqliteDefault(tp et.TypeData, val any) string {
 		return "NULL"
 	}
 	switch tp {
-	case et.INT, et.FLOAT:
+	case et.INT, et.FLOAT, et.CURRENCY:
 		if n, ok := jsql.NumberLiteral(val); ok {
 			return n
 		}

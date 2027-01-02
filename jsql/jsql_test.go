@@ -33,8 +33,10 @@ func TestQuoted(t *testing.T) {
 		{true, "true"},
 		{nil, "NULL"},
 		{nilTime, "NULL"},
-		{now, "'2026-10-27 13:04:05'"},
-		{&now, "'2026-10-27 13:04:05'"},
+		// In the zone of et (America/Bogota): the columns keep no zone
+		{now, "'2026-10-27 08:04:05'"},
+		{&now, "'2026-10-27 08:04:05'"},
+		{time.Time{}, "'0001-01-01 00:00:00'"},
 		{[]byte{0xab}, `'\xab'`},
 		{[]int{1, 2}, "'[1,2]'"},
 		{[]float64{1.5}, "'[1.5]'"},

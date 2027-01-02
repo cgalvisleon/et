@@ -85,7 +85,7 @@ func flowOf(row et.Json) (*jwf.Flow, error) {
 }
 
 /**
-* flow: El flujo de jwf por su id, cargado una vez (se descarga al cambiar)
+* flow: El flujo de jwf por su id, como está en la base
 * @param id string
 * @return *jwf.Flow, et.Json, error
 **/
@@ -95,16 +95,12 @@ func (s *Store) flow(id string) (*jwf.Flow, et.Json, error) {
 		return nil, nil, err
 	}
 
-	if loaded, ok := s.loaded.Load(id); ok {
-		return loaded.(*jwf.Flow), current.Result, nil
-	}
-
+	// Sin copia en memoria: otro proceso sobre la misma base pudo cambiarlo
 	flow, err := flowOf(current.Result)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	s.loaded.Store(id, flow)
 	return flow, current.Result, nil
 }
 
@@ -224,11 +220,11 @@ func triggerOf(flow *jwf.Flow, triggerId string) (*jwf.Trigger, error) {
 }
 
 /**
-* execute: Ejecuta un flujo con un disparador; await, si no es nil, manda sobre el atributo await del disparador
-* @param scope Scope, flow *jwf.Flow, triggerId, instanceId string, ctx, tags et.Json, await *bool
+* execute: Ejecuta un flujo con un disparador; await, si no es nil, manda sobre el atributo await del disparador; caller, la ejecución que lo llama
+* @param scope Scope, flow *jwf.Flow, triggerId, instanceId string, ctx, tags et.Json, await *bool, caller Run
 * @return et.Json, error
 **/
-func (s *Store) execute(scope Scope, flow *jwf.Flow, triggerId, instanceId string, ctx, tags et.Json, await *bool) (et.Json, error) {
+func (s *Store) execute(scope Scope, flow *jwf.Flow, triggerId, instanceId string, ctx, tags et.Json, await *bool, caller Run) (et.Json, error) {
 	trigger, err := triggerOf(flow, triggerId)
 	if err != nil {
 		return et.Json{}, err
@@ -253,18 +249,19 @@ func (s *Store) execute(scope Scope, flow *jwf.Flow, triggerId, instanceId strin
 		tags = et.Json{}
 	}
 	instance := flow.NewInstance(instanceId, code, flow.Name, tags, trigger, scope.UserId)
-	run := Run{Scope: scope, FlowId: flow.ID, InstanceId: instance.ID, Tags: tags}
+	run := Run{Scope: scope, FlowId: flow.ID, InstanceId: instance.ID, Tags: tags, Tx: caller.Tx, Work: caller.Work}
 	run.ModuleId = flow.AppId
+
+	// Con transacción se espera siempre a que termine: el commit va después
+	if flow.Transaction {
+		return s.executeTx(run, flow, instance, ctx)
+	}
+
 	for key, value := range s.bindings(run) {
 		instance.SetBinding(key, value)
 	}
 
-	keys := []string{
-		fmt.Sprintf("tenant:%s:instance:%s", scope.TenantId, instance.ID),
-		fmt.Sprintf("tenant:%s:flow:%s", scope.TenantId, flow.ID),
-		fmt.Sprintf("flow:%s", flow.ID),
-		fmt.Sprintf("instance:%s", instance.ID),
-	}
+	keys := channelsOf(run)
 	console := newRunLog(instance.ID)
 	instance.OnLog(console.add)
 	instance.OnChange(func(data et.Json) {
@@ -280,6 +277,20 @@ func (s *Store) execute(scope Scope, flow *jwf.Flow, triggerId, instanceId strin
 	})
 
 	return instance.Run(ctx, wait)
+}
+
+/**
+* channelsOf: Los canales donde se publican los cambios de una ejecución
+* @param run Run
+* @return []string
+**/
+func channelsOf(run Run) []string {
+	return []string{
+		fmt.Sprintf("tenant:%s:instance:%s", run.TenantId, run.InstanceId),
+		fmt.Sprintf("tenant:%s:flow:%s", run.TenantId, run.FlowId),
+		fmt.Sprintf("flow:%s", run.FlowId),
+		fmt.Sprintf("instance:%s", run.InstanceId),
+	}
 }
 
 /**
@@ -301,7 +312,7 @@ func (s *Store) RunFlow(scope Scope, flowId, triggerId, instanceId string, ctx, 
 		return et.Json{}, err
 	}
 
-	return s.execute(scope, flow, triggerId, instanceId, ctx, tags, nil)
+	return s.execute(scope, flow, triggerId, instanceId, ctx, tags, nil, Run{})
 }
 
 /**
@@ -344,7 +355,7 @@ func (s *Store) TestFlow(scope Scope, flowId, triggerId, instanceId string, ctx,
 		tags = et.Json{}
 	}
 	tags["test"] = true
-	return s.execute(scope, flow, triggerId, instanceId, ctx, tags, nil)
+	return s.execute(scope, flow, triggerId, instanceId, ctx, tags, nil, Run{})
 }
 
 /**
@@ -437,13 +448,20 @@ func (s *Store) callFlow(run Run, key string, ctx et.Json, await bool) (et.Json,
 		return et.Json{}, fmt.Errorf(MSG_FLOW_WITHOUT_DISPATCHER, key)
 	}
 
+	if run.Tx != nil {
+		status := row.Str(jsql.STATUS)
+		if err := checkCallTx(run, flow, status, await); err != nil {
+			return et.Json{}, err
+		}
+	}
+
 	tags := et.Json{"source": CallSource, "parent_flow": run.FlowId, "parent_instance": run.InstanceId, "call_chain": chain, "depth": depth}
 	input := et.Json{}
 	if ctx != nil {
 		input = ctx.Clone()
 	}
 
-	result, err := s.execute(run.Scope, flow, TagDispatcherTrigger, "", input, tags, &await)
+	result, err := s.execute(run.Scope, flow, TagDispatcherTrigger, "", input, tags, &await, run)
 	if err != nil {
 		return et.Json{}, err
 	}

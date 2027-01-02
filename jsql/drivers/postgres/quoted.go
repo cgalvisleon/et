@@ -27,7 +27,7 @@ func Quoted(v et.Value) string {
 		return "NULL"
 	case et.TEXT, et.KEY, et.MEMO:
 		return pgQuoteString(v.Value)
-	case et.INT, et.FLOAT:
+	case et.INT, et.FLOAT, et.CURRENCY:
 		if v.Value == nil {
 			return "NULL"
 		}
@@ -83,12 +83,12 @@ func pgQuoteString(val any) string {
 func pgQuoteTime(val any) string {
 	switch t := val.(type) {
 	case time.Time:
-		return fmt.Sprintf("'%s'", t.Format("2006-01-02 15:04:05"))
+		return fmt.Sprintf("'%s'", jsql.InZone(t).Format("2006-01-02 15:04:05"))
 	case *time.Time:
 		if t == nil {
 			return "NULL"
 		}
-		return fmt.Sprintf("'%s'", t.Format("2006-01-02 15:04:05"))
+		return fmt.Sprintf("'%s'", jsql.InZone(*t).Format("2006-01-02 15:04:05"))
 	case string:
 		return pgQuoteString(t)
 	case nil:

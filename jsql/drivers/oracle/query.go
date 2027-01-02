@@ -50,7 +50,7 @@ func oraSourceColumn(fld *jsql.Field) string {
 **/
 func oraReturning(tp et.TypeData) string {
 	switch tp {
-	case et.INT, et.FLOAT:
+	case et.INT, et.FLOAT, et.CURRENCY:
 		return " RETURNING NUMBER"
 	case et.DATETIME:
 		return " RETURNING TIMESTAMP"

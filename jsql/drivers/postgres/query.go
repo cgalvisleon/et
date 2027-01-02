@@ -169,6 +169,8 @@ func pgFieldExpr(field *jsql.Field, useSource bool) string {
 				return fmt.Sprintf("(%s)::bigint", path)
 			case et.FLOAT:
 				return fmt.Sprintf("(%s)::double precision", path)
+			case et.CURRENCY:
+				return fmt.Sprintf("(%s)::numeric", path)
 			case et.BOOL:
 				return fmt.Sprintf("(%s)::boolean", path)
 			case et.DATETIME:
@@ -555,6 +557,8 @@ func pgSelectExpr(query *jsql.Query, field string) (string, bool) {
 			return fmt.Sprintf("%s, (%s)::bigint", pgQuoteKey(fld.As), path), true
 		case et.FLOAT:
 			return fmt.Sprintf("%s, (%s)::double precision", pgQuoteKey(fld.As), path), true
+		case et.CURRENCY:
+			return fmt.Sprintf("%s, (%s)::numeric", pgQuoteKey(fld.As), path), true
 		case et.BOOL:
 			return fmt.Sprintf("%s, (%s)::boolean", pgQuoteKey(fld.As), path), true
 		case et.DATETIME:

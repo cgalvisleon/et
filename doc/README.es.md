@@ -730,7 +730,7 @@ scope := jflow.Scope{TenantId: tenantId, UserId: userId}
 result, err := store.RunFlowByTag(scope, "signup", et.Json{"email": "ana@x.com"})
 ```
 
-`RunFlow` y `RunFlowByTag` ejecutan solo flujos activos; `TestFlow` también ejecuta un borrador. Un script llama a otro flujo con `flows.run(key, ctx)`, hasta `FLOW_CALL_DEPTH` flujos en cadena. `SetHooks` agrega las reglas propias del proyecto al guardar un flujo. Los disparadores necesitan NATS (`event.Load()`) y su estado es de cada réplica.
+`RunFlow` y `RunFlowByTag` ejecutan solo flujos activos; `TestFlow` también ejecuta un borrador. Un script llama a otro flujo con `flows.run(key, ctx)`, hasta `FLOW_CALL_DEPTH` flujos en cadena. `SetHooks` agrega las reglas propias del proyecto al guardar un flujo; `Hooks.Query` prepara una consulta de flujos (los filtros propios del proyecto) y `Hooks.Detail` completa un flujo que se responde solo. `Define` recibe también las columnas propias del proyecto en `flows` (`jflow.Define(db, schema, host, columnas...)`); `jsql` no agrega columnas a una tabla que ya existe. Los disparadores necesitan NATS (`event.Load()`) y su estado es de cada réplica.
 
 ### Crontab
 
@@ -778,7 +778,7 @@ hits, _ := index.Search(ctx, tenantId, projectId, "reset the router", 5, 0.3, em
 
 | Paquete | Variables |
 | --- | --- |
-| `jsql` | `DB_DRIVER` (`postgres`), `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_RECORD_LIMIT` (1000), `DB_IS_DEBUG`, `DB_APP_NAME`; postgres `DB_SSLMODE`; oracle `DB_SSL`, `DB_SSL_VERIFY`; toda conexión `DB_POOL_MAX_OPEN`, `DB_POOL_MAX_IDLE`, `DB_POOL_LIFETIME`, `DB_POOL_IDLE_TIME`; búsqueda `DB_SEARCH_LANG` (`spanish`), `DB_SEARCH_INDEXES` (`on`); `DB_DEBUG_VALUES` (`true`); mysql `DB_MULTI_STATEMENTS` (`true`) |
+| `jsql` | `DB_DRIVER` (`postgres`), `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_RECORD_LIMIT` (1000), `DB_IS_DEBUG`, `DB_APP_NAME`; postgres `DB_SSLMODE`; oracle `DB_SSL`, `DB_SSL_VERIFY`; toda conexión `DB_POOL_MAX_OPEN`, `DB_POOL_MAX_IDLE`, `DB_POOL_LIFETIME`, `DB_POOL_IDLE_TIME`; búsqueda `DB_SEARCH_LANG` (`spanish`), `DB_SEARCH_INDEXES` (`on`); `DB_DEBUG_VALUES` (`true`); mysql `DB_MULTI_STATEMENTS` (`true`). Las columnas `DATETIME` no guardan la zona: las fechas se guardan, se comparan y se leen en `TIMEZONE`, así que todos los servicios de una misma base necesitan el mismo. |
 | `cache` | `REDIS_HOST` (sin él, en memoria), `REDIS_PASSWORD`, `REDIS_DB`, `REDIS_MAX_RETRIES` (1000) |
 | `event` | `NATS_HOST` (obligatorio para `Load`), `NATS_USER`, `NATS_PASSWORD` |
 | `graph` | `NEO4J_HOST`, `NEO4J_USER`, `NEO4J_PASSWORD` |

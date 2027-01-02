@@ -448,6 +448,7 @@ func dateOf(text string) (time.Time, bool) {
 * @return any, bool
 **/
 func convert(kind string, value any) (any, bool) {
+	kind = storedType(kind)
 	if value == nil {
 		return nil, true
 	}

@@ -2,6 +2,21 @@
 
 Historial de cambios que antes vivía en `CLAUDE.md` (movido el 2026-11-05). Las reglas vigentes que se desprenden de estos cambios están resumidas en `CLAUDE.md`; aquí queda el detalle de qué se arregló, cuándo y cómo se probó.
 
+## Sin publicar (después de v1.0.59): las fechas de jsql, en la zona de et (2026-12-30)
+
+- **`jsql/zone.go`**: las columnas de fecha guardan la hora sin zona y se leían como UTC (5 horas menos en Colombia); una en
+  UTC se guardaba sin convertir. Ahora se guardan, se comparan y se leen en `TIMEZONE`. Nuevos: `InZone` y `ParseTime`.
+- **Cambia lo que ve quien consulta**: una fecha sale `10:00-05:00` en vez de `10:00Z`. No cambian las tablas ni los datos.
+- Probado en postgres y sqlite (`TestZone`); en mysql, mssql y oracle, solo el SQL que escriben (`TestZoneQuoted`).
+
+## Sin publicar (después de v1.0.59): columnas propias y dos hooks en `jflow` (2026-12-31)
+
+- `jflow.Define(db, schema, host, columnas...)`: las columnas del proyecto en `flows`, cada una con su índice. Sin ellas, el
+  modelo no cambia: por eso no hay que tocar las tablas de quien ya lo usa (core-studio).
+- `Hooks.Query` prepara la consulta de `QueryFlows` y `DefaultFlows` antes de sumarle el tenant, que siempre se aplica;
+  `Hooks.Detail` completa el flujo que responden `GetFlow`, `NewFlow` y `UpdateFlow`, no los de una lista.
+- Probado con `go test ./jflow` y, en PostgreSQL y por HTTP, desde cstudio (F-72).
+
 ## Sin publicar (después de v1.0.57): entidades del negocio, `entity` (2026-12-25 y 2026-12-26, F-92)
 
 - **`entity` (nuevo)**: registros de un modelo `jsql` con atributos, condiciones, estados y comportamientos definidos como

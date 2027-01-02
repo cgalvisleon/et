@@ -43,6 +43,7 @@ func testModel() Model {
 			et.Json{"name": "name", "type_column": "column", "type_data": "text"},
 			et.Json{"name": "secret", "type_column": "column", "type_data": "text"},
 			et.Json{"name": "shape", "type_column": "column", "type_data": "geometry"},
+			et.Json{"name": "price", "type_column": "column", "type_data": "float"},
 			et.Json{"name": "total", "type_column": "rollup"},
 		},
 	})
@@ -84,6 +85,65 @@ func TestValidateOk(t *testing.T) {
 	linked := Validate(parse(t, `{"attributes": [{"name": "code", "type_data": "text", "required": true, "link": "keys"}]}`), testModel())
 	if len(linked.Errors) > 0 {
 		t.Fatalf("linked %v", linked.Errors)
+	}
+}
+
+/**
+* TestCurrency: Una moneda se guarda como número: en una columna currency o float o como atributo, nunca en una de otro tipo
+* @param t *testing.T
+**/
+func TestCurrency(t *testing.T) {
+	good := Validate(parse(t, `{"attributes": [{"name": "price", "type_data": "currency", "currency": "COP"}, {"name": "cost", "type_data": "currency"}]}`), testModel())
+	if len(good.Errors) > 0 {
+		t.Fatalf("good %v", good.Errors)
+	}
+	model := testModel()
+	model.Columns["price"] = Currency
+	exact := Validate(parse(t, `{"attributes": [{"name": "price", "type_data": "currency"}]}`), model)
+	if len(exact.Errors) > 0 {
+		t.Fatalf("exact %v", exact.Errors)
+	}
+	bad := Validate(parse(t, `{"attributes": [{"name": "name", "type_data": "currency"}]}`), testModel())
+	if len(bad.Errors) != 1 {
+		t.Fatalf("bad %v", bad.Errors)
+	}
+	if value, ok := convert(Currency, "1500.5"); !ok || value != 1500.5 {
+		t.Fatalf("convert %v %v", value, ok)
+	}
+	if _, ok := convert(Currency, "mil"); ok {
+		t.Fatal("a text is not a currency")
+	}
+}
+
+/**
+* TestParamTypes: Cada tipo de parámetro se valida y convierte su valor, también los de antes
+* @param t *testing.T
+**/
+func TestParamTypes(t *testing.T) {
+	cases := map[string][2]any{
+		"text": {"a", nil}, "int": {"3", "3.5"}, "float": {"3.5", "x"}, "number": {"3.5", "x"}, "bool": {"true", "x"}, "boolean": {"true", "x"},
+		"date": {"2026-12-30", "ayer"}, "datetime": {"2026-12-30T10:00:00Z", "ayer"}, "json": {`{"a": 1}`, "x"}, "array": {"[1]", "x"},
+	}
+	for _, kind := range ParamTypes {
+		report := Validate(parse(t, `{"attributes": [{"name": "age", "type_data": "int"}], "behaviors": [{"name": "a", "flow": "x", "params": [{"name": "n", "type": "`+kind+`"}]}]}`), testModel())
+		if len(report.Errors) > 0 {
+			t.Errorf("%s: %v", kind, report.Errors)
+		}
+		values, ok := cases[kind]
+		if !ok {
+			t.Errorf("%s: sin caso", kind)
+			continue
+		}
+		item := behavior{params: []et.Json{{"name": "n", "type": kind}}}
+		if _, failures := paramsOf(item, et.Json{"n": values[0]}); len(failures) > 0 {
+			t.Errorf("%s %v: %v", kind, values[0], failures)
+		}
+		if values[1] == nil {
+			continue
+		}
+		if _, failures := paramsOf(item, et.Json{"n": values[1]}); len(failures) == 0 {
+			t.Errorf("%s %v: tenía que fallar", kind, values[1])
+		}
 	}
 }
 

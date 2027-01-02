@@ -16,7 +16,8 @@ import (
 
 // paramKinds: el tipo de atributo con que se lee cada tipo de parámetro
 var paramKinds = map[string]et.TypeData{
-	"text": et.TEXT, "number": et.FLOAT, "boolean": et.BOOL, "date": et.DATETIME, "json": et.JSON, "array": et.ARRAY,
+	"text": et.TEXT, "int": et.INT, "float": et.FLOAT, "bool": et.BOOL, "date": et.DATETIME, "datetime": et.DATETIME,
+	"json": et.JSON, "array": et.ARRAY, "number": et.FLOAT, "boolean": et.BOOL,
 }
 
 // variableRe: una variable {{nombre}} en el valor de un campo (la forma de jsql.Bind)

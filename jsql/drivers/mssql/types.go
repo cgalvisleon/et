@@ -24,6 +24,8 @@ func msType(tp et.TypeData) string {
 		return "BIGINT"
 	case et.FLOAT:
 		return "FLOAT"
+	case et.CURRENCY:
+		return "DECIMAL(19,4)"
 	case et.BOOL:
 		return "BIT"
 	case et.DATETIME:
@@ -72,7 +74,7 @@ func msDefault(tp et.TypeData, val any) string {
 		return "NULL"
 	}
 	switch tp {
-	case et.INT, et.FLOAT:
+	case et.INT, et.FLOAT, et.CURRENCY:
 		if n, ok := jsql.NumberLiteral(val); ok {
 			return n
 		}

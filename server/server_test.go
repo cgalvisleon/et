@@ -21,13 +21,28 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// TestStartRunsOnClose: una señal de apagado hace que Start detenga el HTTP, corra los OnClose una vez y vuelva.
+// TestStartRunsOnClose: una señal de apagado hace que Start corra los OnStop con el HTTP atendiendo, lo detenga, corra
+// los OnClose una vez y vuelva.
 func TestStartRunsOnClose(t *testing.T) {
 	port := freePort(t)
 	srv := New("test", port)
 	srv.Get("/ping", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("pong")) })
 	var closed atomic.Int32
 	srv.OnClose(func() { closed.Add(1) })
+	url := fmt.Sprintf("http://127.0.0.1:%d/ping", port)
+	var stopped atomic.Int32
+	srv.OnStop(func() {
+		stopped.Add(1)
+		if closed.Load() != 0 {
+			t.Error("OnClose corrió antes que OnStop")
+		}
+		resp, err := http.Get(url)
+		if err != nil {
+			t.Errorf("el HTTP ya no atendía durante OnStop: %v", err)
+			return
+		}
+		resp.Body.Close()
+	})
 
 	done := make(chan struct{})
 	go func() {
@@ -35,7 +50,6 @@ func TestStartRunsOnClose(t *testing.T) {
 		close(done)
 	}()
 
-	url := fmt.Sprintf("http://127.0.0.1:%d/ping", port)
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		resp, err := http.Get(url)
@@ -56,15 +70,15 @@ func TestStartRunsOnClose(t *testing.T) {
 		t.Fatal("Start no volvió después de la señal")
 	}
 
-	if closed.Load() != 1 {
-		t.Fatalf("OnClose corrió %d veces", closed.Load())
+	if stopped.Load() != 1 || closed.Load() != 1 {
+		t.Fatalf("OnStop corrió %d veces y OnClose %d", stopped.Load(), closed.Load())
 	}
 	if _, err := http.Get(url); err == nil {
 		t.Fatal("el HTTP sigue atendiendo después de Close")
 	}
 
 	srv.Close()
-	if closed.Load() != 1 {
-		t.Fatalf("un segundo Close repitió OnClose: %d", closed.Load())
+	if stopped.Load() != 1 || closed.Load() != 1 {
+		t.Fatalf("un segundo Close repitió los hooks: OnStop %d, OnClose %d", stopped.Load(), closed.Load())
 	}
 }

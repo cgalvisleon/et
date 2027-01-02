@@ -228,7 +228,7 @@ func quoted(val any) any {
 	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, bool:
 		return v
 	case time.Time:
-		return fmt.Sprintf(format, v.Format("2006-01-02 15:04:05"))
+		return fmt.Sprintf(format, inZone(v).Format("2006-01-02 15:04:05"))
 	case []uint8:
 		return fmt.Sprintf("'\\x%s'", hex.EncodeToString(v))
 	case nil:
@@ -295,9 +295,11 @@ func rowsToItems(rows *sql.Rows) et.Items {
 	// Every result set is read: MySQL and SQL Server run a command as a batch (DML followed by the
 	// SELECT that stands in for RETURNING), whose rows come in a later result set.
 	for {
+		zoneless := zonelessColumns(rows)
 		for rows.Next() {
 			var item et.Json
 			item.ScanRows(rows)
+			readInZone(item, zoneless)
 
 			if len(item) == 1 {
 				for _, v := range item {

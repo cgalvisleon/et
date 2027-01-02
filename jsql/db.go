@@ -333,6 +333,7 @@ func (s *DB) command(command *Command) (string, error) {
 		logs.Debugf("command:%s", command.ToJson().ToEscapeHTML())
 	}
 
+	zonedRow(command.model, command.New)
 	return s.driver.Command(command, s.timeout)
 }
 
@@ -359,6 +360,7 @@ func (s *DB) query(query *Query) (string, error) {
 	if err := query.checkSearches(); err != nil {
 		return "", err
 	}
+	defer query.withZonedConditions()()
 
 	return s.driver.Query(query, s.timeout)
 }

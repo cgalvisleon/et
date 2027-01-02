@@ -25,6 +25,8 @@ func oraType(tp et.TypeData) string {
 		return "NUMBER(19)"
 	case et.FLOAT:
 		return "NUMBER"
+	case et.CURRENCY:
+		return "NUMBER(19,4)"
 	case et.BOOL:
 		return "NUMBER(1)"
 	case et.DATETIME:
@@ -69,7 +71,7 @@ func oraDefault(tp et.TypeData, val any) string {
 		return "NULL"
 	}
 	switch tp {
-	case et.INT, et.FLOAT:
+	case et.INT, et.FLOAT, et.CURRENCY:
 		if n, ok := jsql.NumberLiteral(val); ok {
 			return n
 		}

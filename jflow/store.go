@@ -2,7 +2,6 @@ package jflow
 
 import (
 	"errors"
-	"sync"
 
 	"github.com/cgalvisleon/et/et"
 	"github.com/cgalvisleon/et/jsql"
@@ -21,7 +20,7 @@ const (
 const PublicTenantId = "tenant:default"
 
 // Store: los flujos de un proyecto: sus modelos (flows, steps, scripts, instances) en un esquema, el Host que pone lo
-// propio del proyecto y lo que corre en memoria (los flujos cargados, los disparadores)
+// propio del proyecto y lo que corre en memoria (los disparadores)
 type Store struct {
 	db        *jsql.DB
 	schema    string
@@ -31,16 +30,16 @@ type Store struct {
 	steps     *jsql.Model
 	scripts   *jsql.Model
 	instances *jsql.Model
-	loaded    sync.Map // id del flujo → *jwf.Flow
 	triggers  *triggers
+	txs       chan struct{}
 }
 
 /**
-* Define: Define los modelos de los flujos en el esquema de la base, con el Host del proyecto
-* @param db *jsql.DB, schema string, host Host
+* Define: Define los modelos de los flujos en el esquema de la base, con el Host del proyecto y sus columnas propias en flows
+* @param db *jsql.DB, schema string, host Host, flowColumns ...jsql.Column
 * @return *Store, error
 **/
-func Define(db *jsql.DB, schema string, host Host) (*Store, error) {
+func Define(db *jsql.DB, schema string, host Host, flowColumns ...jsql.Column) (*Store, error) {
 	if db == nil || host == nil {
 		return nil, errors.New(MSG_STORE_NOT_DEFINED)
 	}
@@ -50,7 +49,7 @@ func Define(db *jsql.DB, schema string, host Host) (*Store, error) {
 		target *(*jsql.Model)
 		def    jsql.Define
 	}{
-		{&s.flows, flowsDefinition(schema)},
+		{&s.flows, flowsDefinition(schema, flowColumns...)},
 		{&s.steps, stepsDefinition(schema)},
 		{&s.scripts, scriptsDefinition(schema)},
 		{&s.instances, instancesDefinition(schema)},
@@ -66,6 +65,7 @@ func Define(db *jsql.DB, schema string, host Host) (*Store, error) {
 		*item.target = model
 	}
 
+	s.txs = make(chan struct{}, maxTransactions(db))
 	s.triggers = newTriggers(s)
 	return s, nil
 }
@@ -147,23 +147,30 @@ func text(name string) jsql.Column {
 }
 
 /**
-* flowsDefinition: El modelo de los flujos (la misma definición de workflows.flows de core-studio)
-* @param schema string
+* flowsDefinition: El modelo de los flujos (la misma definición de workflows.flows de core-studio) y las columnas del proyecto
+* @param schema string, own ...jsql.Column
 * @return jsql.Define
 **/
-func flowsDefinition(schema string) jsql.Define {
+func flowsDefinition(schema string, own ...jsql.Column) jsql.Define {
+	// Las del proyecto no van fijas: jsql no agrega columnas a una tabla que ya existe
+	names := []string{jsql.TENANT_ID, MODULE_ID, jsql.CODE, "tag", "name", "version", "public", "is_default"}
+	for _, column := range own {
+		names = append(names, column.Name)
+	}
+	columns := with(
+		text("tag"), text("name"), text("description"), text("version"),
+		jsql.Column{Name: "public", TypeColumn: jsql.COLUMN, TypeData: et.BOOL, Default: false},
+		jsql.Column{Name: "is_default", TypeColumn: jsql.COLUMN, TypeData: et.BOOL, Default: false},
+		jsql.Column{Name: "config", TypeColumn: jsql.COLUMN, TypeData: et.JSON, Default: et.Json{}},
+	)
+
 	return jsql.Define{
-		Schema:  schema,
-		Name:    "flows",
-		Version: 1,
-		Columns: with(
-			text("tag"), text("name"), text("description"), text("version"),
-			jsql.Column{Name: "public", TypeColumn: jsql.COLUMN, TypeData: et.BOOL, Default: false},
-			jsql.Column{Name: "is_default", TypeColumn: jsql.COLUMN, TypeData: et.BOOL, Default: false},
-			jsql.Column{Name: "config", TypeColumn: jsql.COLUMN, TypeData: et.JSON, Default: et.Json{}},
-		),
+		Schema:      schema,
+		Name:        "flows",
+		Version:     1,
+		Columns:     append(columns, own...),
 		PrimaryKeys: indexes(jsql.ID),
-		Indexes:     indexes(jsql.TENANT_ID, MODULE_ID, jsql.CODE, "tag", "name", "version", "public", "is_default"),
+		Indexes:     indexes(names...),
 		OmitUpdates: []string{jsql.ID, jsql.CREATED_AT, jsql.IDX, jsql.CODE},
 		IdxField:    jsql.IDX,
 		SourceField: jsql.SOURCE,

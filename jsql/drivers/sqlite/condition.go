@@ -45,6 +45,8 @@ func sqliteAttribCast(tp et.TypeData) string {
 		return "INTEGER"
 	case et.FLOAT:
 		return "REAL"
+	case et.CURRENCY:
+		return "NUMERIC"
 	case et.BOOL:
 		return "INTEGER"
 	case et.DATETIME:

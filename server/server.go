@@ -23,7 +23,7 @@ import (
 var packageName = "Ettp"
 
 /**
-* Ettp: Minimal HTTP server over chi.Mux (no cache, events or gateway) with start/close hooks;
+* Ettp: Minimal HTTP server over chi.Mux (no cache, events or gateway) with start/stop/close hooks;
 * with port 0 nothing is served and the mux is nil.
 **/
 type Ettp struct {
@@ -32,6 +32,7 @@ type Ettp struct {
 	port      int
 	pidFile   string
 	name      string
+	onStop    []func()
 	onClose   []func()
 	onStart   []func()
 	stop      chan os.Signal
@@ -51,6 +52,7 @@ func New(name string, port int) *Ettp {
 		port:    port,
 		pidFile: ".pid",
 		name:    name,
+		onStop:  make([]func(), 0),
 		onClose: make([]func(), 0),
 		onStart: make([]func(), 0),
 		stop:    make(chan os.Signal, 1),
@@ -90,13 +92,18 @@ func (s *Ettp) banner() {
 }
 
 /**
-* Close: Stops the HTTP server (waiting up to shutdownTimeout for the requests in flight) and then runs the OnClose
-* hooks, once: Start calls it on SIGINT/SIGTERM, and calling it again does nothing.
+* Close: Runs the OnStop hooks with the HTTP still serving, stops the HTTP server (waiting up to shutdownTimeout for
+* the requests in flight) and then runs the OnClose hooks, once: Start calls it on SIGINT/SIGTERM, and calling it
+* again does nothing.
 **/
 func (s *Ettp) Close() {
 	s.closeOnce.Do(func() {
 		logs.Log(packageName, "Shutting down server...")
 		signal.Stop(s.stop)
+		for _, fn := range s.onStop {
+			fn()
+		}
+
 		if s.http != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 			defer cancel()
@@ -112,7 +119,17 @@ func (s *Ettp) Close() {
 }
 
 /**
-* OnClose
+* OnStop: Adds a hook that runs when the shutdown begins, before the HTTP server stops: for what needs the service
+* still answering (handing over a role, leaving the balancer). The HTTP stops when every hook returned, so each one
+* limits its own time.
+* @param onStop func()
+**/
+func (s *Ettp) OnStop(onStop func()) {
+	s.onStop = append(s.onStop, onStop)
+}
+
+/**
+* OnClose: Adds a hook that runs after the HTTP server stopped: for closing what the requests used
 * @param onClose func()
 **/
 func (s *Ettp) OnClose(onClose func()) {
@@ -203,8 +220,8 @@ func (s *Ettp) start() {
 }
 
 /**
-* Start: Serves HTTP, runs the OnStart hooks and blocks until SIGINT/SIGTERM; then Close (HTTP shutdown and the
-* OnClose hooks) before returning.
+* Start: Serves HTTP, runs the OnStart hooks and blocks until SIGINT/SIGTERM; then Close (the OnStop
+* hooks, HTTP shutdown and the OnClose hooks) before returning.
 **/
 func (s *Ettp) Start() {
 	go s.start()

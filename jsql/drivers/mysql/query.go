@@ -82,7 +82,7 @@ func myScalarExpr(fld *jsql.Field, tp et.TypeData) string {
 		switch tp {
 		case et.INT:
 			return fmt.Sprintf("CAST(%s AS SIGNED)", expr)
-		case et.FLOAT:
+		case et.FLOAT, et.CURRENCY:
 			return fmt.Sprintf("CAST(%s AS DECIMAL(38,10))", expr)
 		case et.DATETIME:
 			return fmt.Sprintf("CAST(%s AS DATETIME(6))", expr)

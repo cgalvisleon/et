@@ -91,6 +91,7 @@ type Flow struct {
 	Constants     et.Json                    `json:"constants"`
 	Resources     []et.Json                  `json:"resources"`
 	SaveInstances bool                       `json:"save_instances"`
+	Transaction   bool                       `json:"transaction"`
 	Published     bool                       `json:"published"`
 	AppId         string                     `json:"app_id"`
 	AuditLog      []et.Json                  `json:"audit_log"`
@@ -245,6 +246,7 @@ func (s *Flow) ToJson() et.Json {
 		"published":      s.Published,
 		"app_id":         s.AppId,
 		"save_instances": s.SaveInstances,
+		"transaction":    s.Transaction,
 		"audit_log":      s.AuditLog,
 	}
 }

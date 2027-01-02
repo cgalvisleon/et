@@ -55,7 +55,7 @@ func msFragment(expr string, tp et.TypeData) string {
 		return fmt.Sprintf("CASE WHEN %s IS NULL THEN 'null' WHEN %s = 1 THEN 'true' ELSE 'false' END", expr, expr)
 	case et.INT:
 		return fmt.Sprintf("COALESCE(CONVERT(NVARCHAR(40), %s), 'null')", expr)
-	case et.FLOAT:
+	case et.FLOAT, et.CURRENCY:
 		return fmt.Sprintf("COALESCE(CONVERT(NVARCHAR(60), %s), 'null')", expr)
 	case et.DATETIME:
 		return fmt.Sprintf("CASE WHEN %s IS NULL THEN 'null' ELSE CONCAT('\"', CONVERT(NVARCHAR(40), %s, 127), '\"') END", expr, expr)
@@ -130,7 +130,7 @@ func msScalarExpr(fld *jsql.Field, tp et.TypeData) string {
 		switch tp {
 		case et.INT:
 			return fmt.Sprintf("TRY_CAST(%s AS BIGINT)", expr)
-		case et.FLOAT:
+		case et.FLOAT, et.CURRENCY:
 			return fmt.Sprintf("TRY_CAST(%s AS DECIMAL(38,10))", expr)
 		case et.DATETIME:
 			return fmt.Sprintf("TRY_CAST(%s AS DATETIME2)", expr)

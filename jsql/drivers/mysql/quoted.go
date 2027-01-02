@@ -43,7 +43,7 @@ func Quoted(v et.Value) string {
 		return "NULL"
 	case et.TEXT, et.KEY, et.MEMO:
 		return myQuoteString(v.Value)
-	case et.INT, et.FLOAT:
+	case et.INT, et.FLOAT, et.CURRENCY:
 		if v.Value == nil {
 			return "NULL"
 		}
@@ -82,7 +82,7 @@ func QuotedAs(tp et.TypeData, val any) string {
 	switch tp {
 	case et.TEXT, et.KEY, et.MEMO:
 		return myQuoteString(val)
-	case et.INT, et.FLOAT:
+	case et.INT, et.FLOAT, et.CURRENCY:
 		switch val.(type) {
 		case string:
 			return myQuoteString(val)
@@ -179,7 +179,7 @@ func myQuoteBool(val any) string {
 **/
 func myQuoteTime(val any) string {
 	format := func(t time.Time) string {
-		return fmt.Sprintf("'%s'", t.Format("2006-01-02 15:04:05.000000"))
+		return fmt.Sprintf("'%s'", jsql.InZone(t).Format("2006-01-02 15:04:05.000000"))
 	}
 	switch t := val.(type) {
 	case nil:
@@ -192,10 +192,8 @@ func myQuoteTime(val any) string {
 		}
 		return format(*t)
 	case string:
-		for _, layout := range timeLayouts {
-			if parsed, err := time.Parse(layout, t); err == nil {
-				return format(parsed)
-			}
+		if parsed, ok := jsql.ParseTime(timeLayouts, t); ok {
+			return format(parsed)
 		}
 		return myQuoteText(t)
 	default:

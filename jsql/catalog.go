@@ -113,6 +113,17 @@ func (s *DB) SqlTx(tx *Tx, query string, arg ...any) (et.Items, error) {
 }
 
 /**
+* MaxOpenConns: How many connections the pool may open (0: no limit, or the database is not connected).
+* @return int
+**/
+func (s *DB) MaxOpenConns() int {
+	if s.db == nil {
+		return 0
+	}
+	return s.db.Stats().MaxOpenConnections
+}
+
+/**
 * Sql: Executes a SQL query directly on the DB (no transaction).
 * @param query string, args ...any
 * @return et.Items, error
@@ -2169,6 +2180,24 @@ func SQLParse(sql string, args ...any) string {
 **/
 func Quoted(val any) any {
 	return quoted(val)
+}
+
+/**
+* InZone: The time in the zone of et (TIMEZONE), the one in which a column without zone keeps its dates.
+* @param t time.Time
+* @return time.Time
+**/
+func InZone(t time.Time) time.Time {
+	return inZone(t)
+}
+
+/**
+* ParseTime: A text as a time in the zone of et; without a zone, the text is already in it.
+* @param layouts []string, value string
+* @return time.Time, bool
+**/
+func ParseTime(layouts []string, value string) (time.Time, bool) {
+	return parseTime(layouts, value)
 }
 
 /**

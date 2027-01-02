@@ -37,7 +37,7 @@ func Quoted(v et.Value) string {
 		return "NULL"
 	case et.TEXT, et.KEY, et.MEMO:
 		return oraQuoteString(v.Value)
-	case et.INT, et.FLOAT:
+	case et.INT, et.FLOAT, et.CURRENCY:
 		if v.Value == nil {
 			return "NULL"
 		}
@@ -77,7 +77,7 @@ func QuotedAs(tp et.TypeData, val any) string {
 	switch tp {
 	case et.TEXT, et.KEY, et.MEMO:
 		return oraQuoteString(val)
-	case et.INT, et.FLOAT:
+	case et.INT, et.FLOAT, et.CURRENCY:
 		switch val.(type) {
 		case string:
 			return oraQuoteString(val)
@@ -197,7 +197,7 @@ func oraQuoteBool(val any) string {
 **/
 func oraQuoteTime(val any) string {
 	format := func(t time.Time) string {
-		return fmt.Sprintf("TO_TIMESTAMP('%s', 'YYYY-MM-DD HH24:MI:SS.FF')", t.Format("2006-01-02 15:04:05.000000"))
+		return fmt.Sprintf("TO_TIMESTAMP('%s', 'YYYY-MM-DD HH24:MI:SS.FF')", jsql.InZone(t).Format("2006-01-02 15:04:05.000000"))
 	}
 	switch t := val.(type) {
 	case nil:
@@ -210,10 +210,8 @@ func oraQuoteTime(val any) string {
 		}
 		return format(*t)
 	case string:
-		for _, layout := range timeLayouts {
-			if parsed, err := time.Parse(layout, t); err == nil {
-				return format(parsed)
-			}
+		if parsed, ok := jsql.ParseTime(timeLayouts, t); ok {
+			return format(parsed)
 		}
 		return oraQuoteString(t)
 	default:

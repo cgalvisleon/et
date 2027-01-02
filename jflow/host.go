@@ -7,20 +7,25 @@ import (
 	"github.com/cgalvisleon/et/jsql"
 )
 
-// Scope: quién pide: su tenant, su módulo, su usuario y el Authorization con que llega
+// Scope: quién pide: su tenant, su módulo, su team (si el proyecto los tiene), su usuario y el Authorization con que llega
 type Scope struct {
 	TenantId      string
 	ModuleId      string
+	TeamId        string
 	UserId        string
 	Authorization string
 }
 
-// Run: una ejecución o una prueba en curso, para armar los accesos de sus scripts
+// Run: una ejecución o una prueba en curso, para armar los accesos de sus scripts. Tx: la transacción de un flujo con transacción; nil en
+// los demás. Con ella, el Host solo da accesos que escriban en ella o que lean (ClosedInTx para el resto). Work: lo que comparten los flujos de
+// esa transacción: el que la abrió y los que llama
 type Run struct {
 	Scope
 	FlowId     string
 	InstanceId string
 	Tags       et.Json
+	Tx         *jsql.Tx
+	Work       *TxWork
 }
 
 // Host: lo que cada proyecto le da a jflow: de quién es una petición, los codes de sus series y los accesos de los
@@ -46,4 +51,8 @@ type Hooks struct {
 	Changed func(row et.Json)
 	// View: cómo se responde una fila de flujo (sin sus secretos); nil: tal cual
 	View func(row et.Json) et.Json
+	// Query: prepara una consulta de flujos antes de correrla (los filtros propios del proyecto)
+	Query func(query Query) (Query, error)
+	// Detail: completa un flujo que se responde solo, al leerlo, crearlo o cambiarlo; en las consultas no se llama
+	Detail func(row et.Json) (et.Json, error)
 }

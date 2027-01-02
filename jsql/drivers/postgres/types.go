@@ -29,6 +29,8 @@ func pgType(tp et.TypeData) string {
 		return "BIGINT"
 	case et.FLOAT:
 		return "DOUBLE PRECISION"
+	case et.CURRENCY:
+		return "NUMERIC(19,4)"
 	case et.BOOL:
 		return "BOOLEAN"
 	case et.DATETIME:
@@ -66,7 +68,7 @@ func pgDefault(tp et.TypeData, val any) string {
 		return "NULL"
 	}
 	switch tp {
-	case et.INT, et.FLOAT:
+	case et.INT, et.FLOAT, et.CURRENCY:
 		if n, ok := jsql.NumberLiteral(val); ok {
 			return n
 		}
